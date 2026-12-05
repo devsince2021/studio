@@ -1,0 +1,19 @@
+{
+  "about": "흐름의 설정(프로젝트마다 바꾸는 값). 아래 자리의 .agents/coding-jobs 는 기본 기록 뿌리다 — 스튜디오 세팅 coding-tools.coding-job.records 로 바꿀 수 있다(바꾸면 설정 파일도 그 뿌리 아래). 찾는 차례: 환경 변수 CODING_TOOLS_CODING_JOB_SETTINGS → 리드 파일 <리드 작업 경로>/.agents/coding-jobs/<리드>/settings.json → 공용 파일 <리드 작업 경로>/.agents/coding-jobs/settings.json → 이 파일, 처음 있는 파일 하나를 통째로 쓴다(키 단위로 섞지 않는다 — 리드가 여럿이면 리드 파일에 저마다). verify 는 두 길 가운데 하나만 적는다(함께 적으면 모든 명령이 멈춘다). run(흐름이 직접 돌리는 길) — 검증 명령 하나, coding-job check 가 긱 작업 경로에서 뒤에서 떼어 띄우고 코드 트리 열쇠로 기록하고(<리드 작업 경로>/.agents/coding-jobs/.local/_verify/<코드 트리>/), pass 는 그 종료 코드가 0일 때만 남는다. submit·confirm(밖에 맡기는 길) — submit 은 check 때 맡기는 명령(비면 건너뜀), confirm 은 pass 때 통과 기록을 확인하는 명령, status(선택)는 지켜보기가 check 뒤 간격마다 부르는 상태 명령 — 종료 코드 0 통과·10 실패·11 도는 중·12 죽음(그 밖은 상태 명령을 돌리지 못함), 도는 중이 아닌 답이 처음 오면 리드에게 한 번 알린다(알림만 — 통과의 근거는 여전히 confirm, 표준 출력 첫 줄을 알림에 덧붙임, run 과 함께 적으면 멈춘다). 셋 다 비면 coding-job pass 가 멈춘다(검증 없이 넘기려면 pass --unverified <까닭>). 명령은 argv 배열이고 {tree}·{commit}·{flow}·{worktree}(run 은 {log} 도 — 그 검증의 로그 파일)를 값으로 바꾼다(환경 변수 CODING_TOOLS_CODING_JOB_TREE·CODING_TOOLS_CODING_JOB_COMMIT·CODING_TOOLS_CODING_JOB_NAME·CODING_TOOLS_CODING_JOB_WORKTREE·CODING_TOOLS_CODING_JOB_LOG 도 준다. {repo} 는 그 커밋을 가진 저장소의 절대 경로(환경 CODING_TOOLS_CODING_JOB_REPO 도). 긱 작업 경로에서 돌고, 흐름은 종료 코드만 본다. verify.at(밖에 맡기는 길만, 기본 \"gig\") 이 \"lead\" 면 submit·confirm 은 리드 기기의 리드 작업 경로에서 돈다 — 돌리기 전에 긱 커밋을 리드 저장소의 고정 ref refs/coding-job/gig/<리드>/<흐름> 으로 가져오고(다른 기기면 묶음으로), {repo} 는 리드 작업 경로다(merge 가 그 ref 를 치운다). run 과 \"lead\" 를 함께 적으면 멈춘다. verify.exclude(없으면 []) 는 코드 트리(check·pass 가 본문에 적고 merge·차례 판정이 견주는 것, 검증 기록 열쇠)에서 기록 뿌리에 더해 뺄 경로 — 저장소 꼭대기 기준 상대 경로의 배열(절대 경로·'..'·빈 글은 open 에서 거절), 흐름이 할 일 기록처럼 리드 가지에 따로 쌓이는 파일 때문에 merge 리베이스 뒤 pass 가 무효가 되지 않게 적는다. open 이 흐름 기록(record.json)에 박아 그 흐름은 끝까지 그 값으로 돈다(칸 없이 연 옛 흐름은 기록 뿌리만 뺀다). model 은 긱을 띄우는 모델(work 작업 긱, review 리뷰 긱, 없으면 opus) — 실행 줄의 --model 과 긱 설정의 model 에 겹쳐 박고, fable 을 담으면 띄우기 전에 거절한다. gig.trusted_scripts(없으면 []) 는 작업 긱 울타리가 안을 보지 않고 실행을 허락하는 스크립트 — 저장소 꼭대기 기준 상대 경로만, 감싼 명령은 그대로 판정한다(guard README '믿는 스크립트'). plan.notes(없거나 비면 꺼짐) 는 프로젝트가 주는 설계 안내 — 저장소 꼭대기 기준 상대 경로의 글 파일 하나, 리드 작업 경로의 것을 읽어 작업 긱의 설계 지시(step plan) 뒤와 리뷰 긱 지시 뒤에 '프로젝트가 준 설계 안내' 로 그대로 붙인다(흐름은 뜻을 모른다). 파일이 없음·저장소 밖·글이 아님은 흐름을 멈추지 않고 그 명령의 notices 에 알리고 안내 없이 간다, 8192바이트를 넘으면 잘라 넣고 알린다.",
+  "terminal": "orca",
+  "model": {
+    "work": "opus",
+    "review": "opus"
+  },
+  "plan": {
+    "notes": ""
+  },
+  "verify": {
+    "at": "gig",
+    "run": [],
+    "submit": [],
+    "confirm": [],
+    "status": [],
+    "exclude": []
+  }
+}

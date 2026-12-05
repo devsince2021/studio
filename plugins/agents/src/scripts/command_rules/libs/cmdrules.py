@@ -1,0 +1,720 @@
+"""명령 규칙 — 설정으로 정하는 Bash 명령 막기. 모든 세션의 PreToolUse(Bash) 훅 `pre-tool` 과 `config check` 가 쓴다.
+
+판정 종류는 코드, 내용은 설정이다(쓰는 프로젝트의 낱말은 코드에 없다). 예외 하나 — 내장 판정 rm-bare-var(bare_rm: rm 대상의 맨
+변수를 설정 없이 늘 막고 "${VAR:?}" 고친 꼴을 보인다, 내용이 프로젝트마다 다르지 않다).
+- deny: 명령 자리의 이름(`names` — 바탕 이름)과 인자 꼴(`args` — 인자를 빈칸 하나로 이은 글에 찾는 정규식, 없으면 아무 인자나)이
+  맞으면 막는다. `unless`(["KEY=VAL", …], 프로젝트 규칙만)의 하나가 그 명령이 보는 셸 변수(앞머리 지정·같은 셸의 홀로 선 지정이나
+  export·바깥 셸이 물려준 것)에 있으면 통과. `remote`(기본 false)가 true 면 ssh 너머 명령도 본다.
+- wrap: 이 종류의 명령은 `with`(스크립트 경로)로 감쌌을 때만 통과. 종류는 코드에 있는 것만 — 지금 `pytest-wide`(좁히지 않은 pytest
+  — 파일 전체·폴더·대상 없음·`-n` 2 이상 — 와 좁혔어도 감싸지 않은 병렬 — `&` 로 둘 이상·되풀이 안 `&`·`xargs -P`). ssh 너머는
+  보지 않는다(그 기기 몫).
+- protect: `paths` 아래를 바꾸는 명령(지우기·옮기기·만들기·권한·`>` 덮어쓰기·cp/ln 대상·find -delete/-exec — 시작 자리나 이름·경로
+  거르개가 고른 것·xargs 로 받은 대상·인터프리터 코드의 지우기 — 경로 글이나 `$VAR` 이름)을 막는다. 읽기는 둔다. ssh 너머도 본다. 경로는 절대·`~/…`·`$VAR[/…]`(그 환경 값이 있으면 그 자리도,
+  명령 글의 `$VAR`·`${VAR}` 참조는 늘)·`@이름`.
+
+설정은 두 곳 — 프로젝트 `<저장소 꼭대기>/.agents/guard/rules.json`(커밋 — 자리 이름의 guard 는 tools guard 에 있던 때의 역사적 이름)과
+기기 세팅 `agents.command-rules.rules`·`agents.command-rules.paths`(libs/settings.py).
+합치기: 프로젝트 규칙이 먼저, 기기 규칙은 더하기만(같은 이름은 무시하고 알림, `unless` 는 무시하고 알림). `@이름` 은 기기 세팅
+`paths` 의 값으로만 푼다 — 값이 없으면 wrap 규칙은 걸지 않고 알림(감쌀 수단이 없는 기기에서 막으면 따를 길이 없다), protect 는 그
+경로만 빼고 알림. 꼴이 틀린 규칙은 그 규칙만 빼고 알린다(파일이 JSON 이 아니면 그 파일 전체). 알림은 훅의 stderr 한 줄(막지 않음)과
+`config check` 의 problems.
+명령 풀기는 libs/shell.py(wide). 읽지 못한 명령(따옴표 짝 등)은 글 전체에서 deny 이름·protect 경로·wrap 의 pytest 낱말(감쌀
+스크립트 이름이 글에 없을 때)이 보이면 막고, 아니면 둔다.
+프로젝트 규칙 파일과 세팅은 세션이 시작한 자리(CLAUDE_PROJECT_DIR)에서 먼저, 거기 없으면 cwd 에서 찾는다(anchors).
+"""
+import fnmatch
+import json
+import os
+import re
+import shlex
+import warnings
+
+PROJECT_FILE = os.path.join(".agents", "guard", "rules.json")
+KINDS = ("deny", "wrap", "protect")
+WRAP_KINDS = ("pytest-wide",)
+RULE_KEYS = {"name", "message", "remote", "unless"} | set(KINDS)
+REF = re.compile(r"^@([A-Za-z_][A-Za-z0-9_-]*)$")
+ENV_PATH = re.compile(r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(/.*)?$")
+MARK = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+SSH_VALUE_LETTERS = set("BbcDEeFIiJLlmOoPpQRSWw")
+MAX_REMOTE = 3
+
+
+class Rule(dict):
+    """합친 규칙 하나 — name·kind·message·source(project|machine)·remote·unless[(KEY, VAL)]·
+    deny: names(집합)·args(정규식 또는 None) / wrap: wrap_kind·with(실제 경로) / protect: paths[실제 경로]·vars[이름]."""
+
+
+# ── 읽기 ──────────────────────────────────────────────────────────────
+
+def repo_top(cwd):
+    """cwd 가 든 git 작업 경로의 꼭대기('.git' 이 있는 자리) — git 을 부르지 않는다. 저장소 밖이면 None."""
+    here = os.path.abspath(cwd)
+    while True:
+        if os.path.exists(os.path.join(here, ".git")):
+            return here
+        parent = os.path.dirname(here)
+        if parent == here:
+            return None
+        here = parent
+
+
+def _read_json(path):
+    """(값, 문제 또는 None)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f), None
+    except OSError as error:
+        return None, "%s 를 읽지 못했다(%s)" % (path, error.strerror or type(error).__name__)
+    except ValueError as error:
+        return None, "%s 가 JSON 이 아니다(%s번째 줄)" % (path, getattr(error, "lineno", "?"))
+
+
+def anchors(cwd):
+    """규칙·세팅을 찾을 자리들 — 세션이 시작한 자리(Claude Code 가 훅 프로세스에 주는 CLAUDE_PROJECT_DIR)가 먼저, 그다음 cwd.
+    훅 입력의 cwd 는 세션을 따라가(cd 뒤 새 자리) 저장소 밖으로 나가면 규칙이 조용히 꺼졌다 — 긱 표지가 cwd 를 버린 까닭과 같다."""
+    out = []
+    start = os.environ.get("CLAUDE_PROJECT_DIR")
+    if start and os.path.isdir(start):
+        out.append(os.path.abspath(start))
+    if os.path.abspath(cwd) not in out:
+        out.append(os.path.abspath(cwd))
+    return out
+
+
+def load_project(cwd):
+    """(규칙 목록 또는 None, 파일 경로 또는 None, 문제들). 파일이 없으면 (None, None, []). 자리는 anchors 차례로 — 첫 규칙 파일."""
+    path = None
+    for here in anchors(cwd):
+        top = repo_top(here)
+        if top is not None and os.path.isfile(os.path.join(top, PROJECT_FILE)):
+            path = os.path.join(top, PROJECT_FILE)
+            break
+    if path is None:
+        return None, None, []
+    data, why = _read_json(path)
+    if why:
+        return None, path, [why + " — 프로젝트 규칙을 걸지 않는다"]
+    if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+        return None, path, ['%s 는 {"rules": [규칙, …]} 꼴이다 — 프로젝트 규칙을 걸지 않는다' % path]
+    problems = ["%s 의 %s 은 모르는 칸이다" % (path, k) for k in sorted(data) if k != "rules"]
+    return data["rules"], path, problems
+
+
+def load_machine(cwd):
+    """(규칙 목록, paths, 세팅 파일 경로 또는 None, 문제들, 읽은 칸 이름 또는 None) — 세팅 agents.command-rules 의 rules·paths
+    (libs/settings.py). 칸이 없으면 읽은 칸 None."""
+    from command_rules.libs import settings
+    path = value = None
+    try:
+        for here in anchors(cwd):  # 시작 자리에서 세팅 파일을 찾으면 그것, 아니면 cwd 쪽
+            path, value = settings.section(here, quick=True)
+            if path is not None:
+                break
+    except Exception as error:  # noqa: BLE001 — 세팅이 깨져도 프로젝트 규칙은 건다
+        return [], {}, None, ["세팅을 읽지 못해 기기 규칙을 걸지 않는다: %s" % error], None
+    where = settings.WHERE if value is not None else None
+    problems = settings.problems(value)
+    value = value or {}
+    label = settings.WHERE
+    rules = value.get(settings.RULES, [])
+    if not isinstance(rules, list):
+        problems.append("%s.%s 는 규칙의 배열이다 — 기기 규칙을 걸지 않는다" % (label, settings.RULES))
+        rules = []
+    paths = value.get(settings.PATHS, {})
+    if not isinstance(paths, dict):
+        problems.append("%s.%s 는 {이름: 경로} 객체다 — 값을 쓰지 않는다" % (label, settings.PATHS))
+        paths = {}
+    for key in sorted(paths):
+        if not isinstance(paths[key], str) or not paths[key]:
+            problems.append("%s.%s.%s 는 경로 글이어야 한다 — 쓰지 않는다" % (label, settings.PATHS, key))
+    paths = dict((k, v) for k, v in paths.items() if isinstance(v, str) and v)
+    return rules, paths, path, problems, where
+
+
+# ── 꼴 검사와 합치기 ───────────────────────────────────────────────────
+
+def _expand_path(text, paths, environ, where, problems):
+    """경로 글 하나 → (실제 경로 또는 None, 환경 이름 또는 None). @이름은 paths, ~ 는 홈, $VAR 는 환경."""
+    m = REF.match(text)
+    if m:
+        if m.group(1) not in paths:
+            problems.append("%s: 기기 세팅 agents.command-rules.paths.%s 에 값이 없다" % (where, m.group(1)))
+            return None, None
+        text = paths[m.group(1)]
+    m = ENV_PATH.match(text)
+    if m:
+        name = m.group(1) or m.group(2)
+        value = environ.get(name)
+        if not value:
+            return None, name
+        text = value.rstrip("/") + (m.group(3) or "")
+        return _real(text), name
+    if text.startswith("~"):
+        text = os.path.expanduser(text)
+    if not os.path.isabs(text):
+        problems.append("%s: %r 는 절대 경로·~/…·$VAR·@이름 이 아니다" % (where, text))
+        return None, None
+    return _real(text), None
+
+
+def _real(path):
+    return os.path.realpath(os.path.normpath(path))
+
+
+def check(raw, source, paths, environ, taken=()):
+    """규칙 하나의 꼴 검사 → (Rule 또는 None, 문제들). 문제가 있어도 Rule 이 있으면 건다(알림만). taken: 이미 쓴 이름들."""
+    problems = []
+    if not isinstance(raw, dict):
+        return None, ["%s 규칙 %r 이 JSON 객체가 아니다 — 빼고 건다" % (source, raw)]
+    name = raw.get("name")
+    where = "%s 규칙 %s" % (source, name if isinstance(name, str) else "(이름 없음)")
+    if not isinstance(name, str) or not name:
+        return None, ["%s: name(글)이 없다 — 빼고 건다" % where]
+    if name in taken:
+        why = "프로젝트 규칙과 같은 이름이라 덮어쓰지 못한다" if source == "machine" else "같은 이름이 앞에 있다"
+        return None, ["%s: %s — 빼고 건다" % (where, why)]
+    message = raw.get("message")
+    if not isinstance(message, str) or not message.strip():
+        return None, ["%s: message(막을 때 보일 글)가 없다 — 빼고 건다" % where]
+    kinds = [k for k in KINDS if k in raw]
+    if len(kinds) != 1:
+        return None, ["%s: deny·wrap·protect 가운데 하나만 둔다(지금 %s) — 빼고 건다" % (where, ", ".join(kinds) or "없음")]
+    kind = kinds[0]
+    for key in sorted(set(raw) - RULE_KEYS):
+        problems.append("%s: %s 은 모르는 칸이다(무시)" % (where, key))
+    rule = Rule(name=name, kind=kind, message=message.strip(), source=source, remote=False, unless=[])
+    remote = raw.get("remote", False)
+    if not isinstance(remote, bool):
+        problems.append("%s: remote 는 true 나 false 다 — false 로 본다" % where)
+        remote = False
+    if "remote" in raw and kind != "deny":
+        problems.append("%s: remote 는 deny 만 쓴다(wrap 은 늘 안 봄, protect 는 늘 봄) — 무시" % where)
+    rule["remote"] = remote if kind == "deny" else kind == "protect"
+    if "unless" in raw:
+        if source != "project":
+            problems.append("%s: unless(예외 표지)는 프로젝트 규칙에만 둘 수 있다 — 이 칸은 무시하고 예외 없이 건다" % where)
+        elif kind != "deny":
+            problems.append("%s: unless 는 deny 만 쓴다 — 무시" % where)
+        elif not isinstance(raw["unless"], list) or not all(isinstance(x, str) and MARK.match(x) for x in raw["unless"]):
+            problems.append('%s: unless 는 ["KEY=VAL", …] 이다 — 예외 없이 건다' % where)
+        else:
+            rule["unless"] = [MARK.match(x).groups() for x in raw["unless"]]
+    body = raw[kind]
+    if not isinstance(body, dict):
+        return None, problems + ["%s: %s 는 JSON 객체다 — 빼고 건다" % (where, kind)]
+    if kind == "deny":
+        names = body.get("names")
+        if not isinstance(names, list) or not names or not all(isinstance(n, str) and n and "/" not in n for n in names):
+            return None, problems + ["%s: deny.names 는 명령 이름(바탕 이름, '/' 없이)의 배열이다 — 빼고 건다" % where]
+        rule["names"] = set(names)
+        rule["args"] = None
+        if body.get("args") is not None:
+            try:
+                rule["args"] = re.compile(body["args"])
+            except (re.error, TypeError) as error:
+                return None, problems + ["%s: deny.args 가 정규식이 아니다(%s) — 빼고 건다" % (where, error)]
+        for key in sorted(set(body) - {"names", "args"}):
+            problems.append("%s: deny.%s 은 모르는 칸이다(무시)" % (where, key))
+    elif kind == "wrap":
+        if body.get("kind") not in WRAP_KINDS:
+            return None, problems + ["%s: wrap.kind 는 %s 가운데 하나다 — 빼고 건다" % (where, ", ".join(WRAP_KINDS))]
+        if not isinstance(body.get("with"), str) or not body["with"]:
+            return None, problems + ["%s: wrap.with(감쌀 스크립트 경로나 @이름)가 없다 — 빼고 건다" % where]
+        missing = []
+        path, var = _expand_path(body["with"], paths, environ, where, missing)
+        if path is None:
+            why = missing[0] if missing else "%s: 감쌀 스크립트 자리 $%s 가 이 기기에 없다" % (where, var)
+            return None, problems + [why + " — 이 규칙은 걸지 않는다(감쌀 수단이 없는 기기)"]
+        rule["wrap_kind"], rule["with"] = body["kind"], path
+        for key in sorted(set(body) - {"kind", "with"}):
+            problems.append("%s: wrap.%s 은 모르는 칸이다(무시)" % (where, key))
+    else:
+        entries = body.get("paths")
+        if not isinstance(entries, list) or not entries or not all(isinstance(p, str) and p for p in entries):
+            return None, problems + ["%s: protect.paths 는 경로 글의 배열이다 — 빼고 건다" % where]
+        rule["paths"], rule["vars"] = [], []
+        for entry in entries:
+            missing = []
+            path, var = _expand_path(entry, paths, environ, where, missing)
+            problems += [m + " — 이 경로는 빼고 건다" for m in missing]
+            if path:
+                rule["paths"].append(path)
+            if var:
+                rule["vars"].append(var)
+        if not rule["paths"] and not rule["vars"]:
+            return None, problems + ["%s: 지킬 경로가 하나도 남지 않았다 — 이 규칙은 걸지 않는다" % where]
+        for key in sorted(set(body) - {"paths"}):
+            problems.append("%s: protect.%s 은 모르는 칸이다(무시)" % (where, key))
+    return rule, problems
+
+
+def merge(project, machine, paths, environ=None):
+    """(Rule 목록, 문제들). project·machine: 규칙 꼴 그대로의 목록(None 이면 없음). 기기 규칙은 더하기만 한다."""
+    environ = os.environ if environ is None else environ
+    out, problems, taken = [], [], set()
+    for source, raws in (("project", project or []), ("machine", machine or [])):
+        for raw in raws:
+            rule, found = check(raw, source, paths, environ, taken)
+            problems += found
+            if rule is not None:
+                out.append(rule)
+                taken.add(rule["name"])
+    return out, problems
+
+
+def active(cwd, environ=None):
+    """(이 자리에 걸린 Rule 목록, 문제들). 규칙 파일도 기기 규칙도 없으면 파일 몇 개를 보기만 하고 ([], [])."""
+    project, _, problems = load_project(cwd)
+    machine, paths, _, found, _ = load_machine(cwd)
+    problems += found
+    if not project and not machine:
+        return [], problems
+    rules, found = merge(project, machine, paths, environ)
+    return rules, problems + found
+
+
+# ── 판정 ──────────────────────────────────────────────────────────────
+
+def judge(command, cwd, rules):
+    """막을 까닭 한 줄 또는 None."""
+    if not rules:
+        return None
+    from command_rules.libs import shell
+    trusted = set(r["with"] for r in rules if r["kind"] == "wrap") or None
+    try:
+        cmds = _with_remote(shell, shell.parse(command, cwd, trusted=trusted, wide=True), trusted, 0)
+    except shell.Unreadable as error:
+        return _unreadable(command, rules, error)
+    for rule in rules:
+        why = CHECKS[rule["kind"]](shell, rule, cmds)
+        if why:
+            return "명령 규칙 %s: %s" % (rule["name"], why)
+    return None
+
+
+# ── 내장 판정 rm-bare-var(설정 없이 늘 건다 — "판정 종류는 코드, 내용은 설정"의 예외) ──
+# 규칙: 지우기는 "${VAR:?}" 꼴이나 실제 경로로만 한다. 빈 변수 경로로 rm 하지 않는다. 맨 변수(비면 그대로 빈 글이 되는 참조)가
+# rm 대상에 있으면, 비었을 때 다른 자리를 지우고 Claude 도 확인 창을 띄워 세션이 멈춘다 — 쓰는 그 순간에 고칠 꼴을 알려 막는다.
+BARE_RM = "rm-bare-var"
+BARE_RM_RULE = '지우기는 "${VAR:?}" 꼴이나 실제 경로로만 한다. 빈 변수 경로로 rm 하지 않는다'
+VAR_REF = re.compile(r"\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*)|([0-9@*#?!$-]))")
+BRACE_NAME = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*])(.*)$", re.S)
+SAFE_SPECIAL = set("#?!$-")  # 수·pid·종료 코드 — 경로가 비지 않는다(`/tmp/a.$$`)
+
+
+def _bare_refs(word):
+    """낱말 안의 맨 변수 참조들 — [(참조 글, 이름 또는 None(@·* — 고칠 꼴 없음))]. `${NAME:?…}`·`$$`·`$?` 등은 뺀다.
+    명령 풀기의 자리표(`$XARGS` — xargs 가 붙일 인자, `$__SUB` — `$( )` 자리)는 변수가 아니라 뺀다."""
+    from command_rules.libs import shell
+    out = []
+    for m in VAR_REF.finditer(word):
+        inner, plain, special = m.groups()
+        if plain is not None:
+            if m.group(0) not in (shell.XARGS, shell.SUB_MARK):
+                out.append((m.group(0), plain))
+        elif special is not None:
+            if special in SAFE_SPECIAL:
+                continue
+            out.append((m.group(0), None if special in "@*" else special))
+        else:
+            head = BRACE_NAME.match(inner)
+            if not head or head.group(2).startswith(":?"):
+                continue  # ${#x}·${!x} 같은 꼴은 보지 않는다, ${x:?…} 는 지킨 꼴
+            name = head.group(1)
+            out.append((m.group(0), None if name in "@*" else name))
+    return out
+
+
+def _fixed(argv):
+    """맨 변수를 "${NAME:?}" 로 바꾼 명령 꼴(보이기용). @·* 는 그대로 둔다."""
+    words = []
+    for word in argv:
+        refs = _bare_refs(word)
+        if not refs:
+            words.append(shlex.quote(word))
+            continue
+        text = word
+        for ref, name in refs:
+            if name is not None:
+                text = text.replace(ref, "${%s:?}" % name, 1)
+        words.append('"%s"' % text)
+    return " ".join(words)
+
+
+def bare_rm(command, cwd):
+    """rm 대상에 맨 변수가 있으면 막을 까닭 한 줄, 아니면 None. rm 과 $ 가 함께 든 글만 푼다(모든 Bash 앞이라 빠르게).
+    읽지 못한 명령은 지나간다(셸도 돌리지 못한다). 디스크에 있던 스크립트 파일 본문의 rm('in_file')은 보지 않는다 — 에이전트가
+    쓴 글이 아니고 그 안 변수를 그 자리에서 비게 만들 수 없다(같은 명령에 쓴 -c·heredoc·만든 파일은 계속 본다)."""
+    if "rm" not in command or "$" not in command:
+        return None
+    from command_rules.libs import shell
+    try:
+        cmds = _with_remote(shell, shell.parse(command, cwd, wide=True), None, 0)
+    except shell.Unreadable:
+        return None
+    for cmd in cmds:
+        argv = cmd["argv"]
+        if not argv or cmd.get("in_file") or os.path.basename(argv[0]) != "rm":
+            continue
+        options = True
+        for word in argv[1:]:
+            if options and word == "--":
+                options = False
+                continue
+            if options and word.startswith("-"):
+                continue
+            refs = _bare_refs(word)
+            if refs:
+                return ("명령 규칙(내장) %s: rm 대상 `%s`가 맨 변수다 — 비면 다른 자리를 지우고, 확인 창에 멈춘다. %s — 고친 꼴: `%s`"
+                        % (BARE_RM, refs[0][0], BARE_RM_RULE, _fixed(argv)))
+    return None
+
+
+def ssh_remote(argv):
+    """ssh 의 원격 명령 글(없으면 None)."""
+    args, i = argv[1:], 0
+    while i < len(args) and args[i].startswith("-"):
+        word = args[i]
+        i += 2 if len(word) == 2 and word[1] in SSH_VALUE_LETTERS else 1
+    rest = args[i + 1:]
+    return " ".join(rest) if rest else None
+
+
+def _with_remote(shell, cmds, trusted, depth):
+    """ssh 너머 명령을 풀어 그 ssh 뒤에 넣는다('remote' True)."""
+    out = []
+    for cmd in cmds:
+        cmd.setdefault("remote", depth > 0)
+        out.append(cmd)
+        argv = cmd["argv"]
+        if depth < MAX_REMOTE and argv and os.path.basename(argv[0]) == "ssh":
+            text = ssh_remote(argv)
+            if text:
+                inner = shell.parse(text, None, trusted=trusted, wide=True)
+                for one in inner:
+                    one["remote"] = True
+                    one["in_file"] = one.get("in_file") or cmd.get("in_file", False)  # 스크립트 파일 안 ssh 의 원격 글도 그 파일 몫
+                out += _with_remote(shell, inner, trusted, depth + 1)
+    return out
+
+
+def _show(argv):
+    return shlex.join(argv)[:120]
+
+
+def _deny(shell, rule, cmds):
+    for cmd in cmds:
+        argv = cmd["argv"]
+        if not argv or (cmd["remote"] and not rule["remote"]):
+            continue
+        if os.path.basename(argv[0]) not in rule["names"]:
+            continue
+        args = [a for a in argv[1:] if a != shell.XARGS]
+        if rule["args"] is not None and not rule["args"].search(" ".join(args)):
+            continue
+        if any(cmd["vars"].get(key) == value for key, value in rule["unless"]):
+            continue
+        return "`%s` — %s" % (_show(argv), rule["message"])
+    return None
+
+
+# wrap pytest-wide — 좁힘 판정
+PYTHON = re.compile(r"^python(\d+(\.\d+)?)?$")
+PYTEST_NAMES = {"pytest", "py.test"}
+RUNNERS = {"uv", "poetry", "pipenv", "pdm", "hatch", "rye"}  # '<이름> run <명령>' 으로 파이썬 도구를 돌리는 것
+RUNNER_VALUE_OPTS = {"--with", "--python", "-p", "--project", "--directory", "--env-file", "--group", "--extra", "--package",
+                     "-e", "--env"}
+PYTEST_VALUE_OPTS = {"-p", "-c", "-o", "-m", "-W", "-r", "-n", "--rootdir", "--basetemp", "--junitxml", "--junit-xml",
+                     "--deselect", "--ignore", "--ignore-glob", "--log-level", "--maxfail", "--durations", "--tb",
+                     "--confcutdir", "--override-ini", "--cov", "--cov-report", "--timeout", "--import-mode", "--dist",
+                     "--numprocesses", "--capture", "--log-file", "--log-cli-level", "--color"}
+INFO_OPTS = {"--version", "-V", "-h", "--help", "--co", "--collect-only", "--fixtures", "--markers"}
+PY_VALUE_OPTS = {"-X", "-W", "-Q"}
+LOOPS = {"for", "while", "until", "select", "repeat"}
+
+
+def pytest_args(argv):
+    """명령이 pytest 면 그 인자, 아니면 None(pytest·py.test·python -m pytest·uv/poetry/… run 뒤)."""
+    i = 0
+    while i < len(argv):
+        name = os.path.basename(argv[i])
+        if name in PYTEST_NAMES:
+            return argv[i + 1:]
+        if PYTHON.match(name):
+            j = i + 1
+            while j < len(argv) and argv[j].startswith("-"):
+                if argv[j] == "-m":
+                    return argv[j + 2:] if argv[j + 1:j + 2] == ["pytest"] else None
+                j += 2 if argv[j] in PY_VALUE_OPTS else 1
+            return None
+        if name in RUNNERS and argv[i + 1:i + 2] == ["run"]:
+            i += 2
+            while i < len(argv) and argv[i].startswith("-"):
+                i += 2 if argv[i] in RUNNER_VALUE_OPTS else 1
+            continue
+        return None
+    return None
+
+
+def narrowed(args):
+    """이름으로 좁힌 실행인가 — `-k <식>` 이 있거나 대상이 모두 `<파일>::<이름>`(조회 옵션도 좁힌 것). `-n` 2 이상이면 아니다."""
+    targets, keyword, workers, i = [], False, None, 0
+    while i < len(args):
+        word = args[i]
+        if word in INFO_OPTS:
+            return True
+        if word == "-k" or (word.startswith("-k") and len(word) > 2):
+            keyword = True
+            i += 2 if word == "-k" else 1
+            continue
+        if word in ("-n", "--numprocesses") and i + 1 < len(args):
+            workers = args[i + 1]
+        elif word.startswith("--numprocesses=") or (word.startswith("-n") and len(word) > 2 and not word.startswith("--")):
+            workers = word.split("=", 1)[1] if "=" in word else word[2:]
+        if word.startswith("-"):
+            i += 2 if word in PYTEST_VALUE_OPTS else 1
+            continue
+        targets.append(word)
+        i += 1
+    if workers is not None and workers not in ("0", "1"):
+        return False
+    return keyword or (bool(targets) and all("::" in t for t in targets))
+
+
+def _wrap(shell, rule, cmds):
+    outside = [c for c in cmds if not c["remote"] and rule["with"] not in c["wrapped_by"]]
+    hits, seen = [], set()
+    for cmd in outside:
+        args = pytest_args(cmd["argv"])
+        if args is None:
+            continue
+        spot = cmd.get("spot")
+        if spot is not None:  # 같은 pytest 낱말 자리는 하나로 센다(본 명령과 스크립트 뒤 인자 훑기 양쪽에서 나온다)
+            where = (spot[0], spot[1] + len(cmd["argv"]) - len(args) - 1)
+            if where in seen:
+                continue
+            seen.add(where)
+        hits.append((cmd, narrowed([a for a in args if a != shell.XARGS])))
+    loop = any(c["lead"] in LOOPS or (c["argv"] and c["argv"][0] in LOOPS) for c in outside)
+    for cmd, ok in hits:
+        if not ok:
+            return "감싸지 않은 넓은 pytest(`%s`) — %s" % (_show(cmd["argv"]), rule["message"])
+    for cmd, _ in hits:
+        procs = cmd["xargs_procs"]
+        if (procs is not None and procs != "1") or (cmd["bg"] and (len(hits) > 1 or loop)):
+            return "감싸지 않은 병렬 pytest(`%s`) — 좁힌 실행도 여럿 함께 띄우면 무겁다. %s" % (_show(cmd["argv"]), rule["message"])
+    return None
+
+
+# protect — 바꾸는 명령의 대상
+EXTRA_ALL = {"trash", "srm"}
+EXTRA_SKIP_FIRST = {"chflags"}
+EXTRA_LAST = {"ditto"}
+INTERP_WORDS = ("remove", "unlink", "rmdir", "rmtree", "rename", "replace", "write", "chmod", "touch", "mkdir")  # 금지 목록 데이터
+
+
+def _forms(rule):
+    """경로가 글에 나올 꼴들 — 실제 경로와 (다르면) 그 앞 /private 를 뗀 꼴(macOS /tmp·/var)."""
+    out = []
+    for path in rule["paths"]:
+        out.append(path)
+        if path.startswith("/private/"):
+            out.append(path[len("/private"):])
+    return out
+
+
+def _under(path, rule):
+    return any(path == p or path.startswith(p.rstrip("/") + "/") for p in rule["paths"])
+
+
+def _hits_word(shell, rule, word, cmd):
+    """낱말이 지킬 자리를 가리키나 — $VAR 참조, 글에 든 경로, 풀어 본 경로, 글롭."""
+    for name in rule["vars"]:
+        if re.search(r"\$(\{%s[}:]|%s(?![A-Za-z0-9_]))" % (name, name), word):
+            return True
+    if any(form in word for form in _forms(rule)):
+        return True
+    expanded = _with_vars(cmd, word)
+    path = shell.resolve(expanded, cmd["base"], cmd.get("redefined", ()))
+    if path and _under(path, rule):
+        return True
+    full = shell.expand(expanded, cmd["base"], cmd.get("redefined", ()))
+    if full and any(c in full for c in "*?["):
+        if not os.path.isabs(full) and cmd["base"]:
+            full = os.path.join(cmd["base"], full)
+        return any(_glob(form, full) or _glob(form, full.rstrip("/") + "/*") for form in _forms(rule))
+    return False
+
+
+def _glob(name, pattern):
+    """글롭 맞추기(대소문자 그대로). 명령 글의 낱말(sed 식의 '[^-[:alnum:]…' 같은)이 정규식으로 옮겨질 때 파이썬 3.9 가 내는
+    FutureWarning(겹친 집합)을 누르고, 그래도 못 옮기면 맞는 것으로 본다(막는 쪽)."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return fnmatch.fnmatchcase(name, pattern)
+    except re.error:
+        return True
+
+
+def _with_vars(cmd, word):
+    """낱말의 '$이름'·'${이름}' 을 그 명령이 보는 이 셸의 변수 값으로(모르는 것은 그대로 — 뒤 풀기가 None 으로)."""
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)",
+                  lambda m: _var(cmd, m.group(1) or m.group(2), m.group(0)), word)
+
+
+def _var(cmd, name, whole):
+    value = cmd["vars"].get(name)
+    return value if value is not None and "$" not in value and "`" not in value else whole
+
+
+def _targets(shell, cmd):
+    out = shell.write_targets(cmd)
+    argv = cmd["argv"]
+    if argv:
+        head, pos = os.path.basename(argv[0]), shell._positionals(argv[1:])
+        if head in EXTRA_ALL:
+            out += pos
+        elif head in EXTRA_SKIP_FIRST:
+            out += pos[1:]
+        elif head in EXTRA_LAST and pos:
+            out.append(pos[-1])
+    return out
+
+
+def _protect(shell, rule, cmds):
+    prev = None
+    for cmd in cmds:
+        argv = cmd["argv"]
+        fed = prev is not None and cmd["piped"] and any(_hits_word(shell, rule, w, prev) for w in prev["argv"][1:])
+        prev = cmd
+        for word in _targets(shell, cmd):
+            if word == shell.XARGS:
+                if fed:
+                    return "`%s`(앞 명령이 넘긴 대상) — %s" % (_show(argv), rule["message"])
+                continue
+            if word.startswith(shell.XARGS):
+                continue
+            if _hits_word(shell, rule, word, cmd):
+                return "`%s` — %s" % (_show(argv or [w for _, w in cmd["redirects"]]), rule["message"])
+        if _find_hits(shell, rule, cmd):
+            return "`%s` — %s" % (_show(argv), rule["message"])
+        code = cmd["code"]
+        if code and (any(form in code for form in _forms(rule)) or any(re.search(r"\b%s\b" % re.escape(v), code)
+                                                                       for v in rule["vars"])) \
+                and any(w in code for w in INTERP_WORDS):
+            return "`%s` — %s" % (_show(argv), rule["message"])
+    return None
+
+
+FIND_NAME = {"-name": False, "-iname": True}
+FIND_PATH = {"-path": False, "-ipath": True, "-wholename": False, "-iwholename": True}
+FIND_REGEX = {"-regex": False, "-iregex": True}
+FIND_RUNS = ("-exec", "-execdir", "-ok", "-okdir")
+FIND_NOT_AND = ("!", "-not", "-o", "-or")  # 거르개를 뒤집거나 갈래를 여는 것 — 있으면 거르개 없음으로 본다
+
+
+def _find_hits(shell, rule, cmd):
+    """find 가 시작 자리 아래에서 지킬 자리를 이름·경로 거르개로 골라 지우거나(-delete) 바꾸는 명령에 넘기나(-exec …).
+    시작 자리만 보던 판정은 'find /tmp -name <칸 이름>* -exec <지우기> {} +' 를 지나보냈다. 거르개(-name·-path·-regex 류)가
+    하나도 없으면 그 아래 모두로 본다. 다른 거르개(-type·-mtime …)는 판정하지 않는다(막는 쪽). 부정('!'·-not)이나 갈래(-o·-or)가
+    있으면 이름 거르개가 고르는 쪽을 셈할 수 없어 거르개 없음으로 본다(막는 쪽).
+    시작 자리는 그 명령이 보는 변수('D=…; find "$D"')를 먼저 풀고, 그래도 모르는 자리('$d'·'$(…)')는 판정하지 않는다 — 이
+    규칙의 다른 쓰기 대상('rm -r "$x"')과 같다. 이 훅은 모든 세션의 모든 Bash 앞이라, 모르는 자리를 '어디든'으로 보면 지킬
+    자리 하나만 있어도 흔한 'find "$d" -type f -delete'·'-exec chmod' 가 모두 막힌다. 시작 낱말이 지킬 자리를 글로 가리키는
+    것('$<지킬 변수>'·경로 글)은 쓰기 대상 판정(find -delete 의 시작 자리)과 -exec 풀이가 따로 잡는다."""
+    argv = cmd["argv"]
+    if not argv or os.path.basename(argv[0]) != "find":
+        return False
+    args = argv[1:]
+    runs, i = [], 0
+    while i < len(args):
+        if args[i] in FIND_RUNS:
+            j = i + 1
+            while j < len(args) and args[j] not in (";", "+"):
+                j += 1
+            runs.append(args[i + 1:j])
+            i = j + 1
+            continue
+        i += 1
+    if "-delete" not in args and not runs:
+        return False
+    filters = [(args[k], args[k + 1]) for k in range(len(args) - 1) if args[k] in FIND_NAME or args[k] in FIND_PATH
+               or args[k] in FIND_REGEX]
+    if any(a in FIND_NOT_AND for a in args):
+        filters = []
+    starts = []
+    for word in shell.find_starts(argv):
+        path = shell.resolve(_with_vars(cmd, word), cmd["base"], cmd.get("redefined", ()))
+        if path is not None:
+            starts.append(path)
+    for protected in rule["paths"]:
+        under = [s for s in starts if protected == s or protected.startswith(s.rstrip("/") + "/")]
+        if not under:
+            continue
+        candidates = _find_candidates(protected, under)
+        if filters and not any(_find_match(opt, pat, c) for opt, pat in filters for c in candidates):
+            continue
+        if "-delete" in args:
+            return True
+        for inner in runs:
+            fake = dict(cmd, argv=[protected if w == "{}" else w for w in inner], redirects=[], xargs=False, code=None)
+            if inner and any(_hits_word(shell, rule, t, fake) for t in _targets(shell, fake)):
+                return True
+    return False
+
+
+def _find_candidates(protected, starts):
+    """find 가 만날 자리 가운데 지킬 자리를 지우는 것들 — 지킬 자리와 시작 자리 아래의 그 조상들(조상을 지우면 함께 지워진다)."""
+    out, here = [protected], protected
+    floors = starts
+    while True:
+        parent = os.path.dirname(here)
+        if parent == here or not any(parent.startswith(f.rstrip("/") + "/") for f in floors):
+            break
+        out.append(parent)
+        here = parent
+    return out
+
+
+def _find_match(opt, pattern, path):
+    forms = [path] + ([path[len("/private"):]] if path.startswith("/private/") else [])
+    if opt in FIND_NAME:
+        name = os.path.basename(path)
+        if FIND_NAME[opt]:
+            return _glob(name.lower(), pattern.lower())
+        return _glob(name, pattern)
+    if opt in FIND_PATH:
+        if FIND_PATH[opt]:
+            return any(_glob(f.lower(), pattern.lower()) for f in forms)
+        return any(_glob(f, pattern) for f in forms)
+    try:
+        flags = re.IGNORECASE if FIND_REGEX[opt] else 0
+        return any(re.fullmatch(pattern, f, flags) for f in forms)
+    except re.error:
+        return True  # 못 읽는 정규식 — 막는 쪽
+
+
+CHECKS = {"deny": _deny, "wrap": _wrap, "protect": _protect}
+
+
+UNREADABLE_PYTEST = re.compile(r"(^|[\s;&|(`/])(pytest|py\.test)(\s|$)|\s-m\s+pytest(\s|$)")
+
+
+def _unreadable(command, rules, error):
+    """읽지 못한 명령 — 셸도 이 글을 돌리지 못하지만, 글에 deny 이름이나 지킬 경로가 보이면 막는다(고쳐 다시 쓰게)."""
+    for rule in rules:
+        hit = False
+        if rule["kind"] == "deny":
+            hit = any(re.search(r"(^|[\s;&|(`/])%s(\s|$)" % re.escape(n), command) for n in rule["names"]) and (
+                rule["args"] is None or bool(rule["args"].search(command)))
+        elif rule["kind"] == "protect":
+            hit = any(form in command for form in _forms(rule)) or any("$" + v in command or "${" + v in command
+                                                                       for v in rule["vars"])
+        elif rule["kind"] == "wrap":  # 글에 pytest 낱말이 있고 감쌀 스크립트 이름이 없으면
+            hit = bool(UNREADABLE_PYTEST.search(command)) and os.path.basename(rule["with"]) not in command
+        if hit:
+            return "명령 규칙 %s: 명령을 나눌 수 없어(%s) 글 전체로 봤다 — 따옴표를 맞춰 다시 쓴다. %s" % (
+                rule["name"], error, rule["message"])
+    return None

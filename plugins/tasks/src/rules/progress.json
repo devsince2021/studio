@@ -1,0 +1,12 @@
+{
+  "states": ["open", "active", "hold", "done"],
+  "start": "open",
+  "paths": [
+    {"from": "open", "to": "active", "gate": "requirements"},
+    {"from": "open", "to": "hold", "gate": null},
+    {"from": "active", "to": "hold", "gate": null},
+    {"from": "hold", "to": "active", "gate": null},
+    {"from": "active", "to": "done", "gate": null},
+    {"from": "hold", "to": "done", "gate": null}
+  ]
+}

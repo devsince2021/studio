@@ -1,0 +1,6 @@
+{
+  "about": "토큰 정책의 기본 숫자(퍼센트). 세팅 파일의 토큰 항목 policy 에 limit·fallback·recover 칸이 없거나 일부만 있으면 이 값으로 채운다. order·enabled 는 토큰에 묶인 값이라 세팅 파일에 꼭 둔다.",
+  "limit": {"five_hour": 85, "seven_day": 95},
+  "fallback": {"five_hour": 95, "seven_day": 99.5},
+  "recover": {"five_hour": 15, "seven_day": 2}
+}

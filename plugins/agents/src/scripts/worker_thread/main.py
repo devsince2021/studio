@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""worker-thread 입구: 명령 이름을 받아 commands/ 의 해당 명령으로 넘긴다.
+
+    main.py prepare --path <자리> [--terminal <프리셋>] --exec-prefix <JSON 배열>     (그 저장소에서 탭을 열 수 있게 — orca 등록)
+    main.py anchor --path <후보> [--path <후보> …] [--terminal <프리셋>] --exec-prefix <JSON 배열>
+    main.py start  --folder <폴더> --home <홈> --name <이름> --session-id <UUID> --model <모델> [--prompt <첫 지시>]
+                   [--terminal <프리셋>] [--anchor <닻>] [--env <이름=값>]… --exec-prefix <JSON 배열>      (토큰은 표준 입력)
+    main.py resume (start 와 같은 인자) [--handle <옛 탭의 손잡이>]                        (토큰은 표준 입력)
+    main.py send   --socket <소켓> --text <글> --from <보내는 쪽> --exec-prefix <JSON 배열>
+    main.py stop   [--pid <pid>] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>]]
+                   --exec-prefix <JSON 배열>
+    main.py close  --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>] --exec-prefix <JSON 배열>
+    main.py worktree {check|create --path <자리> --name <이름> --base <가지>|remove --worktree <워크트리>}
+                   [--terminal <프리셋>] --exec-prefix <JSON 배열>          (터미널이 관리하는 워크트리 — orca 만)
+
+다른 패키지를 부르지 않는다. 재료는 부르는 쪽이 건넨다.
+"""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS = os.path.dirname(HERE)  # src/scripts — 플러그인 공용 libs 와 이 패키지를 이름으로 찾는다
+# 이 폴더는 import 길에서 뺀다 — 이 폴더 안 libs·commands 가 공용 libs 를 가리지 않게
+sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.path.realpath(HERE)]
+sys.path.insert(0, SCRIPTS)
+
+from worker_thread.commands import anchor, close, prepare, resume, send, start, stop, worktree  # noqa: E402
+from libs.errors import Stop  # noqa: E402
+
+COMMANDS = {
+    "prepare": prepare.main,
+    "anchor": anchor.main,
+    "start": start.main,
+    "resume": resume.main,
+    "send": send.main,
+    "stop": stop.main,
+    "close": close.main,
+    "worktree": worktree.main,
+}
+
+
+def main(argv):
+    if not argv or argv[0] not in COMMANDS:
+        sys.stderr.write("쓰는 법: main.py {prepare,anchor,start,resume,send,stop,close,worktree} …\n")
+        return 2
+    try:
+        return COMMANDS[argv[0]](argv[1:])
+    except Stop as stop_:
+        sys.stderr.write("worker-thread: %s\n" % stop_)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

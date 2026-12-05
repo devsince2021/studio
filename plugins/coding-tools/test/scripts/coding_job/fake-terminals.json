@@ -1,0 +1,14 @@
+{
+  "default": "fake",
+  "presets": {
+    "fake": {
+      "tool": "sh",
+      "open": ["sh", "-c", "nohup sh -c \"$1\" >/dev/null 2>&1 & echo fake-$!", "sh", "{command}"],
+      "handle": {"from": "stdout"},
+      "close": ["sh", "-c", "echo closed \"$1\" >> \"$CLAUDE_CONFIG_DIR/fake-closed.log\"", "sh", "{handle}"],
+      "read": ["sh", "-c", "cat \"$CLAUDE_CONFIG_DIR/fake-screen\" 2>/dev/null; exit 0", "sh", "{handle}"],
+      "tty": ["sh", "-c", "cat \"$CLAUDE_CONFIG_DIR/fake-tty\" 2>/dev/null || echo /dev/fake-tab-without-a-tty", "sh", "{handle}"],
+      "gone": null
+    }
+  }
+}

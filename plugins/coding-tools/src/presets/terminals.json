@@ -1,0 +1,34 @@
+{
+  "default": "orca",
+  "presets": {
+    "orca": {
+      "tool": "orca",
+      "open": ["orca", "terminal", "create", "--worktree", "path:{folder}", "--title", "{title}",
+               "--command", "{command}", "--json"],
+      "handle": {"from": "json", "path": ["result", "terminal", "handle"]},
+      "close": ["orca", "terminal", "close", "--terminal", "{handle}", "--tab", "--json"],
+      "read": ["orca", "terminal", "read", "--terminal", "{handle}", "--screen", "--json"],
+      "gone": "terminal_handle_stale",
+      "tty": null,
+      "retry": "selector_not_found",
+      "prepare": {"check": ["orca", "repo", "show", "--repo", "path:{root}", "--json"],
+                  "register": [["orca", "repo", "add", "--path", "{root}", "--json"],
+                               ["orca", "repo", "set", "--repo", "path:{root}", "--external-worktree-visibility", "hide",
+                                "--json"]],
+                  "notice": "Orca에 저장소를 등록했다({root}, 바깥 작업 경로 숨김)"}
+    },
+    "tmux": {
+      "tool": "tmux",
+      "open": ["tmux", "new-session", "-d", "-s", "{title}", "-c", "{folder}", "-P", "-F", "#{session_id}",
+               "{command}"],
+      "handle": {"from": "stdout"},
+      "close": ["sh", "-c", "tmux has-session -t \"$1\" 2>/dev/null || exit 0; exec tmux kill-session -t \"$1\"",
+                "sh", "{handle}"],
+      "read": ["tmux", "capture-pane", "-p", "-t", "{handle}"],
+      "tty": ["sh", "-c", "tmux has-session -t \"$1\" 2>/dev/null || exit 0; exec tmux display-message -p -t \"$1\" '#{pane_tty}'",
+              "sh", "{handle}"],
+      "gone": null,
+      "prepare": null
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "description": "코딩 흐름을 task 에서 연다 — (1) PreToolUse(Bash) gate: 명령 글에 coding-job open 이 있으면 --requirements 가 task 폴더의 requirements.md 이고 흐름 이름이 그 task 폴더 이름(<번호>-<이름>)과 같고 그 task 가 이 리드(--lead 또는 세션 환경 STUDIO_AGENT)의 것이고 요구사항 꼴 검사를 통과하는지 본다(누가 불렀나가 아니라 조건). 아니면 막고 감싸는 명령 open 과 맞는 꼴을 알린다. 다른 명령은 곧바로 지나가고, tasks·coding-tools 가 없으면 지나간다. (2) SessionStart(startup·resume·clear·compact) brief: 긱이 아닌 세션에 '코딩 작업은 task 에서 연다' 안내 서너 줄.",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/src/scripts/open_flow_from_task/main.py\" gate"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/src/scripts/open_flow_from_task/main.py\" brief",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}

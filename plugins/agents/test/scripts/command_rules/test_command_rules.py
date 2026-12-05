@@ -1,0 +1,1222 @@
+"""명령 규칙(command_rules — libs/cmdrules.py, 훅 pre-tool, config) 시험.
+
+예시 설정은 규칙 셋 하나다(시험 안에서만 example-repo 낱말을 쓴다):
+  1 Gradle 데몬 전체 끄기 — deny, ssh 너머도
+  3 orca 로 세션끼리 메시지 — deny, 예외 표지 ORCA_KEYS=1, ssh 너머는 통과
+  5 단위 잠금 — (가) wrap pytest-wide, (나) protect 잠금 칸
+잠금 스크립트·잠금 칸은 임시 자리(임시 HOME 아래 ~/tools/run-lock.sh, 임시 폴더의 칸)다.
+"""
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+PLUGIN_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+SCRIPTS = os.path.join(PLUGIN_DIR, "src", "scripts")
+PACKAGE_DIR = os.path.join(SCRIPTS, "command_rules")
+ENTRY = os.path.join(PACKAGE_DIR, "main.py")
+if SCRIPTS not in sys.path:
+    sys.path.insert(0, SCRIPTS)
+
+from command_rules.libs import cmdrules  # noqa: E402
+
+TAG = "[agents command-rules]"
+NEW = ("agents", "command-rules")  # 세팅의 이 패키지 칸
+OLD = ("tools", "guard")  # 옛 칸 — 0.9.0 한 판만 읽었다, 이제 config check 가 남은 것을 짚기만 한다
+MOVED = ("coding-tools", "guard")  # 옛 칸을 통째로 옮긴 칸 — 위와 같다
+
+LOCK = "zsh ~/tools/run-lock.sh"
+QUIET = "sh .agents/skills/quiet-run/quiet-run.sh"
+SEND = "orca terminal send --terminal t1 --text hi --enter"
+
+GRADLE_MSG = ("Gradle 데몬 전체 정지(gradlew --stop, pkill/killall …Gradle)는 금지다. 다른 세션의 빌드가 끊긴다. "
+              "정리는 자기 작업본 pid만 kill한다.")
+_OPTS = r"\s+-\S+(?:\s+(?!send(?:\s|$)|dispatch(?:\s|$))[^-\s]\S*)?"
+ORCA_ARGS = r"(?:^|\s)(?:terminal(?:%s)*\s+send|orchestration(?:%s)*\s+(?:send|dispatch))(?:\s|$)" % (_OPTS, _OPTS)
+ORCA_MSG = ("같은 기기 세션에 orca 로 메시지를 보내지 않는다 — SendMessage(to: \"uds:/tmp/cc-socks/<pid>.sock\")로 보낸다. "
+            "pid 찾기: /tmp/cc-socks/*.sock 의 pid 를 ps eww 로 보고 상대 홈(CLAUDE_CONFIG_DIR)으로 고른다. 다른 기기는 ssh 너머로, "
+            "메시지가 아닌 키 입력(/exit·세션 켜기)과 소켓이 없는 상대(Codex)는 앞에 ORCA_KEYS=1 을 붙인다.")
+PYTEST_MSG = ("시험 파일 전체·폴더·대상 없는 pytest와 병렬 되풀이는 단위 잠금 안에서 돈다 — "
+              "`zsh ~/tools/run-lock.sh <이름> <그 명령>`. 잠금 밖은 이름으로 좁힌 실행(`-k <식>`이나 `<파일>::<이름>`)만.")
+SLOT_MSG = "잠금 칸은 손대지 않는다 — 죽은 칸은 잠금 스크립트가 스스로 치운다."
+
+
+def project_rules():
+    """example-repo 1·3·5 를 옮긴 프로젝트 규칙(.agents/guard/rules.json 의 꼴)."""
+    return {"rules": [
+        {"name": "gradle-daemon-stop", "deny": {"names": ["gradlew", "gradle"], "args": r"(?:^|\s)--stop(?:\s|=|$)"},
+         "remote": True, "message": GRADLE_MSG},
+        {"name": "gradle-daemon-kill", "deny": {"names": ["pkill", "killall"], "args": "(?i)gradle"},
+         "remote": True, "message": GRADLE_MSG},
+        {"name": "orca-message", "deny": {"names": ["orca"], "args": ORCA_ARGS}, "unless": ["ORCA_KEYS=1"],
+         "message": ORCA_MSG},
+        {"name": "unit-lock-pytest", "wrap": {"kind": "pytest-wide", "with": "@lock_script"}, "message": PYTEST_MSG},
+        {"name": "unit-lock-slots", "protect": {"paths": ["@lock_slots", "$RUN_LOCK_BASE"]}, "message": SLOT_MSG},
+    ]}
+
+
+class Env(unittest.TestCase):
+    """임시 HOME(잠금 스크립트를 둔다)·임시 잠금 칸 자리·RUN_LOCK_BASE 없음."""
+
+    def setUp(self):
+        self.tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.home = os.path.join(self.tmp, "home")
+        os.makedirs(os.path.join(self.home, "tools"))
+        with open(os.path.join(self.home, "tools", "run-lock.sh"), "w") as f:
+            f.write("#!/bin/sh\nexec \"$@\"\n")
+        self.slots = os.path.join(self.tmp, "example-repo-run.slots")  # 만들지 않는다 — 글로만 쓴다
+        self.cwd = os.path.join(self.tmp, "work")
+        os.makedirs(self.cwd)
+        self.saved = dict((k, os.environ.get(k)) for k in ("HOME", "RUN_LOCK_BASE", "ORCA_KEYS", "STUDIO_SETTINGS",
+                                                            "CLAUDE_PROJECT_DIR"))
+        self.addCleanup(self._restore)
+        os.environ["HOME"] = self.home
+        os.environ["STUDIO_SETTINGS"] = os.path.join(self.tmp, "none.json")  # 진짜 세팅 파일을 읽지 않는다
+        os.environ.pop("RUN_LOCK_BASE", None)
+        os.environ.pop("ORCA_KEYS", None)
+        os.environ.pop("CLAUDE_PROJECT_DIR", None)  # 세션이 시작한 자리 — 시험마다 필요한 것만 둔다
+        self.paths = {"lock_script": "~/tools/run-lock.sh", "lock_slots": self.slots}
+        self.rules, problems = cmdrules.merge(project_rules()["rules"], [], self.paths)
+        self.assertEqual(problems, [])
+        self.assertEqual([r["name"] for r in self.rules], [r["name"] for r in project_rules()["rules"]])
+
+    def _restore(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+    def r(self, cmd, rules=None):
+        return cmdrules.judge(cmd, self.cwd, self.rules if rules is None else rules)
+
+    def only(self, name):
+        return [r for r in self.rules if r["name"] == name]
+
+
+# ── 1. Gradle 데몬 전체 끄기(block-gradle-stop.sh 6행의 정규식과 그 시험 HookTest.test_gradle_unchanged) ──
+
+class GradleStopTest(Env):
+    BLOCKED = ("./gradlew --stop", "pkill -f GradleDaemon",  # HookTest 의 둘
+               "gradle --stop", "./gradlew -q --stop", "/x/y/gradlew --stop", "gradlew --stop", "pkill -9 -f gradle",
+               "killall gradle", "killall java Gradle", "pkill -f org.gradle.launcher.daemon.bootstrap.GradleDaemon",
+               "cd x && ./gradlew --stop", "sh -c './gradlew --stop'", "echo $(./gradlew --stop)",
+               "ssh machine-b './gradlew --stop'", "ssh -o BatchMode=yes machine-b 'pkill -f GradleDaemon'",
+               f"{LOCK} t ./gradlew --stop", f"{QUIET} n ./gradlew --stop", "nohup ./gradlew --stop &")
+    PASSED = ("./gradlew --version", "ls",  # HookTest 의 통과 둘(셋째 ./gradlew test 감싸기는 이번 대상 아님 — 아래)
+              f"{QUIET} n {LOCK} t ./gradlew test", "./gradlew test", "./gradlew test --stop-on-first-failure",
+              "echo './gradlew --stop'", "git commit -m 'gradlew --stop 막음'", "grep -rn 'pkill gradle' .",
+              "pkill -f my-server", "kill 1234", "cat <<'E'\n./gradlew --stop\nE")
+
+    def test_blocked(self):
+        for cmd in self.BLOCKED:
+            with self.subTest(cmd=cmd):
+                why = self.r(cmd)
+                self.assertIsNotNone(why)
+                self.assertIn("Gradle 데몬 전체 정지", why)
+
+    def test_passed(self):
+        for cmd in self.PASSED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd))
+
+
+# ── 3. orca 메시지(test_guard_bash.py 의 orca_reason 사례) ─────────────────────────────────
+
+class OrcaTest(Env):
+    """B124OrcaTest — 명령 자리의 orca 메시지(terminal send·orchestration send·dispatch)를 막는다.
+    ssh 너머·앞 지정 ORCA_KEYS=1은 둔다. echo·따옴표 안 글·heredoc 본문은 명령이 아니다."""
+
+    def test_single_quoted_backticks_are_text(self):
+        self.assertIsNone(self.r("sed -i '' '147s/x `orca terminal send`로/y/' f"))
+        self.assertIsNone(self.r("grep -n '$(orca terminal send --text x)' f"))
+        self.assertIsNotNone(self.r('echo "`orca terminal send --text x`"'))
+
+    BLOCKED = (SEND, f"~/.local/bin/{SEND}", f"/home/x/.local/bin/{SEND}", "orca --json terminal send --terminal t --text hi",
+               "orca orchestration send --to x --text hi", "orca orchestration dispatch --terminal t --task x",
+               f"echo a && {SEND}", f"echo a; {SEND}", f"true || {SEND}", f"({SEND})", f"{{ {SEND}; }}",
+               f"for i in 1; do {SEND}; done", f"if true; then {SEND}; fi", f"echo t | xargs {SEND}",
+               f"env {SEND}", f"command {SEND}", f"nohup {SEND} &", f"timeout 10 {SEND}", f"exec {SEND}",
+               f"sh -c '{SEND}'", f'bash -c "{SEND}"', f"zsh -lc '{SEND}'", f"eval {SEND}", f"eval '{SEND}'",
+               f"echo $({SEND})", f"x=`{SEND}`", f"cat <<E\n$({SEND})\nE",
+               f"caffeinate -i {SEND}", f"sh .agents/skills/quiet-run/quiet-run.sh n {SEND}", f"env -S '{SEND}'",
+               f"bash <<'E'\n{SEND}\nE", f"sh <<< '{SEND}'", f"find . -maxdepth 0 -exec {SEND} \\;",
+               f"ORCA_KEYS=0 {SEND}", f"echo ORCA_KEYS=1; {SEND}", f"ORCA_KEYS=1 echo x; {SEND}",
+               f"ssh machine-b x; {SEND}", f"git commit -m x && {SEND}",
+               "orca terminal --terminal t send --text hi", "orca terminal --worktree path:/x send --text hi",
+               "orca terminal --json send --text hi", "orca orchestration --to x send --text hi",
+               f"ORCA_KEYS=1 echo x && sh -c '{SEND}'", f"caffeinate -i {SEND} && ssh machine-b x")
+    PASSED = ("orca terminal read --terminal t --screen", "orca terminal list --json", "orca terminal wait --terminal t --for tui-idle",
+              "orca terminal create --worktree path:/x --title y --json", "orca terminal close --terminal t", "orca status",
+              "orca terminal read --terminal send", "orca --help",
+              f"echo {SEND}", f"echo '{SEND}'", f"printf '%s\\n' '{SEND}'", f"git commit -m '{SEND} 막음'",
+              "grep -rn 'orca terminal send' .", f"cat <<'E'\n{SEND}\nE", f"cat <<E\n{SEND}\nE", f"cat <<'E'\n$({SEND})\nE",
+              f"sh -c 'echo {SEND}'", f"python3 -c 'print(\"{SEND}\")'", "# orca terminal send",
+              f"ssh machine-b '{SEND}'", f"ssh machine-b {SEND}", f'ssh -o BatchMode=yes machine-b "{SEND}"',
+              f"ssh -o BatchMode=yes machine-b \"zsh -lic '{SEND}'\"",
+              f"ORCA_KEYS=1 {SEND}", f"env ORCA_KEYS=1 {SEND}", f"export ORCA_KEYS=1; {SEND}", f"ORCA_KEYS=1; {SEND}",
+              "ORCA_KEYS=1 orca terminal send --terminal t --text /exit --enter", "ls; echo ok",
+              f"ORCA_KEYS=1 zsh -lic '{SEND}'", f"ORCA_KEYS=1 sh -c '{SEND}'",
+              f"caffeinate -i ssh machine-b {SEND}", f"sh .agents/skills/quiet-run/quiet-run.sh n ssh machine-b {SEND}",
+              "orca terminal read --terminal send --screen")
+
+    def test_blocks_message_commands(self):
+        for cmd in self.BLOCKED:
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def test_passes_non_message_and_text(self):
+        for cmd in self.PASSED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_script_file_body_is_seen(self):
+        path = os.path.join(self.cwd, "s.sh")
+        with open(path, "w") as f:
+            f.write(f"#!/bin/sh\n{SEND}\n")
+        for cmd in ("sh s.sh", f"bash {path}", "source s.sh", f". {path}"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def test_message_carries_configured_text(self):
+        msg = self.r(SEND)
+        for word in ("SendMessage", "uds:/tmp/cc-socks/", "/tmp/cc-socks/*.sock", "CLAUDE_CONFIG_DIR", "ORCA_KEYS=1", "ssh",
+                     "terminal send", "orca-message"):
+            self.assertIn(word, msg)
+        self.assertIn("orchestration send", self.r("orca orchestration send --to x"))
+
+    def test_unsplittable_blocks(self):
+        self.assertTrue(self.r("orca terminal send 'x"))
+        self.assertIsNone(self.r("echo 'x"))  # 규칙 낱말이 없으면 둔다(셸도 돌리지 못한다)
+
+
+class OrcaHeredocTest(Env):
+    """B236HeredocSubTest·B247NestedSubTest·B249(파이프 셸·만든 스크립트)의 orca 사례."""
+
+    def bodies(self, inner):
+        return (f"cat <<E\nit's $({inner})\nE", f"cat <<E\nit's `{inner}`\nE", f"cat <<-E\n\tdon't\n\t$({inner})\n\tE",
+                f"cat > /tmp/f <<EOF\nwon't\n$({inner})\nEOF", f"git commit -F - <<E\nit's\n`{inner}`\nE")
+
+    def test_blocks_after_apostrophe(self):
+        for cmd in self.bodies(SEND):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def test_text_bodies_pass(self):
+        for cmd in (f"cat <<'E'\nit's $({SEND})\nE", f"cat <<\"E\"\nit's `{SEND}`\nE", f"cat <<E\nit's \\$({SEND})\nE",
+                    f"cat <<E\nit's {SEND}\nE", f"cat <<E\nit's \\`{SEND}\\`\nE"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_unterminated_body_is_seen(self):
+        for cmd in (f"cat <<E\n$({SEND})", f"cat <<E\nit's $({SEND})", f"cat <<-E\n\tdon't\n\t`{SEND}`"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def test_after_terminator_not_hidden(self):
+        for cmd in (f'cat <<E\nit\'s\nE\necho "x $({SEND})"', f"cat <<E\nit's\nE\necho `{SEND}`",
+                    f'cat <<-E\n\tdon\'t\n\tE\necho "`{SEND}`" | wc -c', f"cat <<E\nit's\nE\nls; x=$({SEND})"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def test_quoted_heredoc_word_is_text(self):
+        for cmd in (f'echo "a <<E"\n$({SEND})', f"echo 'x <<E'\n`{SEND}`"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        self.assertIsNone(self.r(f"cat <<'E'\nit's $({SEND})"))
+
+    def nested(self, inner):
+        return (f'echo "$({inner} $(echo x))"', f'echo "$( ({inner}) )"', f'echo "$(case x in a) {inner};; esac)"',
+                f'echo "$(case x in (a) {inner};; esac)"', f'x="$(echo "$(true)" ; {inner})"', f'echo "$(echo ")" ; {inner})"',
+                f'echo "$(echo a # )\n{inner})"', f'echo "$({inner}', f'echo "$(echo \\) ; {inner})"')
+
+    def test_blocks_nested_in_quotes(self):
+        for cmd in self.nested(SEND):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def test_prefix_marks_kept_on_piped_shell(self):
+        self.assertIsNone(self.r("cat <<'E' | ORCA_KEYS=1 sh\norca terminal send --terminal t --text x\nE"))
+        self.assertTrue(self.r("cat <<'E' | sh\norca terminal send --terminal t --text x\nE"))
+
+    def test_piped_bodies(self):  # B249PipedHeredocTest.piped 의 꼴들 — 파이프로 셸에 넘긴 heredoc 본문
+        body = "orca terminal send --terminal t --text x"
+        for cmd in (f"cat <<'E' | sh\n{body}\nE", f"cat <<E | bash -s a b\n{body}\nE", f"cat <<'E' | tr a a | sh\n{body}\nE",
+                    f"cat <<'E' |& zsh -\n{body}\nE", f"tee /dev/null <<'E' | sh\n{body}\nE",
+                    f"{{ cat <<'E'; }} | sh\n{body}\nE", f"(cat <<'E') | sh\n{body}\nE",
+                    f"cat <<'E' | bash /dev/stdin\n{body}\nE", f"cat <<'E' | sh /dev/fd/0 a\n{body}\nE"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def made(self, body):
+        f = os.path.join(self.cwd, "run.sh")
+        return (f"tee {f} <<'E' >/dev/null\n{body}\nE\nsh {f}", f"cat > {f} <<'E'\n{body}\nE\nbash {f}",
+                f"cat <<'E' > {f} && . {f}\n{body}\nE")
+
+    def test_sees_made_script(self):
+        for cmd in self.made("orca terminal send --terminal t --text x"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        for cmd in self.made("echo ok"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+
+# ── 5 (가). 단위 잠금 밖 무거운 pytest(test_lock_guard.py PytestReasonTest) ────────────────
+
+class PytestWideTest(Env):
+    BLOCKED = (
+        "pytest tests/test_x.py",
+        "pytest",
+        "pytest -q",
+        "python3 -m pytest plugins/coding-tools/test",
+        "python -m pytest tests/",
+        ".agents/tools/.venv/py314/bin/python -m pytest -p no:cacheprovider --import-mode=importlib plugins/coding-tools/test/scripts/guard",
+        "/usr/bin/python3 -I -m pytest tests/test_a.py",
+        "cd /home/x/repo && pytest tests/test_a.py -q",
+        "bash -c 'pytest tests/'",
+        "zsh -lc 'cd /x && python3 -m pytest tests/test_a.py'",
+        "pytest -m slow tests/x.py",
+        "pytest tests/a.py::T::t tests/b.py",
+        "nohup python3 -m pytest tests/ > /tmp/log 2>&1 &",
+        "echo $(pytest tests/)",
+        "py.test tests/",
+        "uv run pytest tests/",
+        "env PYTHONPATH=. pytest tests/",
+        "timeout 600 pytest tests/a.py",
+        f"{QUIET} t pytest tests/",
+        "pytest -n 8 tests/a.py::T::t",
+        "zsh ~/elsewhere/run-lock.sh t pytest tests/",
+    )
+    PARALLEL = (
+        "for i in 1 2 3 4; do pytest t.py::T::test_a & done; wait",
+        "pytest a.py::T::t & pytest b.py::U::u & wait",
+        "seq 8 | xargs -P 8 -I{} pytest a.py::T::t",
+        "seq 8 | xargs -P8 -n1 python3 -m pytest a.py::T::t",
+        "while true; do python3 -m pytest a.py::T::t & done",
+        "for i in 1 2; do bash -c 'pytest a.py::T::t' & done; wait",
+    )
+    PASSED = (
+        f"{LOCK} kit-test pytest tests/",
+        f"{LOCK} kit-test python3 -m pytest tests/",
+        f"{LOCK} kit-test .agents/tools/.venv/py314/bin/python -m pytest plugins/tools/test",
+        f"{QUIET} t {LOCK} t pytest tests/",
+        f"{LOCK} t sh -c 'for i in 1 2; do pytest a.py & done; wait'",
+        f"{LOCK} t sh -c 'seq 4 | xargs -P 4 -I{{}} pytest a.py'",
+        "pytest -k 'lock and not slow' tests/test_x.py",
+        "pytest -kfoo tests/",
+        "python3 -m pytest -k test_one",
+        "pytest tests/test_x.py::T::test_a -q",
+        "python3 -m pytest tests/a.py::T::t tests/b.py::U::u",
+        "pytest -p no:cacheprovider tests/a.py::T::t > /tmp/out.txt 2>&1",
+        "ssh machine-b 'cd ~/x && pytest tests/'",
+        "ssh -o BatchMode=yes machine-b 'for i in 1 2; do pytest a.py & done'",
+        "echo pytest tests/",
+        "grep -rn pytest .",
+        "pip install pytest",
+        "pytest --version",
+        "python3 -m pytest --help",
+        "for i in 1 2 3; do pytest a.py::T::t; done",
+        "pytest a.py::T::t &",
+        "python3 -m unittest discover -s tests",
+        "python3 tests/run_all.py",
+        "git commit -m 'pytest 고침'",
+    )
+
+    def test_blocked(self):
+        for cmd in self.BLOCKED:
+            with self.subTest(cmd=cmd):
+                why = self.r(cmd)
+                self.assertIsNotNone(why)
+                self.assertIn("run-lock.sh", why)
+
+    def test_parallel_blocked(self):
+        for cmd in self.PARALLEL:
+            with self.subTest(cmd=cmd):
+                why = self.r(cmd)
+                self.assertIsNotNone(why)
+                self.assertIn("병렬", why)
+
+    def test_passed(self):
+        for cmd in self.PASSED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd))
+
+
+# ── 5 (나). 잠금 칸 손대기(test_lock_guard.py SlotReasonTest) ─────────────────────────────
+
+class ProtectTest(Env):
+    def cases(self):
+        slots = self.slots
+        # 원래 사례 'rm -rf /private/tmp/…' — 칸을 실제 경로와 다른 꼴로 적은 것(macOS 임시 폴더는 /private 를 뗀 꼴도 같은 자리)
+        other = slots[len("/private"):] if slots.startswith("/private/") else slots
+        blocked = (
+            f"rm {slots}/slot2/owner",
+            f"rmdir {slots}/slot2",
+            f"rm {slots}/slot2/owner && rmdir {slots}/slot2",
+            f"rm -rf {other}/slot1",
+            f"mv {slots}/slot1 /tmp/x",
+            f"echo 'x pid=1' > {slots}/slot1/owner",
+            f"echo x >> {slots}/slot1/owner",
+            f"touch {slots}/slot3",
+            f"chmod 000 {slots}/slot1",
+            f"mkdir {slots}/slot1",
+            f"cp /tmp/o {slots}/slot1/owner",
+            f"B={slots}; rm -r $B/slot1",
+            'rm -rf "$RUN_LOCK_BASE/slot1"',
+            "rm -rf ${RUN_LOCK_BASE}/slot1",
+            f"find {slots} -name owner -delete",
+            f"find {slots} -name owner -exec rm {{}} +",
+            f"ls -d {slots}/slot* | xargs rm -rf",
+            f"bash -c 'rm {slots}/slot1/owner'",
+            f"cd {slots} && rm slot1/owner",
+            f"python3 -c \"import shutil; shutil.rmtree('{slots}/slot1')\"",
+            f"ssh machine-b 'rm -rf {slots}/slot1'",
+            f"echo $(rm {slots}/slot1/owner)",
+        )
+        passed = (
+            f"ls -la {slots}",
+            f"ls {slots}/slot*",
+            f"cat {slots}/slot*/owner",
+            f"find {slots} -name owner",
+            f"stat {slots}/slot1",
+            f"cat {slots}/slot1/owner > /tmp/scratch/o.txt",
+            f"grep pid {slots}/slot1/owner",
+            f"cp {slots}/slot1/owner /tmp/scratch/o.txt",
+            f"{LOCK} t pytest tests/",
+            "rm /tmp/other/file",
+            f"echo 'rm {slots}/slot1' ",
+            f"git commit -m 'rm {slots} 막음'",
+        )
+        return blocked, passed
+
+    def test_blocked(self):
+        for cmd in self.cases()[0]:
+            with self.subTest(cmd=cmd):
+                why = self.r(cmd)
+                self.assertIsNotNone(why)
+                self.assertIn("잠금 칸은 손대지 않는다", why)
+
+    def test_passed(self):
+        for cmd in self.cases()[1]:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd))
+
+    def test_symlinked_form(self):
+        """/tmp 처럼 링크를 거친 꼴도 실제 경로로 같게 본다(원래 사례 rm -rf /private/tmp/…)."""
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.tmp, link)
+        self.assertTrue(self.r("rm -rf %s/example-repo-run.slots/slot1" % link))
+
+    def test_base_from_env(self):
+        os.environ["RUN_LOCK_BASE"] = os.path.join(self.tmp, "custom-slots")
+        rules, problems = cmdrules.merge(project_rules()["rules"], [], self.paths)
+        self.assertEqual(problems, [])
+        self.assertIsNotNone(self.r("rm %s/custom-slots/slot1/owner" % self.tmp, rules))
+        self.assertIsNone(self.r("ls %s/custom-slots" % self.tmp, rules))
+
+
+# ── 규칙 0·합치기·꼴 ──────────────────────────────────────────────────────────────
+
+def git(where, *args):
+    subprocess.run(["git", "-C", where] + list(args), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+class HookTest(Env):
+    """훅 pre-tool 전체 — 임시 저장소·임시 세팅 파일."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        git(self.repo, "init", "-q")
+        self.settings = os.path.join(self.tmp, "studio.local.json")
+        self.env = dict(os.environ, STUDIO_SETTINGS=os.path.join(self.tmp, "none.json"), HOME=self.home, TMPDIR=self.tmp)
+
+    def project(self, data):
+        os.makedirs(os.path.join(self.repo, ".agents", "guard"), exist_ok=True)
+        with open(os.path.join(self.repo, ".agents", "guard", "rules.json"), "w", encoding="utf-8") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+
+    def machine(self, value, old=None, moved=None):
+        """세팅 파일 — value 는 새 칸(agents.command-rules, None 이면 칸 없음), old 는 옛 칸 tools.guard(None 이면 없음),
+        moved 는 옛 칸 coding-tools.guard(tools.guard 를 통째로 옮긴 칸, None 이면 없음)."""
+        data = {}
+        for keys, section in ((NEW, value), (OLD, old), (MOVED, moved)):
+            if section is not None:
+                data.setdefault(keys[0], {})[keys[1]] = section
+        with open(self.settings, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.env["STUDIO_SETTINGS"] = self.settings
+
+    def hook(self, command, cwd=None, session=None):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or self.repo}
+        if session:
+            payload["session_id"] = session
+        return subprocess.run([sys.executable, ENTRY, "pre-tool"], input=json.dumps(payload), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=cwd or self.repo)
+
+    def check(self):
+        done = subprocess.run([sys.executable, ENTRY, "config", "check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, env=self.env, cwd=self.repo)
+        return done.returncode, json.loads(done.stdout)
+
+    def test_no_rules_passes_quietly(self):
+        for cwd in (self.repo, self.tmp):  # 저장소 안(규칙 파일 없음)·저장소 밖
+            for cmd in (SEND, "./gradlew --stop", "pytest", "rm -rf %s/slot1" % self.slots):
+                with self.subTest(cwd=cwd, cmd=cmd):
+                    done = self.hook(cmd, cwd)
+                    self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(cmdrules.active(self.repo), ([], []))
+
+    def test_bare_variable_rm_is_blocked_without_any_rules(self):
+        """내장 판정은 규칙이 없어도 건다 — 막으면 종료 2와 고칠 꼴, ${VAR:?} 꼴은 지나간다."""
+        for cwd in (self.repo, self.tmp):
+            with self.subTest(cwd=cwd):
+                done = self.hook('rm -rf "$D/x"', cwd)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("%s 명령 규칙(내장) rm-bare-var:" % TAG, done.stderr)
+                self.assertIn('rm -rf "${D:?}/x"', done.stderr)
+                done = self.hook('rm -rf "${D:?}/x"', cwd)
+                self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+    def test_repo_example_blocks_and_passes(self):
+        self.project(project_rules())
+        self.machine({"paths": self.paths})
+        for cmd, why in ((SEND, "orca-message"), ("./gradlew --stop", "gradle-daemon-stop"), ("pytest tests/", "unit-lock-pytest"),
+                         ("rm -rf %s/slot1" % self.slots, "unit-lock-slots"), ("ssh machine-b 'pkill -f GradleDaemon'", "gradle-daemon-kill")):
+            with self.subTest(cmd=cmd):
+                done = self.hook(cmd)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("%s 명령 규칙 %s:" % (TAG, why), done.stderr)
+        for cmd in ("ls", f"ORCA_KEYS=1 {SEND}", f"{LOCK} t pytest tests/", "pytest a.py::T::t", "ls %s" % self.slots,
+                    f"ssh machine-b '{SEND}'", "ssh machine-b 'pytest tests/'"):
+            with self.subTest(cmd=cmd):
+                done = self.hook(cmd)
+                self.assertEqual((done.returncode, done.stderr), (0, ""), cmd)
+        code, report = self.check()
+        self.assertEqual(code, 0, report)
+        self.assertEqual([r["name"] for r in report["active"]],
+                         [r["name"] for r in project_rules()["rules"]])
+
+    def test_worktree_reads_its_own_rules_and_main_settings(self):
+        """작업 경로(워크트리)는 제 꼭대기의 규칙 파일을, 세팅은 본 저장소의 것을 — git 을 부르지 않고 찾는다."""
+        from command_rules.libs import settings
+        self.project(project_rules())
+        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
+        git(self.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "규칙")
+        tree = os.path.join(self.tmp, "tree")
+        git(self.repo, "worktree", "add", "-q", tree)
+        sub = os.path.join(tree, ".agents")
+        self.assertEqual(settings.quick_main_repo(sub), settings.main_repo(sub))
+        self.assertEqual(settings.quick_main_repo(sub), self.repo)
+        os.makedirs(os.path.join(self.repo, ".claude"))
+        with open(os.path.join(self.repo, ".claude", "studio.local.json"), "w") as f:
+            json.dump({"agents": {"command-rules": {"paths": self.paths}}}, f)
+        self.env.pop("STUDIO_SETTINGS")
+        done = self.hook("pytest tests/", sub)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("unit-lock-pytest", done.stderr)
+
+    def test_machine_cannot_loosen_project(self):
+        self.project(project_rules())
+        loosen = [{"name": "orca-message", "deny": {"names": ["nothing"]}, "message": "덮어쓰기"},
+                  {"name": "orca-extra", "deny": {"names": ["orca"], "args": ORCA_ARGS}, "unless": ["ORCA_KEYS=1"],
+                   "message": "기기 규칙의 예외 표지"}]
+        self.machine({"paths": self.paths, "rules": loosen})
+        done = self.hook(SEND)
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("orca-message", done.stderr)
+        self.assertIn("덮어쓰지 못한다", done.stderr)
+        done = self.hook(f"ORCA_KEYS=1 {SEND}")  # 프로젝트 규칙의 예외는 통과, 기기 규칙의 예외는 무시되어 막힌다
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("orca-extra", done.stderr)
+        code, report = self.check()
+        self.assertEqual(code, 1)
+        problems = " ".join(report["problems"])
+        self.assertIn("unless", problems)
+        self.assertIn("프로젝트 규칙에만", problems)
+
+    def test_machine_adds_rules(self):
+        self.machine({"rules": [{"name": "no-shutdown", "deny": {"names": ["shutdown"]}, "remote": True, "message": "끄지 않는다"}]})
+        done = self.hook("ssh x 'shutdown -h now'")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("끄지 않는다", done.stderr)
+        self.assertEqual(self.hook("ls").returncode, 0)
+
+    def test_unless_only_from_command_shell(self):
+        """예외 표지는 명령의 셸 변수로만 본다 — 훅 프로세스 환경의 같은 값은 보지 않는다(지금 orca 판정과 같다)."""
+        self.project(project_rules())
+        self.machine({"paths": self.paths})
+        self.env["ORCA_KEYS"] = "1"
+        self.assertEqual(self.hook(SEND).returncode, 2)
+
+    def test_missing_machine_value_skips_with_notice(self):
+        self.project(project_rules())
+        done = self.hook("pytest tests/")  # 기기 세팅이 없다 — @lock_script 값 없음
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("lock_script", done.stderr)
+        done = self.hook("rm -rf %s/slot1" % self.slots)  # @lock_slots 도 없다 — $RUN_LOCK_BASE 참조만 남는다
+        self.assertEqual(done.returncode, 0)
+        self.assertEqual(self.hook('rm -rf "$RUN_LOCK_BASE/slot1"').returncode, 2)
+        self.assertEqual(self.hook(SEND).returncode, 2)  # 다른 규칙은 그대로
+        code, report = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("lock_script", " ".join(report["problems"]))
+
+    def test_broken_config_does_not_block(self):
+        self.project("{ not json")
+        self.machine({"rules": [{"name": "no-shutdown", "deny": {"names": ["shutdown"]}, "message": "끄지 않는다"}]})
+        done = self.hook(SEND)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("JSON 이 아니다", done.stderr)
+        self.assertEqual(self.hook("shutdown -h now").returncode, 2)  # 기기 규칙은 건다
+        code, report = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("JSON 이 아니다", " ".join(report["problems"]))
+        with open(self.settings, "w") as f:
+            f.write("{")
+        self.assertEqual(self.hook("shutdown -h now").returncode, 0)  # 세팅도 깨졌다 — 아무것도 막지 않는다
+
+    def test_bad_rules_are_dropped_one_by_one(self):
+        bad = {"rules": [
+            {"name": "no-message", "deny": {"names": ["orca"]}},
+            {"name": "two-kinds", "deny": {"names": ["orca"]}, "protect": {"paths": ["/x"]}, "message": "m"},
+            {"name": "bad-regex", "deny": {"names": ["orca"], "args": "("}, "message": "m"},
+            {"name": "bad-wrap", "wrap": {"kind": "make-wide", "with": "/x"}, "message": "m"},
+            {"name": "relative", "protect": {"paths": ["slots"]}, "message": "m"},
+            {"name": "path-name", "deny": {"names": ["/bin/orca"]}, "message": "m"},
+            "not-a-rule",
+            {"name": "good", "deny": {"names": ["shutdown"]}, "message": "끄지 않는다", "typo": 1},
+            {"name": "good", "deny": {"names": ["reboot"]}, "message": "두 번째 같은 이름"},
+        ]}
+        self.project(bad)
+        rules, problems = cmdrules.active(self.repo)
+        self.assertEqual([r["name"] for r in rules], ["good"])
+        text = " ".join(problems)
+        for word in ("no-message", "two-kinds", "bad-regex", "bad-wrap", "relative", "path-name", "not-a-rule", "typo",
+                     "같은 이름"):
+            self.assertIn(word, text)
+        self.assertEqual(self.hook(SEND).returncode, 0)
+        self.assertEqual(self.hook("shutdown now").returncode, 2)
+        self.project({"rules": {}})
+        self.assertEqual(cmdrules.active(self.repo)[0], [])
+        self.assertIn('{"rules"', " ".join(cmdrules.active(self.repo)[1]))
+
+    def test_rules_follow_the_start_dir(self):
+        """규칙 파일은 세션이 시작한 자리(CLAUDE_PROJECT_DIR)의 저장소에서 먼저 찾는다 — cd 로 저장소 밖에 나가도 꺼지지 않는다."""
+        self.project(project_rules())
+        self.machine({"paths": self.paths})
+        outside = os.path.join(self.tmp, "outside")
+        os.makedirs(outside)
+        self.assertEqual(self.hook(SEND, outside).returncode, 0)  # 시작 자리를 모르면 지금처럼 cwd
+        self.env["CLAUDE_PROJECT_DIR"] = self.repo
+        done = self.hook(SEND, outside)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("orca-message", done.stderr)
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(os.path.join(other, ".agents", "guard"))
+        git(other, "init", "-q")
+        with open(os.path.join(other, ".agents", "guard", "rules.json"), "w") as f:
+            json.dump({"rules": [{"name": "no-shutdown", "deny": {"names": ["shutdown"]}, "message": "끄지 않는다"}]}, f)
+        self.assertEqual(self.hook("shutdown now", other).returncode, 0)  # 시작 자리의 규칙 파일이 이긴다
+        self.env["CLAUDE_PROJECT_DIR"] = outside  # 시작 자리에 규칙 파일이 없으면 cwd 쪽
+        self.assertEqual(self.hook("shutdown now", other).returncode, 2)
+
+    def test_problems_reach_the_agent_once_per_session(self):
+        """설정 문제(예: paths.lock_script 없음 — wrap 규칙 꺼짐)는 PreToolUse 추가 맥락으로 세션마다 한 번 에이전트에 보인다."""
+        self.project(project_rules())
+        self.env["TMPDIR"] = self.tmp
+
+        def run(session):
+            return self.hook("ls", session=session)
+
+        first = run("s1")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        out = json.loads(first.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertIn("lock_script", out["additionalContext"])
+        self.assertIn("config check", out["additionalContext"])
+        self.assertNotIn("permissionDecision", out)
+        again = run("s1")
+        self.assertEqual((again.returncode, again.stdout), (0, ""))
+        self.assertIn("lock_script", again.stderr)  # stderr 줄은 그대로
+        self.assertIn("lock_script", json.loads(run("s2").stdout)["hookSpecificOutput"]["additionalContext"])
+        self.machine({"paths": self.paths})
+        self.assertEqual(run("s3").stdout, "")  # 문제가 없으면 내지 않는다
+
+    def test_notice_folder_is_made_private(self):
+        """표지 폴더는 0700 으로 만든다(이름이 정해진 임시 폴더라 남이 볼 수 없게)."""
+        self.project(project_rules())
+        self.env["TMPDIR"] = self.tmp
+        self.assertEqual(self.hook("ls", session="p1").returncode, 0)
+        folder = os.path.join(self.tmp, "studio-agents-command-rules-notices")
+        self.assertEqual(stat.S_IMODE(os.lstat(folder).st_mode), 0o700)
+        self.assertTrue(os.path.exists(os.path.join(folder, "p1.json")))
+
+    def test_notice_folder_not_mine_is_left_alone(self):
+        """남이 먼저 만든 꼴(링크·열린 권한)의 표지 폴더는 읽지도 쓰지도 않는다 — 알림은 매번 그냥 낸다."""
+        self.project(project_rules())
+        self.env["TMPDIR"] = self.tmp
+        folder = os.path.join(self.tmp, "studio-agents-command-rules-notices")
+        elsewhere = os.path.join(self.tmp, "elsewhere")
+        os.mkdir(elsewhere)
+        for make in ("link", "open"):
+            with self.subTest(make=make):
+                if make == "link":
+                    os.symlink(elsewhere, folder)
+                else:
+                    os.unlink(folder)
+                    os.mkdir(folder)
+                    os.chmod(folder, 0o777)
+                for _ in range(2):
+                    out = self.hook("ls", session="q1")
+                    self.assertEqual(out.returncode, 0, out.stderr)
+                    self.assertIn("lock_script", json.loads(out.stdout)["hookSpecificOutput"]["additionalContext"])
+                self.assertEqual(os.listdir(elsewhere), [])
+                self.assertFalse(os.path.exists(os.path.join(folder, "q1.json")))
+
+    def test_unknown_hook_entry_passes(self):
+        """판을 되돌려 훅 줄이 아는 것보다 새 하위 명령을 부르면 — 훅 꼴 이름은 종료 0(모든 Bash 를 막지 않는다), 그 밖은 쓰는 법 2."""
+        for name in ("post-tool", "some-pre-tool", "new-stop"):
+            with self.subTest(name=name):
+                done = subprocess.run([sys.executable, ENTRY, name], input="{}", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      universal_newlines=True, env=self.env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn(name, done.stderr)
+        done = subprocess.run([sys.executable, ENTRY, "nonsense"], input="", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, env=self.env)
+        self.assertEqual(done.returncode, 2)
+
+    def test_unknown_hook_option_passes(self):
+        """훅 줄에 새 옵션이 붙은 뒤 판을 되돌리면 — 모르는 인자는 stderr 한 줄과 함께 버리고 판정한다(종료 2 면 모든 Bash 가 막힌다)."""
+        self.project(project_rules())
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": SEND}, "cwd": self.repo})
+        done = subprocess.run([sys.executable, ENTRY, "pre-tool", "--new-flag"], input="{}", stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=self.tmp)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("--new-flag", done.stderr)
+        done = subprocess.run([sys.executable, ENTRY, "pre-tool", "--new-flag"], input=payload, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=self.repo)
+        self.assertEqual(done.returncode, 2, done.stderr)  # 버리고도 판정은 한다
+        self.assertIn("orca-message", done.stderr)
+
+    def test_hook_ignores_bad_input(self):
+        self.project(project_rules())
+        for raw in ("", "[]", "{", json.dumps({"tool_input": {"command": 3}})):
+            with self.subTest(raw=raw):
+                done = subprocess.run([sys.executable, ENTRY, "pre-tool"], input=raw, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=self.repo)
+                self.assertEqual(done.returncode, 0)
+
+
+class OldKeyTest(HookTest):
+    """세팅 칸 옮김 — 기기 몫은 새 칸 agents.command-rules 만 읽는다. 0.9.0 한 판 동안 읽던 옛 칸 coding-tools.guard·
+    tools.guard 의 rules·paths 는 0.9.1 에 걷었다: 훅은 읽지도 알리지도 않고(모든 Bash 앞 — 자기 칸만), config check 만 남은 옛 칸을
+    짚어 종료 1(조용히 꺼진 채 두지 않게 — 남의 칸을 들여다보는 것은 이 검사 하나, 값은 쓰지 않는다)."""
+
+    SHUTDOWN = [{"name": "no-shutdown", "deny": {"names": ["shutdown"]}, "message": "끄지 않는다"}]
+
+    def test_old_keys_are_not_read(self):
+        self.project(project_rules())
+        for label, kwargs in (("tools.guard", {"old": {"paths": self.paths, "lead_stop": True, "rules": self.SHUTDOWN}}),
+                              ("coding-tools.guard", {"moved": {"paths": self.paths, "lead_stop": True, "rules": self.SHUTDOWN}})):
+            with self.subTest(where=label):
+                self.machine(None, **kwargs)
+                done = self.hook("shutdown -h now", session="s-" + label)
+                self.assertEqual(done.returncode, 0, done.stderr)  # 옛 칸의 규칙은 걸지 않는다
+                done = self.hook("pytest tests/", session="s-" + label)
+                self.assertEqual(done.returncode, 0, done.stderr)  # 옛 칸의 paths 도 쓰지 않는다 — @lock_script 값 없음
+                self.assertIn("lock_script", done.stderr)
+                self.assertNotIn(label, done.stderr + done.stdout)  # 훅은 옛 칸을 모른다
+                code, report = self.check()
+                self.assertEqual((code, report["source"]), (1, None), report)
+                self.assertNotIn("no-shutdown", [r["name"] for r in report["active"]])
+                left = [p for p in report["problems"] if p.startswith(label + ".")]
+                self.assertEqual(len(left), 2, report["problems"])  # rules·paths 마다 한 줄
+                self.assertTrue(all("agents.command-rules" in p and "읽지 않는다" in p for p in left), left)
+
+    def test_new_key_with_old_leftover(self):
+        self.project(project_rules())
+        reboot = [{"name": "no-reboot", "deny": {"names": ["reboot"]}, "message": "다시 켜지 않는다"}]
+        self.machine({"paths": self.paths, "rules": reboot}, old={"rules": self.SHUTDOWN}, moved={"paths": {}})
+        self.assertEqual(self.hook("reboot").returncode, 2)
+        done = self.hook("shutdown -h now")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))  # 훅은 옛 칸을 모른다 — 조용하다
+        code, report = self.check()
+        self.assertEqual((code, report["source"]), (1, "agents.command-rules"), report)
+        self.assertEqual(sorted(p.split(" ")[0] for p in report["problems"]), ["coding-tools.guard.paths", "tools.guard.rules"])
+
+    def test_new_key_only_is_quiet(self):
+        self.project(project_rules())
+        self.machine({"paths": self.paths}, old={"lead_stop": True, "trusted_scripts": []})  # 옛 칸의 다른 값은 이 패키지 몫이 아니다
+        done = self.hook("ls", session="s1")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        code, report = self.check()
+        self.assertEqual((code, report["problems"], report["source"]), (0, [], "agents.command-rules"))
+
+    def test_config_example_and_skeleton(self):
+        for args, want in ((["example"], {"rules", "paths"}), (["skeleton"], set())):
+            with self.subTest(args=args):
+                done = subprocess.run([sys.executable, ENTRY, "config"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      universal_newlines=True, env=self.env)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(set(json.loads(done.stdout)["agents"]["command-rules"]), want)
+
+
+class GradleFileTest(Env):
+    """cwd 에 진짜 gradlew 파일(셸 shebang)이 있을 때 — 본문을 읽어도 판정이 같다."""
+
+    BODY = ("#!/bin/sh\n# gradle wrapper\nAPP_HOME=$( cd \"${APP_HOME:-./}\" > /dev/null && pwd -P ) || exit\n"
+            "case \"$( uname )\" in\n  Darwin* ) darwin=true ;;\n  CYGWIN* ) cygwin=true ;;\nesac\n"
+            "if [ -n \"$JAVA_HOME\" ] ; then\n  JAVACMD=$JAVA_HOME/bin/java\nfi\n"
+            "set -- -classpath \"$CLASSPATH\" org.gradle.wrapper.GradleWrapperMain \"$@\"\n"
+            "eval \"set -- $( printf '%s\\n' \"$DEFAULT_JVM_OPTS $JAVA_OPTS\" | xargs -n1 | sed ' s~[^-[:alnum:]+,./:=@_]~\\\\&~g; ' | tr '\\n' ' ' )\" '\"$@\"'\n"
+            "exec \"$JAVACMD\" \"$@\"\n")
+
+    def setUp(self):
+        super().setUp()
+        with open(os.path.join(self.cwd, "gradlew"), "w") as f:
+            f.write(self.BODY)
+        os.chmod(os.path.join(self.cwd, "gradlew"), 0o755)
+
+    def test_real_file(self):
+        for cmd in ("./gradlew test", f"{QUIET} n ./gradlew test", "./gradlew -q help", "sh ./gradlew test"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+        for cmd in ("./gradlew --stop", "sh ./gradlew --stop", "bash gradlew --stop", f"{QUIET} n ./gradlew --stop",
+                    "zsh ./gradlew -q --stop"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("Gradle 데몬 전체 정지", self.r(cmd) or "", cmd)
+
+
+TIMED = r"""
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+from command_rules.libs import cmdrules
+data = json.loads(sys.stdin.read())
+rules, _ = cmdrules.merge(data["rules"], [], data["paths"])
+start = time.time()
+why = cmdrules.judge(data["command"], data["cwd"], rules)
+print(json.dumps({"why": why, "took": time.time() - start}))
+"""
+
+
+class ScanCostTest(Env):
+    """wide 자리 훑기는 한 층만 — 경로 꼴 인자가 많아도 곧 판정한다(옛 풀이는 '/' 든 인자 n 개에 2^n)."""
+
+    def timed(self, command):
+        payload = json.dumps({"rules": project_rules()["rules"], "paths": self.paths, "command": command, "cwd": self.cwd})
+        done = subprocess.run([sys.executable, "-c", TIMED, SCRIPTS], input=payload, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, timeout=30, env=dict(os.environ))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_many_path_arguments_are_quick(self):
+        paths = " ".join("tests/t%d.py" % i for i in range(30))
+        dirs = " ".join("d%d/" % i for i in range(30))
+        for command, blocked in ((f"{LOCK} t python3 -m pytest {paths}", False), (f".venv/bin/ruff check {dirs}", False),
+                                 (f"./tools/x.sh {paths}", False), (f"python3 -m pytest {paths}", True),
+                                 (f"{QUIET} n {LOCK} t ./gradlew test {dirs}", False)):
+            with self.subTest(command=command[:60]):
+                got = self.timed(command)
+                self.assertLess(got["took"], 3.0, got)  # 문턱은 넉넉히 — 늘어나는 꼴은 ScanLayerTest 가 호출 수로 잰다
+                self.assertEqual(got["why"] is not None, blocked, got)
+
+    def test_argument_scripts_are_not_run(self):
+        """인자로 준 셸 파일은 실행한 것으로 풀지 않는다 — 본문 때문에 막지 않고, 여럿이어도 읽지 못함이 되지 않는다."""
+        os.makedirs(os.path.join(self.cwd, "scripts"))
+        for i in range(8):
+            with open(os.path.join(self.cwd, "scripts", "x%d.sh" % i), "w") as f:
+                f.write(f"#!/bin/sh\n{SEND}\n")
+        with open(os.path.join(self.cwd, "lint.sh"), "w") as f:
+            f.write("#!/bin/sh\nshellcheck \"$@\"\n")
+        many = " ".join("scripts/x%d.sh" % i for i in range(8))
+        for cmd in ("./lint.sh scripts/x0.sh", f"./lint.sh {many}", f"sh lint.sh {many}"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+        for cmd in ("sh scripts/x0.sh", "./scripts/x0.sh", f"{QUIET} n sh scripts/x0.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+    def test_path_ssh_is_ssh(self):
+        self.assertIsNone(self.r(f"/usr/bin/ssh machine-b {SEND}"))
+        self.assertIsNone(self.r(f"/usr/bin/ssh -o BatchMode=yes machine-b '{SEND}'"))
+        self.assertTrue(self.r("/usr/bin/ssh machine-b './gradlew --stop'"))
+
+
+class CaseInSubstitutionTest(Env):
+    """'$( )' 안 명령 자리가 아닌 낱말 'case' 가 뒤 글 전체를 치환 안으로 삼키지 않는다."""
+
+    def test_word_case_is_not_a_case(self):
+        for cmd in (f"n=$(grep -c case f)\ncat <<E\nx\nE\n{SEND}", f"n=$(grep -c case f); {SEND}",
+                    f"cd {self.cwd}; : $(echo case); {SEND}", f'x="$(echo case)"; {SEND}'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        self.assertIn("잠금 칸은 손대지 않는다", self.r(f"cd {self.slots}; : $(echo case); rm -rf *") or "")
+
+    def test_real_case_still_parsed(self):
+        for cmd in (f"x=$(case a in a) echo;; esac); {SEND}", f"x=$(if true; then case a in a) echo;; esac; fi); {SEND}",
+                    f"x=$(case a in a) {SEND};; esac)", f"x=$(true; case a in (a) {SEND};; esac)"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+
+class LooserThanOriginTest(Env):
+    """원본 훅(lock_guard.py·block-gradle-stop.sh·guard_bash.orca_reason)보다 덜 막던 꼴."""
+
+    def test_find_by_name(self):
+        tmp = self.tmp
+        for cmd in (f"find {tmp} -name 'example-repo-run.slots*' -exec rm -rf {{}} +",
+                    f"find {tmp} -path '*run.slots*' -delete", f"find {tmp} -maxdepth 1 -name '*.slots' -execdir rm -r {{}} \\;",
+                    f"find {tmp} -delete"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("잠금 칸은 손대지 않는다", self.r(cmd) or "", cmd)
+        for cmd in (f"find {tmp} -name '*.pyc' -delete", f"find {tmp} -name 'example-repo-run.slots*'",
+                    f"find {tmp} -name 'example-repo-run.slots*' -exec ls {{}} +", f"find {self.cwd} -delete",
+                    f"find {tmp} -path '*/work/*' -delete"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_interpreter_env_reference(self):
+        self.assertTrue(self.r("python3 -c 'import os, shutil; shutil.rmtree(os.environ[\"RUN_LOCK_BASE\"])'"))
+        self.assertTrue(self.r("python3 - <<'E'\nimport os, shutil\nshutil.rmtree(os.environ.get('RUN_LOCK_BASE'))\nE"))
+        self.assertIsNone(self.r("python3 -c 'import os; print(os.environ[\"RUN_LOCK_BASE\"])'"))
+        self.assertIsNone(self.r("python3 -c 'import shutil; shutil.rmtree(\"/tmp/other\")'"))
+
+    def test_zsh_precommands_and_script(self):
+        for cmd in ("noglob pytest tests/", "nocorrect pytest tests/", "repeat 3 pytest tests/", "noglob python3 -m pytest tests/"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("run-lock.sh", self.r(cmd) or "", cmd)
+        self.assertIsNone(self.r("noglob pytest tests/a.py::T::t"))
+        for cmd in (f"script -q /dev/null {SEND}", f"script -q /tmp/log {SEND}", "script -q /dev/null ./gradlew --stop",
+                    f"script -qc '{SEND}' /dev/null"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        for cmd in ("script -q /dev/null ls", f"ORCA_KEYS=1 script -q /dev/null {SEND}", "script /tmp/log"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_process_substitution(self):
+        for cmd in ("cat <(./gradlew --stop)", "diff <(pytest tests/) f", f"tee >({SEND}) < f", f"diff f <( {SEND} )"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        for cmd in ("diff <(pytest a.py::T::t) f", "echo '<(./gradlew --stop)'", 'echo "<(./gradlew --stop)"',
+                    "cat <(ls) <(echo x)"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_shell_option_values(self):
+        for cmd in (f"bash -euo pipefail -c '{SEND}'", f"bash -e -o pipefail -c '{SEND}'", f"zsh +o nomatch -c '{SEND}'",
+                    "bash -eo pipefail -c 'pytest tests/'"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        self.assertIsNone(self.r("bash -euo pipefail -c 'echo ok'"))
+
+    def test_arithmetic_shift_is_not_heredoc(self):
+        for cmd in (f"echo $((1<<n))\n{SEND}", f"x=$((a<<b))\n{SEND}\necho b", f"echo \"$((1<<n))\"\n{SEND}"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+
+
+class SecondReviewReadingTest(Env):
+    """두 번째 리뷰 — 풀이 틈 셋(긱 울타리에도 걸린다): '$((' 로 시작하는 서브셸 치환, '$( )' 안 함수 본문 첫 case, 맨 산술."""
+
+    def test_subshell_in_dollar_double_paren(self):
+        for cmd in (f": $(({SEND}); :)", f"x=\"$(({SEND}) )\"", f": $((./gradlew --stop) | cat)"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        for cmd in ("echo $(( (1+2) * 3 ))", "echo $((1<<4))", ": $((ls); :)"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_case_first_in_function_body(self):
+        for cmd in (f'x="$(f() {{ case $1 in a) {SEND};; esac; }}; f a)"',
+                    f'x="$(function f {{ case $1 in a) {SEND};; esac; }}; f a)"',
+                    f'x="$(f() {{ case $1 in a) echo;; esac; }}; f a)"; {SEND}'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        self.assertIsNone(self.r('x="$(f() { case $1 in a) echo;; esac; }; f a)"; echo {a,b}'))
+
+    def test_bare_arithmetic_is_not_heredoc(self):
+        for cmd in (f"(( x = 1<<n ))\n{SEND}", f"for ((i = 0; i < 1<<2; i++)); do :; done\n{SEND}",
+                    f"while (( n<<1 < 8 )); do n=$((n+1)); done\n{SEND}", f"x=$(( (1<<n) ))\n{SEND}"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        self.assertIsNone(self.r("(( x = 1<<n ))\nls"))
+
+    def test_bare_arithmetic_does_not_take_next_heredoc(self):
+        """맨 산술 안 '<<' 를 리다이렉트로 읽어 뒤 heredoc 셸 본문을 가져가지 않는다(heredoc 등록과 같은 판정)."""
+        from command_rules.libs import shell
+        heads = ("(( x = 1<<n ))", "(( x = 1<<2 ))", "for ((i = 0; i < 1<<2; i++)); do :; done", "if (( 1<<2 )); then :; fi")
+        for head in heads:
+            for cmd in (f"{head}\nbash <<EOF\n{SEND}\nEOF\n", f"x=$( {head}; bash <<EOF\n{SEND}\nEOF\n)",
+                        f"{head}\nbash <<EOF\nrm -rf /p\nEOF\n"):
+                with self.subTest(cmd=cmd):
+                    if SEND in cmd:
+                        self.assertTrue(self.r(cmd), cmd)
+                    for wide in (True, False):
+                        argvs = [c["argv"] for c in shell.parse(cmd, self.cwd, wide=wide)]
+                        want = ["orca", "terminal"] if SEND in cmd else ["rm", "-rf", "/p"]
+                        self.assertTrue(any(a[:len(want)] == want for a in argvs), (wide, argvs))
+        self.assertIsNone(self.r("(( x = 1<<n ))\nbash <<EOF\nls\nEOF\n"))
+
+
+class FindFilterTest(Env):
+    """find 거르개 판정의 양쪽 빈틈 — 부정·'-o' 는 거르개 없음으로, 시작 자리는 변수를 먼저 풀고 그래도 모르면 판정하지 않는다."""
+
+    def test_negated_or_alternative_filters(self):
+        tmp = self.tmp
+        for cmd in (f"find {tmp} -not -name '*.log' -delete", f"find {tmp} ! -name '*.log' -delete",
+                    f"find {tmp} -name '*.log' -o -type d -delete", f"find {tmp} -name '*.log' -or -type d -exec rm -r {{}} +",
+                    f"find {tmp} \\! -name '*.log' -delete"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("잠금 칸은 손대지 않는다", self.r(cmd) or "", cmd)
+        self.assertIsNone(self.r(f"find {tmp} -name '*.log' -delete"))
+
+    def test_start_from_variable(self):
+        tmp = self.tmp
+        self.assertIn("잠금 칸은 손대지 않는다", self.r(f"D={tmp}; find \"$D\" -name 'example-repo-run.slots*' -delete") or "")
+        self.assertIn("잠금 칸은 손대지 않는다", self.r(f"D={tmp}; find \"$D\" -delete") or "")
+        for cmd in ("D=build; find \"$D\" -type f -delete", "find \"$d\" -type f -exec chmod 644 {} +",
+                    "find \"$d\" -type f -delete", "find \"$(pwd)/build\" -name '*.o' -delete"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+        self.assertIn("잠금 칸은 손대지 않는다", self.r("find \"$RUN_LOCK_BASE\" -name owner -delete") or "")
+
+
+class ScanLayerTest(Env):
+    """한 층 훑기의 남은 것 — eval 자리에서 훑기가 되살아나지 않고, 훑기 첫 경로 꼴 실행 파일은 본문을 읽는다."""
+
+    def setUp(self):
+        super().setUp()
+        from command_rules.libs import shell
+        self.shell = shell
+        for name, body in (("x.sh", f"#!/bin/sh\n{SEND}\n"), ("ok.sh", "#!/bin/sh\necho ok\n"),
+                           ("w.sh", "#!/bin/sh\nexec \"$@\"\n")):
+            path = os.path.join(self.cwd, name)
+            with open(path, "w") as f:
+                f.write(body)
+            os.chmod(path, 0o755)
+
+    def calls(self, command):
+        """판정 한 번에 단순 명령 풀이(_finish)를 몇 번 부르나 — 시간 대신 호출 수로 잰다(바쁜 기계에서 흔들리지 않게)."""
+        count = [0]
+        real = self.shell._finish
+
+        def counted(*args, **kwargs):
+            count[0] += 1
+            return real(*args, **kwargs)
+        self.shell._finish = counted
+        try:
+            self.r(command)
+        finally:
+            self.shell._finish = real
+        return count[0]
+
+    def test_wrapped_path_script_body_is_read(self):
+        for cmd in (f"{QUIET} n ./x.sh", f"{QUIET} n {self.cwd}/x.sh", f"./w.sh ./x.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        for cmd in (f"{QUIET} n ./ok.sh", f"{QUIET} n ./ok.sh ./x.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_non_shell_executables_do_not_use_the_read(self):
+        """한 훑기의 '본문 읽기 하나' 몫은 셸 shebang 파일만 쓴다 — 바이너리·셸 아닌 shebang 은 건너 다음 후보를 본다."""
+        for name, body in (("tool", b"\x7fELF\x02\x01\x01\x00binary"), ("p.py", b"#!/usr/bin/env python3\nprint(1)\n")):
+            path = os.path.join(self.cwd, name)
+            with open(path, "wb") as f:
+                f.write(body)
+            os.chmod(path, 0o755)
+        for cmd in ("./w.sh ./tool 10 ./x.sh", "./w.sh /usr/bin/true ./x.sh", "./w.sh ./p.py ./x.sh",
+                    f"{QUIET} n ./tool ./x.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        for cmd in ("./w.sh ./tool ./ok.sh ./x.sh", "./w.sh ./p.py ./ok.sh ./x.sh"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)  # 그래도 읽는 셸 파일은 하나뿐
+
+    def test_eval_does_not_revive_scanning(self):
+        words = " ".join("a%d/" % i for i in range(20))
+        chain = " ".join(["./w.sh eval"] * 8)
+        cmd = f"{chain} {SEND}"
+        self.shell.parse(cmd, self.cwd, wide=True)  # 깊이 한계로 읽지 못함이 되지 않는다
+        self.assertTrue(self.r(cmd))
+        small, big = self.calls(f"./w.sh eval ./w.sh eval {words}"), self.calls(f"./w.sh eval ./w.sh eval {words} {words}")
+        self.assertLess(big, small * 2.5, (small, big))
+
+    def test_scan_calls_are_linear(self):
+        def args(n):
+            return " ".join("tests/t%d.py" % i for i in range(n))
+        for head in (f"{QUIET} n ./w.sh", "./w.sh", f"{QUIET} n {LOCK} t ./gradlew test"):
+            with self.subTest(head=head):
+                small, big = self.calls(f"{head} {args(20)}"), self.calls(f"{head} {args(40)}")
+                self.assertLess(big, small * 2.5, (small, big))
+
+
+class LesserTest(Env):
+    """덜 급한 것 — ANSI-C 따옴표·읽지 못한 글의 wrap·같은 pytest 두 번 세기."""
+
+    def test_ansi_c_quotes(self):
+        for cmd in ("pytest tests/; echo $'\\''", f"echo $'a\\'b'; {SEND}", f"echo $'it\\'s'\n{SEND}",
+                    f"x=$(echo $'a\\')'; {SEND})"):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd), cmd)
+        for cmd in ("echo $'\\''; ls", f"echo $'{SEND}'", "pytest a.py::T::t; echo $'\\''"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+
+    def test_unreadable_sees_pytest(self):
+        self.assertIn("run-lock.sh", self.r("pytest tests/ 'x") or "")
+        self.assertIn("run-lock.sh", self.r("python3 -m pytest tests/ \"x") or "")
+        self.assertIsNone(self.r("echo 'pytest 고침"))
+
+    def test_one_narrow_pytest_in_background(self):
+        for cmd in (".venv/bin/python3.12 -m pytest a.py::T::t &", "/usr/bin/python3.12 -m pytest a.py::T::t > /tmp/o 2>&1 &",
+                    ".venv/bin/pytest a.py::T::t &", f"{QUIET} n .venv/bin/python3.12 -m pytest a.py::T::t &"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd), cmd)
+        self.assertIn("병렬", self.r(".venv/bin/python3.12 -m pytest a.py::T::t & python3 -m pytest b.py::U::u &") or "")
+        self.assertIn("run-lock.sh", self.r(".venv/bin/python3.12 -m pytest tests/") or "")
+
+
+class BareVarRmTest(Env):
+    """내장 판정 rm-bare-var — rm 대상의 맨 변수(`${VAR:?}` 꼴이 아닌 것)를 설정 없이 막고 고칠 꼴을 알린다."""
+
+    def b(self, cmd):
+        return cmdrules.bare_rm(cmd, self.cwd)
+
+    def test_blocks_bare_variable_targets(self):
+        for cmd, var in (('rm -rf "$D"', "$D"), ("rm $C/$n.head", "$C"), ('rm -f "${D}/a"', "${D}"),
+                         ('rm -rf "${D:-/tmp}"', "${D:-/tmp}"), ('rm -- "$1"', "$1"), ('f() { rm "$@"; }', "$@"),
+                         ('D=/tmp/x; rm -rf "$D"', "$D"), ('rm ~/x "$HOME"/y', "$HOME"),
+                         ('for f in a b; do rm "$f"; done', "$f"), ('sh -c \'rm -rf "$T"\'', "$T"),
+                         ('echo $(rm "$X")', "$X"), ('sudo rm $HOME/x', "$HOME"), ("ssh h 'rm -rf $W'", "$W"),
+                         ('/bin/rm -r "$D"', "$D")):
+            with self.subTest(cmd=cmd):
+                why = self.b(cmd) or ""
+                self.assertIn("rm-bare-var", why)
+                self.assertIn("`%s`" % var, why)
+                self.assertIn('"${VAR:?}"', why)
+
+    def test_shows_the_fixed_form(self):
+        self.assertIn('rm -rf "${D:?}"', self.b('rm -rf "$D"'))
+        self.assertIn('"${C:?}/${n:?}.head"', self.b("rm $C/$n.head"))
+        self.assertIn('"${D:?}"', self.b('rm -rf "${D:-/tmp}"'))
+
+    def test_passes_guarded_or_real_paths(self):
+        for cmd in ('rm -rf "${D:?}"', 'rm -f "${C:?}/${n:?}.head"', "rm -rf /tmp/x", "rm ~/x", "rm /tmp/a.$$",
+                    "ls | xargs rm", "rm $(cat list)", "echo rm $x", 'git rm "$f"', 'grep -r "$x" .', "rmdir $D",
+                    'rm -rf "${1:?}"', 'cp "$a" /tmp/b', "rm -rf 'unclosed"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.b(cmd), cmd)
+
+    def _script(self, name, body, mode=0o755):
+        path = os.path.join(self.cwd, name)
+        with open(path, "w") as f:
+            f.write(body)
+        os.chmod(path, mode)
+        return path
+
+    def test_passes_rm_inside_existing_script_file(self):
+        """디스크에 있는 스크립트 파일 본문의 rm 은 에이전트가 쓴 글이 아니다 — 잠금 스크립트로 감싼 pytest 가 지나간다
+        (run-lock.sh 의 `rm -rf "$d"` 에 막혀 잠금 안 pytest 를 돌릴 길이 없던 일)."""
+        lock = os.path.join(self.home, "tools", "run-lock.sh")
+        with open(lock, "w") as f:
+            f.write('#!/bin/zsh\nfor d in "$BASE"/slot*; do rm -rf "$d"; done\nsh -c \'rm -rf $Q\'\n"$@"\n')
+        self._script("x.sh", '#!/bin/sh\nrm -rf "$D"\n')
+        for cmd in ("RUN_UNITS=1 zsh %s t python3 -m pytest $HOME/platform/test" % lock,
+                    "RUN_UNITS=1 %s t python3 -m pytest $HOME/platform/test" % LOCK,
+                    "sh ./x.sh $HOME/platform", "source ./x.sh $HOME/platform", "./x.sh $HOME/platform",
+                    "%s t ./x.sh $HOME/platform" % LOCK):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.b(cmd), cmd)
+
+    def test_still_blocks_rm_written_in_the_command(self):
+        """같은 명령 안에서 직접 쓴 셸 글(-c·heredoc·같은 명령에서 만든 스크립트)과 스크립트 인자 자리의 rm 은 계속 막는다."""
+        lock = "zsh ~/tools/run-lock.sh"
+        for cmd, var in (("rm -rf $X", "$X"), ("sh -c 'rm -rf $X'", "$X"), ("bash -c 'rm -rf \"$X\"'", "$X"),
+                         ("sh <<'E'\nrm -rf $X\nE", "$X"), ("cat <<'E' | bash\nrm -rf $X\nE", "$X"),
+                         ("cat > ./made.sh <<'E'\nrm -rf $X\nE\nsh ./made.sh", "$X"),
+                         ("%s t rm -rf $X" % lock, "$X"), ("%s t sh -c 'rm -rf $X'" % lock, "$X")):
+            with self.subTest(cmd=cmd):
+                why = self.b(cmd) or ""
+                self.assertIn("rm-bare-var", why)
+                self.assertIn("`%s`" % var, why)
+
+    def test_fast_path_does_not_parse(self):
+        """rm 과 $ 가 함께 든 글이 아니면 명령 풀기를 부르지 않는다(모든 Bash 앞이라)."""
+        import unittest.mock
+        with unittest.mock.patch("command_rules.libs.shell.parse", side_effect=AssertionError("parsed")):
+            for cmd in ("ls -la", "rm -rf /tmp/x", "echo $HOME"):
+                self.assertIsNone(self.b(cmd), cmd)
+
+
+class ReadmeExampleTest(Env):
+    """command_rules README "예 — 규칙 셋" 의 규칙 파일이 꼴에 맞고 시험의 예시와 같은 판정을 낸다(문서가 어긋나지 않게)."""
+
+    def test_readme_example(self):
+        with open(os.path.join(PACKAGE_DIR, "README.md"), encoding="utf-8") as f:
+            text = f.read()
+        part = text.split("### 예 — 규칙 셋", 1)[1]
+        block = part.split("```json\n", 1)[1].split("```", 1)[0]
+        rules, problems = cmdrules.merge(json.loads(block)["rules"], [], {"lock_script": "~/tools/run-lock.sh"})
+        self.assertEqual(problems, [])
+        self.assertEqual(len(rules), 5)
+        for cmd in (SEND, "orca terminal --terminal t send", "./gradlew --stop", "ssh machine-b 'pkill -f GradleDaemon'",
+                    "pytest tests/", 'rm -rf "$RUN_LOCK_BASE/slot1"'):
+            with self.subTest(cmd=cmd):
+                self.assertTrue(self.r(cmd, rules), cmd)
+        for cmd in ("orca terminal read --terminal send", f"ORCA_KEYS=1 {SEND}", f"ssh machine-b '{SEND}'",
+                    f"{LOCK} t pytest tests/", "echo './gradlew --stop'"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, rules), cmd)
+
+
+class SourceTest(unittest.TestCase):
+    """판정 종류는 코드, 내용은 설정 — example-repo 낱말이 코드에 없다."""
+
+    def test_no_project_words_in_code(self):
+        for name in ("cmdrules.py", "shell.py"):
+            with open(os.path.join(PACKAGE_DIR, "libs", name), encoding="utf-8") as f:
+                text = f.read().lower()
+            for word in ("gradle", "orca", "run-lock", "run_lock_base", "orca_keys", "example-repo", "quiet-run"):
+                self.assertNotIn(word, text, (name, word))
+
+    def test_alone(self):
+        """다른 패키지·플러그인을 부르거나 import 하지 않는다 — 훅 하나로 혼자 돈다(엮는 agent 도 부르지 않는다)."""
+        import re
+        for base, dirs, files in os.walk(PACKAGE_DIR):
+            dirs[:] = [d for d in dirs if d != "__pycache__"]
+            for name in files:
+                if not name.endswith(".py"):
+                    continue
+                with open(os.path.join(base, name), encoding="utf-8") as f:
+                    text = f.read()
+                for other in ("guard", "agent", "agent_home", "agent_auth", "worker_thread", "hierarchy", "scheduler", "notify"):
+                    self.assertIsNone(re.search(r"^\s*(from|import)\s+%s\b" % other, text, re.M), (name, other))
+                self.assertNotRegex(text, r"['\"/][a-z_]+/main\.py", name)
+                self.assertNotIn("subprocess", text if name != "settings.py" else "", name)  # 세팅 찾기만 git 을 부를 수 있다
+
+    def test_hooks_json(self):
+        """agents hooks.json 이 모든 세션의 Bash 앞에 이 패키지의 pre-tool 을 건다(스위치 없음) — 그 줄을 그대로 셸로 부르면 돈다."""
+        with open(os.path.join(PLUGIN_DIR, "src", "hooks", "hooks.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        rows = [r for r in data["hooks"]["PreToolUse"] if r["matcher"] == "Bash"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([h["command"] for h in rows[0]["hooks"]],
+                         ['python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/command_rules/main.py" pre-tool'])
+        done = subprocess.run(["sh", "-c", rows[0]["hooks"][0]["command"]], input="{}", stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True,
+                              env=dict(os.environ, CLAUDE_PLUGIN_ROOT=PLUGIN_DIR, STUDIO_SETTINGS="/nonexistent"))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

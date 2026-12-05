@@ -1,0 +1,18 @@
+{
+  "name": "tasks",
+  "description": "B축 — 작업 자체의 상태. 요구사항·진행 상태·이력·넘길 일을 묶은 작업을 에이전트마다 자기 폴더에 열고 기록을 커밋한다. 스킬: task.",
+  "version": "0.9.7",
+  "skills": "./src/skills",
+  "author": {
+    "name": "devsince2021"
+  },
+  "homepage": "https://github.com/devsince2021/studio/tree/main/plugins/tasks",
+  "repository": "https://github.com/devsince2021/studio",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "tasks",
+    "status",
+    "records"
+  ]
+}

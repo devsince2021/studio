@@ -1,0 +1,27 @@
+{
+  "claude": "claude",
+  "marketplaces": [
+    "anthropics/claude-plugins-official"
+  ],
+  "plugins": [
+    "superpowers@claude-plugins-official"
+  ],
+  ".claude.json": {
+    "hasCompletedOnboarding": true
+  },
+  "settings.json": {
+    "skipDangerousModePermissionPrompt": true,
+    "model": "opus",
+    "env": {},
+    "attribution": {
+      "commit": "",
+      "pr": ""
+    },
+    "promptSuggestionEnabled": false,
+    "cleanupPeriodDays": 36500,
+    "crossSessionInbound": "accept",
+    "permissions": {
+      "defaultMode": "bypassPermissions"
+    }
+  }
+}

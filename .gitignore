@@ -1,0 +1,19 @@
+# 시험·편집 부산물
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+.DS_Store
+*.swp
+*~
+
+# 이 저장소 Claude 설정의 사람별 덮어쓰기(공용 설정은 .claude/settings.json)와 스튜디오 세팅 파일(studio.local.json)
+.claude/*.local.json
+
+# 시험 도구 venv(.agents/tools/test.sh 가 만든다) — 옛 자리 .agents/.venv/ 는 옮기기 전 작업본에 남은 부산물
+.agents/tools/.venv/
+.agents/.venv/
+
+# 로컬 전용 설치 스크립트 — 개발 저장소에서는 추적하고(그래서 여기 적어도 영향 없음), 공개판에는 싣지 않는다.
+# 공개 작업본에 사람이 두어도 커밋되지 않게, 내보내기(publish.py)도 무시된 파일은 지우지 않는다.
+/install.sh

@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""시험용 가짜 claude — 홈(CLAUDE_CONFIG_DIR)의 sessions/<pid>.json 에 등록하고 SIGTERM 까지 쉰다(status idle).
+상태는 <홈>/fake-status/<이름> 파일이 있으면 그 글(busy 등 — 'waiting:<창>' 이면 waitingFor 칸, 뒤에 '+command' 를 달면 그동안 제 묶음에서 도는 자식 하나). 세션 id 는 --session-id·--resume 값(없으면 이름에서).
+대화 기록 <홈>/projects/fake/<세션 id>.jsonl 에 한 줄 더한다. 토큰도 홈 로그인(<홈>/.credentials.json)도 없으면
+화면 파일 <홈>/fake-screen 에 로그인 없음 표지를 쓴다(진짜 claude 처럼 떠 있기는 한다).
+받은 편지함 소켓(/tmp/cjfake-<pid>.sock — 유닉스 소켓 자리 길이 한계 때문에 짧은 자리)을 열고 등록 파일의 messagingSocketPath 로
+알린다. 받은 줄은 <홈>/fake-inbox/<이름>.log 에 그대로 덧붙인다(진짜처럼 받은 글도 대화 기록에 한 줄)."""
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+import uuid
+
+home = os.environ["CLAUDE_CONFIG_DIR"]
+name = sys.argv[sys.argv.index("--name") + 1]
+sid = str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+for flag in ("--session-id", "--resume"):
+    if flag in sys.argv:
+        sid = sys.argv[sys.argv.index(flag) + 1]
+token = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
+path = os.path.join(home, "sessions", "%d.json" % os.getpid())
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(os.path.join(home, "fake-launch.log"), "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "token": token, "cwd": os.getcwd(),
+                        "token_hash": __import__("hashlib").sha256(
+                            os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").encode()).hexdigest()[:12] if token else None})
+            + "\n")
+# 대화 기록 폴더 — 보통 projects/fake. --resume 이고 지금 자리 이름의 폴더(진짜 claude 처럼 작업 경로의 영문·숫자 밖 글자를 '-' 로)에
+# 그 세션의 기록이 있으면 거기에 잇는다(긱을 다른 기기로 옮긴 뒤 — coding-job move 시험이 그 자리를 본다)
+talks = "fake"
+if "--resume" in sys.argv:
+    here = __import__("re").sub(r"[^A-Za-z0-9]", "-", os.getcwd())
+    if os.path.isfile(os.path.join(home, "projects", here, sid + ".jsonl")):
+        talks = here
+os.makedirs(os.path.join(home, "projects", talks), exist_ok=True)
+with open(os.path.join(home, "projects", talks, sid + ".jsonl"), "a") as f:
+    f.write(json.dumps({"type": "user", "message": {"content": sys.argv[-1]}}) + "\n")
+logged_in = token or os.path.exists(os.path.join(home, ".credentials.json"))
+with open(os.path.join(home, "fake-screen"), "w") as f:
+    f.write("> ready\n" if logged_in else "Not logged in · Please run /login\n")
+
+
+sock_path = "/tmp/cjfake-%d.sock" % os.getpid()
+if os.path.exists(sock_path):
+    os.remove(sock_path)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(8)
+
+
+def serve():
+    while True:
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
+        data = b""
+        while True:
+            part = conn.recv(4096)
+            if not part:
+                break
+            data += part
+        conn.sendall(b'{"ok": true}\n')
+        conn.close()
+        os.makedirs(os.path.join(home, "fake-inbox"), exist_ok=True)
+        with open(os.path.join(home, "fake-inbox", name + ".log"), "ab") as f:
+            f.write(data)
+        with open(os.path.join(home, "projects", talks, sid + ".jsonl"), "a") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "inbox"}}) + "\n")
+
+
+threading.Thread(target=serve, daemon=True).start()
+
+
+command = []  # '<상태>+command' 동안 띄워 두는 자식 — 제 프로세스 묶음에서 도는 명령(진짜 Bash 도구의 모양)
+
+
+def write():
+    status_file = os.path.join(home, "fake-status", name)
+    status = open(status_file).read().strip() if os.path.exists(status_file) else "idle"
+    status, _, extra = status.partition("+")
+    status, _, waiting_for = status.partition(":")  # 'waiting:permission prompt' — 확인 창(등록 파일의 waitingFor 칸, 실측)
+    if extra == "command" and not command:
+        command.append(__import__("subprocess").Popen([sys.executable, "-c", "import time; time.sleep(600)"],
+                                                      start_new_session=True))
+    elif extra != "command" and command:
+        command.pop().terminate()
+    if status == "busy-talking":  # 일하는 중이고 대화 기록이 늘어난다(멈춤 알림 시험)
+        status = "busy"
+        with open(os.path.join(home, "projects", talks, sid + ".jsonl"), "a") as f:
+            f.write("{}\n")
+    tmp = path + ".tmp"  # 한 번에 갈아 끼운다 — 읽는 쪽이 반쯤 쓴(빈) 파일을 보지 않게(동시 실행에서 흔들리던 까닭)
+    entry = {"pid": os.getpid(), "name": name, "cwd": os.getcwd(), "status": status,
+             "sessionId": sid, "statusUpdatedAt": 0, "messagingSocketPath": sock_path}
+    if waiting_for:
+        entry["waitingFor"] = waiting_for
+    with open(tmp, "w") as f:
+        json.dump(entry, f)
+    os.replace(tmp, path)
+
+
+def bye(*_):
+    while command:
+        command.pop().terminate()
+    for one in (path, path + ".tmp", sock_path):
+        if os.path.exists(one):
+            os.remove(one)
+    sys.exit(0)
+
+
+signal.signal(signal.SIGTERM, bye)
+while True:
+    write()
+    time.sleep(0.2)

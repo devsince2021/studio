@@ -1,0 +1,41 @@
+{
+  "default": "orca",
+  "presets": {
+    "orca": {
+      "tool": "orca",
+      "open": ["orca", "terminal", "create", "--worktree", "path:{anchor}", "--title", "{title}",
+               "--command", "{command}", "--json"],
+      "handle": {"from": "json", "path": ["result", "terminal", "handle"]},
+      "close": ["orca", "terminal", "close", "--terminal", "{handle}", "--tab", "--json"],
+      "closed": {"path": ["result", "close", "closeMode"], "equals": "tab"},
+      "gone": "terminal_handle_stale",
+      "tty": null,
+      "anchor": {"list": ["orca", "worktree", "list", "--limit", "10000", "--json"],
+                 "rows": ["result", "worktrees"], "path": "path"},
+      "attached": {"list": ["orca", "terminal", "list", "--json"],
+                   "rows": ["result", "terminals"], "handle": "handle", "orphaned": "orphaned",
+                   "worktree": "worktreePath"},
+      "prepare": {"check": ["orca", "repo", "show", "--repo", "path:{root}", "--json"],
+                  "register": [["orca", "repo", "add", "--path", "{root}", "--json"],
+                               ["orca", "repo", "set", "--repo", "path:{root}", "--external-worktree-visibility", "hide",
+                                "--json"]],
+                  "notice": "Orca에 저장소를 등록했다({root}, 바깥 작업 경로 숨김)"},
+      "worktree": {"create": ["orca", "worktree", "create", "--repo", "path:{root}", "--name", "{name}",
+                              "--base-branch", "{base}", "--setup", "skip", "--no-parent", "--json"],
+                   "path": ["result", "worktree", "path"],
+                   "remove": ["orca", "worktree", "rm", "--worktree", "path:{worktree}", "--json"]}
+    },
+    "tmux": {
+      "tool": "tmux",
+      "open": ["tmux", "new-session", "-d", "-s", "{title}", "-c", "{folder}", "-P", "-F", "#{session_id}",
+               "{command}"],
+      "handle": {"from": "stdout"},
+      "close": ["sh", "-c", "tmux has-session -t \"$1\" 2>/dev/null || exit 0; exec tmux kill-session -t \"$1\"",
+                "sh", "{handle}"],
+      "tty": ["sh", "-c", "tmux has-session -t \"$1\" 2>/dev/null || exit 0; exec tmux display-message -p -t \"$1\" '#{pane_tty}'",
+              "sh", "{handle}"],
+      "prepare": null,
+      "worktree": null
+    }
+  }
+}

@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""시험용 가짜 claude — 홈(CLAUDE_CONFIG_DIR)의 sessions/<pid>.json 에 등록하고 SIGTERM 까지 쉰다(status idle).
+상태는 <홈>/fake-status/<이름> 파일이 있으면 그 글(busy 등). 세션 id 는 --session-id·--resume 값(없으면 이름에서).
+대화 기록 <홈>/projects/fake/<세션 id>.jsonl 에 한 줄 더한다. 토큰도 홈 로그인(<홈>/.credentials.json)도 없으면
+화면 파일 <홈>/fake-screen 에 로그인 없음 표지를 쓴다(진짜 claude 처럼 떠 있기는 한다).
+받은 편지함 소켓(/tmp/cjfake-<pid>.sock — 유닉스 소켓 자리 길이 한계 때문에 짧은 자리)을 열고 등록 파일의 messagingSocketPath 로
+알린다. 받은 줄은 <홈>/fake-inbox/<이름>.log 에 그대로 덧붙인다(진짜처럼 받은 글도 대화 기록에 한 줄)."""
+import json
+import os
+import signal
+import socket
+import sys
+import threading
+import time
+import uuid
+
+home = os.environ["CLAUDE_CONFIG_DIR"]
+name = sys.argv[sys.argv.index("--name") + 1]
+sid = str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+for flag in ("--session-id", "--resume"):
+    if flag in sys.argv:
+        sid = sys.argv[sys.argv.index(flag) + 1]
+token = bool(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"))
+path = os.path.join(home, "sessions", "%d.json" % os.getpid())
+os.makedirs(os.path.dirname(path), exist_ok=True)
+with open(os.path.join(home, "fake-launch.log"), "a") as f:
+    f.write(json.dumps({"argv": sys.argv[1:], "token": token, "cwd": os.getcwd(),
+                        "token_hash": __import__("hashlib").sha256(
+                            os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "").encode()).hexdigest()[:12] if token else None})
+            + "\n")
+os.makedirs(os.path.join(home, "projects", "fake"), exist_ok=True)
+with open(os.path.join(home, "projects", "fake", sid + ".jsonl"), "a") as f:
+    f.write(json.dumps({"type": "user", "message": {"content": sys.argv[-1]}}) + "\n")
+logged_in = token or os.path.exists(os.path.join(home, ".credentials.json"))
+with open(os.path.join(home, "fake-screen"), "w") as f:
+    f.write("> ready\n" if logged_in else "Not logged in · Please run /login\n")
+
+
+sock_path = "/tmp/cjfake-%d.sock" % os.getpid()
+if os.path.exists(sock_path):
+    os.remove(sock_path)
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sock_path)
+server.listen(8)
+
+
+def serve():
+    while True:
+        try:
+            conn, _ = server.accept()
+        except OSError:
+            return
+        data = b""
+        while True:
+            part = conn.recv(4096)
+            if not part:
+                break
+            data += part
+        conn.sendall(b'{"ok": true}\n')
+        conn.close()
+        os.makedirs(os.path.join(home, "fake-inbox"), exist_ok=True)
+        with open(os.path.join(home, "fake-inbox", name + ".log"), "ab") as f:
+            f.write(data)
+        with open(os.path.join(home, "projects", "fake", sid + ".jsonl"), "a") as f:
+            f.write(json.dumps({"type": "user", "message": {"content": "inbox"}}) + "\n")
+
+
+threading.Thread(target=serve, daemon=True).start()
+
+
+def write():
+    status_file = os.path.join(home, "fake-status", name)
+    status = open(status_file).read().strip() if os.path.exists(status_file) else "idle"
+    if status == "busy-talking":  # 일하는 중이고 대화 기록이 늘어난다(멈춤 알림 시험)
+        status = "busy"
+        with open(os.path.join(home, "projects", "fake", sid + ".jsonl"), "a") as f:
+            f.write("{}\n")
+    tmp = path + ".tmp"  # 한 번에 갈아 끼운다 — 읽는 쪽이 반쯤 쓴(빈) 파일을 보지 않게(동시 실행에서 흔들리던 까닭)
+    with open(tmp, "w") as f:
+        json.dump({"pid": os.getpid(), "name": name, "cwd": os.getcwd(), "status": status,
+                   "sessionId": sid, "statusUpdatedAt": 0, "messagingSocketPath": sock_path}, f)
+    os.replace(tmp, path)
+
+
+def bye(*_):
+    for one in (path, path + ".tmp", sock_path):
+        if os.path.exists(one):
+            os.remove(one)
+    sys.exit(0)
+
+
+signal.signal(signal.SIGTERM, bye)
+while True:
+    write()
+    time.sleep(0.2)

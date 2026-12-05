@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+"""시험용 가짜 '보내는 법' 명령(세션 환경 STUDIO_SEND 의 값 흉내) — `<받는 쪽 이름> <글> --from <보내는 쪽>`.
+받은 것을 FAKE_SEND_LOG 파일에 JSON 한 줄로 덧붙이고(한 번에 써서 읽는 쪽이 반쪽 줄을 보지 않게) {"sent": true, …} 를 낸다.
+FAKE_SEND_FAIL 파일이 있으면 그 글을 표준 오류에 내고 종료 2(받는 쪽을 못 찾음 흉내). 부른 자리(cwd)도 남긴다."""
+import json
+import os
+import sys
+import uuid
+
+args = sys.argv[1:]
+sender = None
+if "--from" in args:
+    at = args.index("--from")
+    sender = args[at + 1]
+    del args[at:at + 2]
+fail = os.environ.get("FAKE_SEND_FAIL")
+if fail and os.path.exists(fail):
+    sys.stderr.write("agent: 받는 쪽(%s)이 돌고 있지 않다\n" % (args[0] if args else None))
+    sys.exit(2)
+if len(args) != 2 or not sender:
+    sys.stderr.write("쓰는 법: fake-send <받는 쪽> <글> --from <보내는 쪽>\n")
+    sys.exit(2)
+line = json.dumps({"to": args[0], "text": args[1], "from": sender, "cwd": os.getcwd()}, ensure_ascii=False) + "\n"
+fd = os.open(os.environ["FAKE_SEND_LOG"], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+os.write(fd, line.encode("utf-8"))
+os.close(fd)
+sys.stdout.write(json.dumps({"to": args[0], "from": sender, "sent": True, "msg_id": str(uuid.uuid4())}) + "\n")
