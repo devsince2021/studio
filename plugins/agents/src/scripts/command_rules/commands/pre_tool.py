@@ -5,7 +5,8 @@
 (hookSpecificOutput.permissionDecision "deny" + permissionDecisionReason — Claude 에게 까닭이 보인다). 규칙 없음·설정 깨짐·자기 오류는
 Bash 와 같이 지나간다(설정 문제는 stderr 한 줄과 세션마다 한 번의 추가 맥락).
 
-내장 판정 하나(rm-bare-var — rm 대상의 맨 변수, cmdrules.bare_rm)는 설정 없이 늘 건다. 표준 입력으로 훅 JSON 을 받는다. 막으면 종료 2와 이유 한 줄(stderr — Claude 에게 돌아간다). 규칙이 하나도 없으면 파일 몇 개를 보기만
+내장 판정 둘(rm-bare-var — rm 대상의 맨 변수, cmdrules.bare_rm. cd-file-op — cd 뒤 파일 바꾸기, cmdrules.cd_file_op)은
+설정 없이 늘 건다. 표준 입력으로 훅 JSON 을 받는다. 막으면 종료 2와 이유 한 줄(stderr — Claude 에게 돌아간다). 규칙이 하나도 없으면 파일 몇 개를 보기만
 하고 바로 지나간다. 설정이 깨졌으면 막지 않고 한 줄 알린다(그 규칙·파일만 빼고 나머지는 건다) — stderr 한 줄(매번)과 세션마다 한 번의
 추가 맥락(_notice_once). 자기 오류는 열림 실패(종료 0과 stderr 한 줄). 인자는 받지
 않는다 — 모르는 인자는 stderr 한 줄과 함께 버리고 판정한다(판을 되돌려 훅 줄이 코드보다 새 옵션을 실어도 모든 Bash 를 막지 않게).
@@ -36,8 +37,9 @@ def main(args):
         rules, problems = cmdrules.active(cwd)
         if problems:
             sys.stderr.write("%s 명령 규칙 설정에 문제가 있어 그 부분은 걸지 않는다(config check): %s\n" % (TAG, "; ".join(problems)))
-        # 내장 판정(설정 없이 늘 — rm 대상의 맨 변수)이 먼저, 그다음 설정의 규칙
-        reason = cmdrules.bare_rm(command, cwd) or (cmdrules.judge(command, cwd, rules) if rules else None)
+        # 내장 판정(설정 없이 늘 — rm 대상의 맨 변수, cd 뒤 파일 바꾸기)이 먼저, 그다음 설정의 규칙
+        reason = (cmdrules.bare_rm(command, cwd) or cmdrules.cd_file_op(command, cwd)
+                  or (cmdrules.judge(command, cwd, rules) if rules else None))
     except Exception as error:  # noqa: BLE001 — 자기 오류로는 막지 않는다
         sys.stderr.write("%s 판정하지 못해 지나간다: %s: %s\n" % (TAG, type(error).__name__, error))
         return 0

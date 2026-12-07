@@ -516,7 +516,10 @@ class Base(unittest.TestCase):
         self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], STUDIO_SETTINGS=self.files["settings"],
                         AGENTS_AGENT_HOME_FILE=self.files["agent-home"],
                         AGENTS_AGENT_AUTH_USAGE_FILE=self.files["usage"], **GIT_ENV)
-        for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "STUDIO_AGENT"):
+        # 시험을 부른 세션의 환경을 들이지 않는다 — 축 사이 약속(STUDIO_*)은 진짜 에이전트·진짜 입구를 가리킨다(새면 기록이 틀리고,
+        # 진짜 세션에 닿을 수 있다). 세션 안에서 돌려도 시험의 세계는 늘 비어 있게.
+        for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "STUDIO_AGENT", "STUDIO_PARENT", "STUDIO_SEND",
+                    "STUDIO_REACH"):
             self.env.pop(key, None)
         # 부르는 쪽: 손으로 띄운 윗선 세션 boss(플러그인 밖) — 그 홈이 시험의 Claude 홈이고, 세팅의 세션 가리킴 표에 이름이 있다.
         # 플러그인이 새로 만드는 에이전트는 늘 부모가 있다(부른 쪽) — 시험이 만드는 에이전트의 부모는 기본 boss.

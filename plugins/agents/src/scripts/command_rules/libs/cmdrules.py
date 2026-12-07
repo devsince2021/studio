@@ -1,8 +1,9 @@
 """명령 규칙 — 설정으로 정하는 Bash 명령 막기(와 mcp 도구 막기). 모든 세션의 PreToolUse(Bash·mcp__.*) 훅 `pre-tool` 과
 `config check` 가 쓴다.
 
-판정 종류는 코드, 내용은 설정이다(쓰는 프로젝트의 낱말은 코드에 없다). 예외 하나 — 내장 판정 rm-bare-var(bare_rm: rm 대상의 맨
-변수를 설정 없이 늘 막고 "${VAR:?}" 고친 꼴을 보인다, 내용이 프로젝트마다 다르지 않다).
+판정 종류는 코드, 내용은 설정이다(쓰는 프로젝트의 낱말은 코드에 없다). 예외 둘 — 내장 판정 rm-bare-var(bare_rm: rm 대상의 맨
+변수를 설정 없이 늘 막고 "${VAR:?}" 고친 꼴을 보인다)와 cd-file-op(cd_file_op: cd·pushd 뒤 같은 명령의 rm·mv·cp 같은 파일 바꾸기를
+막고 cd 없이 전체 경로를 쓰게 한다). 둘 다 Claude Code 가 확인 창을 띄워 세션이 멈추는 꼴이라 내용이 프로젝트마다 다르지 않다.
 - deny: 명령 자리의 이름(`names` — 바탕 이름)과 인자 꼴(`args` — 인자를 빈칸 하나로 이은 글에 찾는 정규식, 없으면 아무 인자나)이
   맞으면 막는다. `sub`(하위 명령 낱말 목록)를 두면 하위 명령이 그 하나일 때만 — git 은 값을 받는 전역 옵션(`-C <자리>`·`-c k=v`·
   `--git-dir` 등)과 다른 앞 옵션을 건너뛴 첫 낱말, 다른 이름은 `-`로 시작하지 않는 첫 낱말 — 이고 `args`는 그 뒤 낱말에 찾는다.
@@ -507,6 +508,41 @@ def bare_rm(command, cwd):
             if refs:
                 return ("명령 규칙(내장) %s: rm 대상 `%s`가 맨 변수다 — 비면 다른 자리를 지우고, 확인 창에 멈춘다. %s — 고친 꼴: `%s`"
                         % (BARE_RM, refs[0][0], BARE_RM_RULE, _fixed(argv)))
+    return None
+
+
+# ── 내장 판정 cd-file-op(설정 없이 늘 건다 — rm-bare-var 와 같은 예외) ──
+# 규칙: 자리를 옮긴(cd·pushd) 뒤 같은 명령에서 파일을 바꾸지 않는다 — cd 없이 전체 경로로 한 명령씩. Claude Code 의 자체 검사는
+# 명령 안에서 자리를 옮긴 뒤의 쓰기(만들기·바꾸기·지우기·옮기기·복사)를 대상과 상관없이 확인 창으로 묻는다(옮긴 자리를 따라가지
+# 못한다) — 세션이 멈춘다. 대상이 절대 경로여도 묻는 갈래라 대상 꼴로 가르지 않는다.
+CD_OP = "cd-file-op"
+CD_OP_NAMES = ("rm", "rmdir", "mv", "cp", "ln", "chmod", "chown", "touch", "mkdir")
+CD_OP_START = "/.cd-file-op-start"  # 풀기의 시작 자리 표지 — 명령 안 cd·pushd 가 기준 자리를 바꿨는지 본다
+_CD_WORD = re.compile(r"(?:^|[\s;&|(){}`])(?:cd|pushd)(?:$|[\s;&|()])")
+
+
+def cd_file_op(command, cwd):
+    """cd·pushd 로 자리를 옮긴 뒤 같은 명령에 파일 바꾸기(rm·rmdir·mv·cp·ln·chmod·chown·touch·mkdir)가 오면 막을 까닭 한 줄,
+    아니면 None. 이음(&&·;·||·줄바꿈·( ) 서브셸)과 대상 꼴(상대·절대)에 상관없이 옮긴 뒤면 막는다. 글에 cd·pushd 낱말과 그 이름이
+    함께 없으면 풀지 않는다. 읽지 못한 명령·디스크 스크립트 파일 본문은 지나간다. `cd` 앞의 명령, `$( )` 안의 cd(바깥 자리를
+    바꾸지 않는다), `git -C <자리> rm` 같은 다른 이름은 둔다."""
+    if not _CD_WORD.search(command) or not any(name in command for name in CD_OP_NAMES):
+        return None
+    from command_rules.libs import shell
+    try:
+        cmds = shell.parse(command, CD_OP_START, wide=True)
+    except shell.Unreadable:
+        return None
+    for cmd in cmds:
+        argv = cmd["argv"]
+        if not argv or cmd.get("in_file") or os.path.basename(argv[0]) not in CD_OP_NAMES:
+            continue
+        if cmd.get("base") == CD_OP_START:
+            continue  # 이 명령 앞에서 자리를 옮기지 않았다
+        name = os.path.basename(argv[0])
+        return ("명령 규칙(내장) %s: 자리를 옮긴(cd) 뒤 같은 명령에서 `%s` 로 파일을 바꾼다 — 옮긴 자리를 따라가지 못하는 확인 창에"
+                " 멈춘다. cd 와 이어 쓰지 말고 전체 경로로 한 명령씩 돌린다(`%s /abs/dir/file`, git 은 `git -C <dir> …`)."
+                % (CD_OP, name, name))
     return None
 
 

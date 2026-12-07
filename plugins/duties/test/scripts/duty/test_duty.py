@@ -401,6 +401,128 @@ class StaleWaitTest(Case):
         self.assertEqual(self.stop(env=dict(self.env, STUDIO_SETTINGS=settings)).returncode, 0)
 
 
+def ahead(seconds):
+    return (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=seconds)).replace(
+        microsecond=0).isoformat()
+
+
+class SelfWaitTest(Case):
+    """자기 일 대기 — 확인 시각을 꼭 받고, 그 시각에 세션을 깨우고, 지나면 턴 끝·턴 시작에 다시 보게 한다."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompt()
+        self.duty("add", "전체 시험")
+        self.duty("start", "1")
+        self.send = self.write(os.path.join(self.top, "bin", "send.py"), FAKE_SEND)
+        self.log = os.path.join(self.top, "send.json")
+        self.sending = dict(self.env, STUDIO_SEND="%s %s" % (sys.executable, self.send), FAKE_SEND_LOG=self.log)
+
+    def reap(self, wake):
+        if wake and wake.get("pid"):
+            try:
+                os.kill(wake["pid"], 15)
+            except OSError:
+                pass
+
+    def wake_log(self):
+        path = os.path.join(self.home, "studio", "duties", "wake.log")
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def until(self, check, seconds=20):
+        end = datetime.datetime.now() + datetime.timedelta(seconds=seconds)
+        while datetime.datetime.now() < end:
+            if check():
+                return True
+            subprocess.run([sys.executable, "-c", "import time; time.sleep(0.1)"])
+        return False
+
+    def test_self_wait_needs_check_by(self):
+        done = self.run_entry(["wait", "1", "--who", "백그라운드 시험", "--why", "끝 기다림"])
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("--check-by", done.stderr)
+        self.assertEqual(self.saved()["duties"][0]["state"], "active")
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")  # 남을 기다리면 확인 시각 없어도 된다
+
+    def test_bad_check_by_refused(self):
+        for text in ("곧", "0", "25h", "99:00"):
+            done = self.run_entry(["wait", "1", "--who", "시험", "--why", "끝", "--check-by", text])
+            self.assertNotEqual(done.returncode, 0, text)
+            self.assertIn("--check-by", done.stderr)
+
+    def test_check_by_saved_and_shown(self):
+        out = self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "30")
+        self.assertIn("notice", out)  # 깨울 길(STUDIO_SEND)이 없다
+        wait = self.saved()["duties"][0]["wait"]
+        self.assertIsNone(wait["wake"])
+        at = datetime.datetime.fromisoformat(wait["check_by"])
+        left = (at - datetime.datetime.now(datetime.timezone.utc)).total_seconds()
+        self.assertTrue(1700 < left <= 1800, left)
+        self.assertIn("(확인 %s)" % at.astimezone().strftime("%H:%M"), self.start(source="resume"))
+
+    def test_wake_sends_to_itself_at_check_by(self):
+        out = self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "2s", env=self.sending)
+        wake = out["duty"]["wait"]["wake"]
+        self.addCleanup(self.reap, wake)
+        self.assertEqual(wake["how"], "send")
+        self.assertNotIn("notice", out)
+        self.assertTrue(self.until(lambda: os.path.exists(self.log)), self.wake_log())
+        with open(self.log, encoding="utf-8") as f:
+            calls = json.load(f)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "lead1")
+        self.assertIn("#1 전체 시험", calls[0][1])
+        self.assertIn("확인 시각", calls[0][1])
+        self.assertEqual(calls[0][2:], ["--from", "lead1"])
+        self.assertTrue(self.until(lambda: "보냄" in self.wake_log()))
+
+    def test_wake_quits_without_sending_when_duty_moved(self):
+        out = self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "3s", env=self.sending)
+        self.addCleanup(self.reap, out["duty"]["wait"]["wake"])
+        self.duty("done", "1", "--evidence", "통과 12개")
+        self.assertTrue(self.until(lambda: "바뀌었다" in self.wake_log()), self.wake_log())
+        self.assertFalse(os.path.exists(self.log))
+
+    def test_overdue_blocks_stop_and_prompt_reminds(self):
+        self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "30")
+
+        def late(data):
+            data["duties"][0]["wait"]["check_by"] = ago(0.001)
+            data["duties"][0]["wait"]["wake"] = {"how": "send", "pid": 0}
+        self.rewrite(late)
+        done = self.stop()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("확인 시각이 지났다", done.stderr)
+        self.assertIn("(duties-key: overdue=1@", done.stderr)
+        self.transcript_with(json.dumps({"content": done.stderr}))
+        self.assertEqual(self.stop(active=True).returncode, 0)  # 같은 까닭 두 번째는 지나간다
+        self.assertIn("확인 시각이 지난 대기", self.prompt("[duties] 깨움"))
+
+    def test_background_work_without_check_by_blocks(self):
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")
+        done = self.stop(background_tasks=[{"id": "b1"}])
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("백그라운드 일 1개", done.stderr)
+        self.assertIn("(duties-key: self)", done.stderr)
+        self.assertEqual(self.stop().returncode, 0)  # 도는 일이 없으면 막지 않는다
+
+    def test_check_by_without_wake_path_blocks_once(self):
+        self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "30")
+        done = self.stop(background_tasks=[{"id": "b1"}])
+        self.assertEqual(done.returncode, 2)
+        self.assertNotIn("(duties-key: self)", done.stderr)
+        self.assertIn("run_in_background", done.stderr)
+        self.assertIn("(duties-key: wake=1)", done.stderr)
+
+    def test_check_by_with_wake_passes(self):
+        out = self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "30", env=self.sending)
+        self.addCleanup(self.reap, out["duty"]["wait"]["wake"])
+        self.assertEqual(self.stop(background_tasks=[{"id": "b1"}]).returncode, 0)
+
+
 class PromptAndStartTest(Case):
     def test_prompt_reminds_with_open_list(self):
         self.prompt()

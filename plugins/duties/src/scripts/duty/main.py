@@ -4,7 +4,7 @@
 쓰기(이 세션의 저장 — 에이전트 이름 STUDIO_AGENT, 없으면 CLAUDE_CODE_SESSION_ID):
     main.py add "<이름>" [--from <누구>] [--text "<받은 글 요지>"]     → open, 번호 매김
     main.py start <번호>                                              → active
-    main.py wait <번호> --who <상대> --why "<까닭>"                     → waiting(건 시각)
+    main.py wait <번호> --who <상대> --why "<까닭>" [--check-by <분|HH:MM>] → waiting(건 시각, 자기 일이면 확인 시각 필수 — libs/checkby)
     main.py done <번호> --evidence "<근거>"                            → done(근거 없으면 거절, 취소는 "취소: 까닭")
     main.py note <번호> "<말>"                                         → 뒤따른 지시 덧붙임
     main.py none "<까닭>"                                              → 이번 턴은 지시가 아님(이번 턴에만)
@@ -13,6 +13,8 @@
     main.py list [--all]   ·   main.py show [--every] [--home <Claude 홈>]
 훅(hooks.json 이 부른다):
     main.py hook-prompt (UserPromptSubmit) · hook-stop (Stop) · hook-start (SessionStart) · hook-pre-compact (PreCompact)
+깨움(wait --check-by 가 떼어 띄운다):
+    main.py wake --home <Claude 홈> --key agents/<이름> --n <번호> --at <확인 시각 ISO>
 기록 자리 <Claude 홈>/studio/duties/ (libs/store.py). 훅 끄기: 환경 STUDIO_DUTIES=0.
 """
 import argparse
@@ -26,6 +28,7 @@ sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.pat
 sys.path.insert(0, SCRIPTS)
 
 from duty.commands import hooks, read, write  # noqa: E402
+from duty.libs import checkby  # noqa: E402
 from duty.libs.errors import Stop  # noqa: E402
 
 HOOKS = {"hook-prompt": hooks.prompt, "hook-stop": hooks.stop, "hook-start": hooks.start,
@@ -49,6 +52,7 @@ def parser():
     one.add_argument("n", type=int)
     one.add_argument("--who", required=True)
     one.add_argument("--why", required=True)
+    one.add_argument("--check-by", default=None, help="확인 시각 — <분>·<N>m·<N>h·<N>s·HH:MM(자기 일이면 꼭)")
     one = sub.add_parser("done")
     one.add_argument("n", type=int)
     one.add_argument("--evidence", default=None, help="근거 — 없으면 거절")
@@ -64,9 +68,25 @@ def parser():
     return p
 
 
+def wake(argv):
+    p = Parser(prog="duty wake")
+    p.add_argument("--home", required=True)
+    p.add_argument("--key", required=True)
+    p.add_argument("--n", type=int, required=True)
+    p.add_argument("--at", required=True)
+    opts = p.parse_args(argv)
+    return checkby.wake(opts.home, opts.key, opts.n, opts.at, os.environ)
+
+
 def main(argv):
     if argv and argv[0] in HOOKS:
         return HOOKS[argv[0]]()
+    if argv and argv[0] == "wake":
+        try:
+            return wake(argv[1:])
+        except Stop as stop:
+            sys.stderr.write("duty: %s\n" % stop)
+            return 2
     try:
         opts = parser().parse_args(argv)
         if not opts.command:

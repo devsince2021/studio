@@ -4,9 +4,13 @@
 프로세스 안으로 불러온다(플러그인이 다르면 같은 이름 libs 가 부딪힌다). pytest 는 여러 시험 파일을 한 프로세스에서
 모으고 돌리므로, 시험 파일마다 이 저장소에서 불러온 모듈(plugins/·.claude/hooks 아래 파일, 시험 파일 자신 — plugins/<플러그인>/test/·.claude/hooks/tests/ — 은 빼고)과 sys.path 를
 따로 담아 두고, 그 파일을 모을 때·그 파일의 시험을 돌릴 때만 갈아 끼운다. 시험 코드는 고치지 않는다.
+시험 하나마다 시간 상한도 건다(아래 LIMIT_SECONDS — 걸린 시험이 스택을 남기고 실패로 끝나게).
 """
+import faulthandler
 import os
+import signal
 import sys
+import threading
 
 import pytest
 
@@ -84,11 +88,55 @@ def pytest_make_collect_report(collector):
         _leave(key)
 
 
+# 시험 하나(준비·본문·치움)의 상한(초) — 걸린 시험이 일꾼을 붙잡아 전체 실행이 소리 없이 멈추지 않게. 넘으면 모든 스레드의 스택을
+# 표준 오류에 쏟고 그 시험의 본문 스레드에 Overtime 을 던진다(subprocess.run 은 그 예외에 제 자식을 죽이고, 치움·addCleanup 이 돈다 —
+# 시험은 실패로 남고 다음 시험으로 간다). 그래도 못 빠져나오면 상한 + HARD_MARGIN 초에 스택을 쏟고 그 일꾼 프로세스를 끝낸다
+# (xdist 가 일꾼을 갈고 그 시험을 실패로 적는다). 환경 변수 TEST_LIMIT_SECONDS 로 바꾼다(0 이면 끈다).
+LIMIT_SECONDS = 300
+HARD_MARGIN = 60
+
+
+class Overtime(Exception):
+    """시험 하나가 상한을 넘었다."""
+
+
+def _limit():
+    try:
+        return max(0, int(os.environ.get("TEST_LIMIT_SECONDS", LIMIT_SECONDS)))
+    except ValueError:
+        return LIMIT_SECONDS
+
+
+def _arm(nodeid, limit):
+    """상한을 건다 — 풀 함수를 돌려준다."""
+    faulthandler.dump_traceback_later(limit + HARD_MARGIN, exit=True)
+    if threading.current_thread() is not threading.main_thread() or not hasattr(signal, "setitimer"):
+        return faulthandler.cancel_dump_traceback_later
+
+    def ring(signum, frame):
+        sys.stderr.write("\n시험 상한 %d초를 넘었다: %s — 스택:\n" % (limit, nodeid))
+        faulthandler.dump_traceback(all_threads=True)
+        raise Overtime("시험 상한 %d초를 넘었다: %s" % (limit, nodeid))
+
+    old = signal.signal(signal.SIGALRM, ring)
+    signal.setitimer(signal.ITIMER_REAL, limit)
+
+    def disarm():
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+        faulthandler.cancel_dump_traceback_later()
+    return disarm
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_protocol(item, nextitem):
     key = str(item.path)
+    limit = _limit()
+    disarm = _arm(item.nodeid, limit) if limit else None
     _enter(key)
     try:
         yield
     finally:
+        if disarm:
+            disarm()
         _leave(key)

@@ -3,7 +3,7 @@
 상태: open(열림 — 남은 지시) · active(진행) · waiting(대기) · done(끝 — 취소도 근거 "취소: 까닭"으로).
 쓰기 명령은 이번 턴 표시(turn.writes)에 한 줄 남긴다 — 턴 끝 훅의 기록 관문이 본다. turn 은 UserPromptSubmit 이 턴마다 새로 만든다.
 """
-from duty.libs import store
+from duty.libs import checkby, store
 from duty.libs.errors import Stop
 
 STATES = ("open", "active", "waiting", "done")
@@ -55,13 +55,19 @@ def start(data, n):
     return duty
 
 
-def wait(data, n, who, why):
+def wait(data, n, who, why, check_by=None):
+    """check_by: 확인 시각(UTC ISO — libs/checkby.parse) 또는 None. 자기 일(checkby.is_self)이면 꼭 있어야 한다.
+    깨움(wait.wake)은 저장 뒤 쓰기 명령이 띄우고 적는다 — 여기서는 비운다."""
     duty = find(data, n)
     if duty["state"] == "done":
         raise Stop("#%d 은 끝났다" % n)
     if not (who or "").strip():
         raise Stop("--who(기다리는 상대)가 비었다")
-    duty["state"], duty["wait"] = "waiting", {"who": who.strip(), "why": (why or "").strip(), "at": store.now()}
+    if check_by is None and checkby.is_self(who):
+        raise Stop("자기 일(%s)을 기다리면 확인 시각을 꼭 준다 — --check-by <분|HH:MM>(그 시각에 이 세션을 깨워 그 일이 도는지 "
+                   "직접 보게 한다). 사람·다른 세션을 기다리는 것이면 --who 에 그 상대를 적는다" % who.strip())
+    duty["state"], duty["wait"] = "waiting", {"who": who.strip(), "why": (why or "").strip(), "at": store.now(),
+                                              "check_by": check_by, "wake": None}
     wrote(data, "wait", n)
     return duty
 
@@ -116,13 +122,19 @@ def four_lines(data):
 
     def of(state):
         return [d for d in duties if d.get("state") == state]
-    waiting = ["%s — %s" % ((d.get("wait") or {}).get("who") or "?", tag(d)) for d in of("waiting")]
+    waiting = ["%s — %s%s" % ((d.get("wait") or {}).get("who") or "?", tag(d), checked(d)) for d in of("waiting")]
     return "\n".join([
         "지시: %s" % (", ".join(order) or "없음"),
         "진행 중: %s" % (", ".join(tag(d) for d in of("active")) or "없음"),
         "남은 지시: %s" % (", ".join(tag(d) for d in of("open")) or "없음"),
         "대기: %s" % (", ".join(waiting) or "없음"),
     ])
+
+
+def checked(duty):
+    """대기 duty 의 확인 시각 꼬리 — 없으면 빈 글."""
+    at = (duty.get("wait") or {}).get("check_by")
+    return " (확인 %s)" % checkby.local_hm(at) if at else ""
 
 
 def detail(duty):
@@ -136,7 +148,8 @@ def detail(duty):
         out.append("  요지: %s" % duty["text"])
     wait_ = duty.get("wait")
     if duty.get("state") == "waiting" and wait_:
-        out.append("  대기: %s — %s (%s 부터)" % (wait_.get("who"), wait_.get("why") or "까닭 없음", (wait_.get("at") or "")[:10]))
+        out.append("  대기: %s — %s (%s 부터)%s" % (wait_.get("who"), wait_.get("why") or "까닭 없음", (wait_.get("at") or "")[:10],
+                                               checked(duty)))
     notes = sorted(duty.get("notes") or [], key=lambda x: x.get("at") or "")
     if len(notes) > NOTES_SHOWN:
         out.append("  (앞 notes %d개 더 있음: duty show)" % (len(notes) - NOTES_SHOWN))

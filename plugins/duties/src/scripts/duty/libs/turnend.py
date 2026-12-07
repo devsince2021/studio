@@ -3,6 +3,11 @@
 ① 기록 관문(이름 있는 세션만): 사람 글(또는 세션 메시지)로 연 턴인데 이번 턴에 쓰기 명령(add·start·wait·done·note·none)이 없다.
 ② 랄프 루프: open·active 인 duty 가 있다 — 이어 하거나 wait·done 으로.
 ③ 오래된 대기: waiting 의 건 시각이 문턱(세팅 duties.duty.stale_wait_days, 기본 3일)을 넘었다.
+⑤ 자기 일 대기(libs/checkby) — 셋:
+   - 확인 시각이 지난 대기(overdue=<번호>@<확인 시각 초>): 그 일이 아직 도는지 직접 보고 옮기라고.
+   - 입력 background_tasks(이 세션에서 도는 백그라운드 일)가 있는데 확인 시각이 앞날인 대기 duty 가 없다(self): 자기 일을 기다리며
+     턴을 끝내면 그 일이 걸렸을 때 깨울 것이 없다 — wait --check-by 로.
+   - 확인 시각이 앞날인데 깨울 길이 없다(wake=<번호> — wait.wake 가 null): 하네스 타이머(Bash run_in_background 의 sleep)를 걸라고.
 ④ 답 끝 줄(세팅 duties.duty.tail_lines, 기본 켬): 마지막 답(입력 last_assistant_message, 없으면 대화 기록의 마지막 어시스턴트 글)의
    끝이 `지시:`·[`진행 중:`]·`남은 지시:`·`대기:` 꼴이 아니거나 열린 duty 장부와 어긋난다(libs/tail). 답을 못 읽으면 보지 않고 한 줄.
 안전판(이어 도는 중 — stop_hook_active — 이고 대화 기록 끝에 같은 까닭의 열쇠 줄이 이미 있을 때):
@@ -15,7 +20,7 @@
 import shlex
 import subprocess
 
-from duty.libs import duties, hook, seat, settings, store, tail
+from duty.libs import checkby, duties, hook, seat, settings, store, tail
 
 TAG = "[duties]"
 SKILL = "duties:duty"
@@ -80,6 +85,7 @@ def reasons(data, key, cwd, environ, notes, payload=None):
                     "아니면 duty done <번호> --evidence \"<근거>\" 또는 duty start <번호>." % (TAG, days, ", ".join(
                         "%s(%s — %s, %s 부터)" % (duties.tag(d), d["wait"].get("who"), d["wait"].get("why") or "까닭 없음",
                                                 (d["wait"].get("at") or "")[:10]) for d in stale)), stale))
+    out += self_wait(data, now, payload or {})
     loop = [d for d in data.get("duties") or [] if d.get("state") in ("open", "active")]
     if loop:
         out.append(("loop", key_line("loop", [d["n"] for d in loop]),
@@ -88,6 +94,35 @@ def reasons(data, key, cwd, environ, notes, payload=None):
     found = tail_reason(data, payload or {}, cwd, environ, notes)
     if found:
         out.append(found)
+    return out
+
+
+def self_wait(data, now, payload):
+    """⑤ 자기 일 대기의 까닭들."""
+    out = []
+    rows = [d for d in data.get("duties") or [] if d.get("state") == "waiting"]
+    late = [d for d in rows if checkby.overdue(d, now)]
+    if late:
+        stamp = ",".join("%s@%d" % (d["n"], int(store.parse_time(d["wait"]["check_by"]).timestamp())) for d in late)
+        out.append(("overdue", "(duties-key: overdue=%s)" % stamp,
+                    "%s 확인 시각이 지났다: %s. 기다리던 자기 일이 아직 도는지 직접 본다(경과·CPU·출력이 늘었는지 — 멈췄으면 그 pid 로 "
+                    "내리고 좁혀 다시). 그 뒤 duty start/done 으로 옮기거나, 더 기다리면 duty wait <번호> --who … --why … "
+                    "--check-by <분|HH:MM> 로 확인 시각을 새로." % (TAG, ", ".join(
+                        "%s(%s — 확인 %s)" % (duties.tag(d), d["wait"].get("who"), checkby.local_hm(d["wait"]["check_by"]))
+                        for d in late)), late))
+    ahead = [d for d in rows if (d.get("wait") or {}).get("check_by") and not checkby.overdue(d, now)]
+    tasks = payload.get("background_tasks")
+    if isinstance(tasks, list) and tasks and not ahead:
+        out.append(("self", key_line("self"),
+                    "%s 이 세션의 백그라운드 일 %d개가 도는 채로 턴을 끝내려 한다 — 그 일이 걸리면 끝 알림이 오지 않아 아무도 깨우지 않는다. "
+                    "기다리면 duty wait <번호> --who <그 일> --why \"<까닭>\" --check-by <분|HH:MM>(그 시각에 이 세션을 깨운다), "
+                    "기다리지 않을 일이면 지금 내린다." % (TAG, len(tasks)), []))
+    blind = [d for d in ahead if not (d.get("wait") or {}).get("wake")]
+    if blind:
+        out.append(("wake", key_line("wake", [d["n"] for d in blind]),
+                    "%s 확인 시각을 걸었지만 깨울 길이 없다(세션 환경에 STUDIO_SEND·STUDIO_AGENT 가 없다): %s. 세션이 쉬는 동안 깨어나게 "
+                    "Bash run_in_background 로 sleep <확인 시각까지 남은 초> 를 걸어 둔다(끝나면 하네스가 이 세션을 깨운다)." % (
+                        TAG, ", ".join("%s(확인 %s)" % (duties.tag(d), checkby.local_hm(d["wait"]["check_by"])) for d in blind)), blind))
     return out
 
 

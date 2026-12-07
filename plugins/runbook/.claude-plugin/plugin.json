@@ -1,7 +1,7 @@
 {
   "name": "runbook",
   "description": "일하는 차례 — 축(tasks·coding-tools)을 위에서 엮어 부르는 케이스 패키지들의 모음. 상태를 두지 않는다(기록은 task 와 흐름에). 케이스 open-flow-from-task: 코딩 흐름을 task 에서 연다(감싸는 명령 open, coding-job open 을 막는 훅, 세션 시작 안내). 스킬: open-flow-from-task.",
-  "version": "0.9.19",
+  "version": "0.9.20",
   "skills": "./src/skills",
   "hooks": "./src/hooks/hooks.json",
   "author": {

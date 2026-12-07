@@ -572,6 +572,14 @@ class HookTest(Env):
                 done = self.hook('rm -rf "${D:?}/x"', cwd)
                 self.assertEqual((done.returncode, done.stderr), (0, ""))
 
+    def test_cd_then_relative_file_op_is_blocked_without_any_rules(self):
+        """내장 판정 cd-file-op 도 규칙 없이 건다 — 막으면 종료 2, cd 없는 전체 경로 꼴은 지나간다."""
+        done = self.hook("cd %s && rm b" % self.tmp)
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("%s 명령 규칙(내장) cd-file-op:" % TAG, done.stderr)
+        done = self.hook("rm -f %s/b" % self.tmp)
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+
     def test_repo_example_blocks_and_passes(self):
         self.project(project_rules())
         self.machine({"paths": self.paths})
@@ -1300,6 +1308,42 @@ class BareVarRmTest(Env):
         with unittest.mock.patch("command_rules.libs.shell.parse", side_effect=AssertionError("parsed")):
             for cmd in ("ls -la", "rm -rf /tmp/x", "echo $HOME"):
                 self.assertIsNone(self.b(cmd), cmd)
+
+
+class CdFileOpTest(Env):
+    """내장 판정 cd-file-op — cd·pushd 뒤 같은 명령의 파일 바꾸기를 설정 없이 막고 cd 없이 전체 경로를 쓰게 한다."""
+
+    def c(self, cmd):
+        return cmdrules.cd_file_op(cmd, self.cwd)
+
+    def test_blocks_file_ops_after_cd(self):
+        for cmd, name in (("cd /tmp/a && rm b", "rm"), ("cd /tmp/a; rm b", "rm"), ("cd /tmp/a || rm b", "rm"),
+                          ("cd /tmp/a\nrm -rf b/*", "rm"), ("cd /tmp/a && mv b c", "mv"), ("cd /tmp/a; mv b c", "mv"),
+                          ("cd /tmp/a || mv b c", "mv"), ("cd /tmp/a\nmv b c", "mv"), ("pushd a && cp b c", "cp"),
+                          ("(cd a && chmod +x b.sh)", "chmod"), ("cd a && rmdir b", "rmdir"), ("cd a && touch b", "touch"),
+                          ("cd a && ln -s /x b", "ln"), ("cd a && chown u:g b", "chown"), ("cd a && mkdir b", "mkdir"),
+                          ("cd a && ls && rm -f ./b", "rm"), ("cd a && rm /abs/b", "rm"), ("cd a && mv /abs/b /abs/c", "mv"),
+                          ("cd a && rm ~/b", "rm"), ('cd a && rm -f "${D:?}/b"', "rm")):
+            with self.subTest(cmd=cmd):
+                why = self.c(cmd) or ""
+                self.assertIn("명령 규칙(내장) cd-file-op:", why)
+                self.assertIn("`%s` 로 파일을 바꾼다" % name, why)
+                self.assertIn("`%s /abs/dir/file`" % name, why)
+                self.assertIn("git -C <dir>", why)
+
+    def test_passes_full_paths_and_other_forms(self):
+        for cmd in ("rm /abs/file", "cd dir && ls", "git -C x rm f", "cd a && git rm f", "rm b; ls", "rm b && cd a",
+                    "echo cd && rm b", "x=$(cd a && pwd); rm /abs/b", "cd a && echo rm b", "cd a && rm 'unclosed",
+                    "mv /abs/a /abs/b && ls"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.c(cmd), cmd)
+
+    def test_fast_path_does_not_parse(self):
+        """글에 cd·pushd 낱말과 파일 바꾸기 이름이 함께 없으면 명령 풀기를 부르지 않는다(모든 Bash 앞이라)."""
+        import unittest.mock
+        with unittest.mock.patch("command_rules.libs.shell.parse", side_effect=AssertionError("parsed")):
+            for cmd in ("ls -la", "rm -rf /tmp/x", "cd a && ls", "abcd && rm x"):
+                self.assertIsNone(self.c(cmd), cmd)
 
 
 BUILD_MSG = "빌드는 잠금 안에서 돈다 — `zsh ~/tools/run-lock.sh <이름> ./gradlew …`."
