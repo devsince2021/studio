@@ -117,13 +117,33 @@ python3 plugins/agents/src/scripts/agent_home/main.py <명령> --folder <작업 
 
 ### `fill [--cwd <띄우는 자리>] [--studio-local] [--check]` (있는 홈에 설정·플러그인의 빠진 것만)
 
-있는 홈의 `settings.json`에 홈 설정 프리셋(`presets/agent-home.json`의 `settings.json`, `env`에 세팅 파일의 `env`와 커밋 이름·메일 — `open`이 새 홈에 쓰는 값과 같다)의 **빠진 칸만** 더한다. `env`에 이미 있는 열쇠의 값이 세팅과 다르면 덮지 않고 그 이름만 `notices`에 알린다(값은 내지 않는다 — 맞추려면 그 열쇠를 지운 뒤 `fill`). 있는 칸은 덮지 않는다 — 양쪽이 JSON 객체인 칸만 안으로 내려가 빠진 열쇠를 더하고, 그 밖(글·수·목록·꼴이 다른 값)은 그대로. 더할 것이 있으면 고치기 전에 지금 파일을 `<홈>/settings.json.bak-<시각>`으로 백업하고(같은 이름이 있으면 멈춘다), 같은 폴더의 임시 파일(지금 파일의 권한 그대로)에 쓴 뒤 이름 바꾸기로 갈아 끼운다. 파일이 없으면 프리셋 그대로 새로 쓴다(백업 없음). `.claude.json`·무시 목록은 건드리지 않는다. 홈이 없으면 멈춘다(만드는 것은 `open`).
+있는 홈의 `settings.json`에 홈 설정 프리셋(`presets/agent-home.json`의 `settings.json`, `env`에 세팅 파일의 `env`와 커밋 이름·메일 — `open`이 새 홈에 쓰는 값과 같다)의 **빠진 칸만** 더한다. `env`에 이미 있는 열쇠의 값이 세팅과 다르면 덮지 않고 그 이름만 `notices`에 알린다(값은 내지 않는다 — 맞추려면 그 열쇠를 지운 뒤 `fill`). 있는 칸은 덮지 않는다 — 양쪽이 JSON 객체인 칸만 안으로 내려가 빠진 열쇠를 더하고, 그 밖(글·수·목록·꼴이 다른 값)은 그대로. 더할 것이 있으면 고치기 전에 지금 파일을 `<홈>/settings.json.bak-<시각>`으로 백업하고(같은 이름이 있으면 멈춘다), 같은 폴더의 임시 파일(지금 파일의 권한 그대로)에 쓴 뒤 이름 바꾸기로 갈아 끼운다. 파일이 없으면 프리셋 그대로 새로 쓴다(백업 없음). 같은 때 아래 `claude-json`도 한다(결과 `claude_json`, 못 하면 `notices`에 한 줄 — 설정 채우기는 이어 간다). 무시 목록은 건드리지 않는다. 홈이 없으면 멈춘다(만드는 것은 `open`).
 
 플러그인: `open`과 **같은 묶음·같은 코드**(`libs/home.py`의 `bundle`·`plugin_steps` — 프리셋의 `marketplaces`·`plugins`, `--studio-local`이면 `open` 6과 같은 차례로 찾은 지금 기기의 studio 모음과 그 목록의 플러그인 전부)에서 그 홈에 **빠진 것만** 켠다. 빠졌다는 것은 Claude 가 실제로 읽는 `enabledPlugins`에 그 이름이 없다는 것 — 홈 `settings.json` 위에 띄우는 자리(`--cwd`, 절대 경로, 없으면 작업 경로)의 프로젝트 설정 `.claude/settings.json`, 그 위에 `.claude/settings.local.json`을 얹은 값(값이 `false` — 꺼 둔 것 — 은 켜지 않고 `notices`에 끈 자리 — 이 홈·프로젝트 설정 — 를 갈라 알린다). **프로젝트 설정의 켬(`true`)은 그 홈에 깔려 있을 때만 켜짐으로 본다** — 그 홈의 `plugins/installed_plugins.json`(`plugins` 칸의 이름, 범위는 보지 않는다)에 그 이름이 있을 때(프리셋 무리는 같은 플러그인의 다른 모음 것도 — 아래 `elsewhere` 규칙, studio 모음 것은 모음 이름까지). 프로젝트 설정은 켜기만 하고 깔린 것은 홈마다 다르다 — 안 깔렸으면 빠짐으로 보고 깔며 `notices`에 한 줄. 다만 그 홈이 꺼 둔(`false`) 것은 깔지 않고 "… 이 홈이 꺼 두었고 깔려 있지도 않아 깔지 않았다" 한 줄로 따로 알린다("깐다"·"이 홈이 꺼 둔" 줄에는 넣지 않는다, `plugins`에도 없다). 설치 기록이 JSON 객체가 아니면 깔린 것이 없다고 보고 알린다(고치지 않는다). 프로젝트 설정에서 켜져(그 홈에 깔려) 있어 홈에 켜지 않은 것은 결과 `project`와 `notices` 한 줄(프로젝트 설정 파일은 고치지 않는다 — JSON 객체가 아니면 그 파일은 보지 않고 알린다). 파일은 홈과 같은 실행 앞머리로 읽는다(다른 기기의 홈도 같다). 프리셋의 플러그인은 같은 이름(`@` 앞)이 **다른 모음 이름으로 켜져(`true`) 있으면** 있는 것으로 보고 켜지 않는다(결과 `elsewhere`, `notices`에 한 줄) — studio 모음의 플러그인은 모음 이름까지 견준다. 모음은 빠진 플러그인의 모음 이름(`@` 뒤)이 그 홈의 `plugins/known_marketplaces.json`에 없고 그 자리(github `repo`·directory `path`·`url`)도 없을 때만 `marketplace add`. studio 모음의 같은 이름이 다른 자리를 가리키면 바꾸지 않고 알린다. 그 홈이 켜 둔 다른 플러그인·모음은 그대로. 백업은 설정 칸과 함께 하나(설정 칸이 그대로면 백업만 떠 두고 플러그인을 켠다 — `claude plugin install`이 같은 `settings.json`에 쓰므로). 깐 뒤 홈 설정을 다시 읽어 정말 켜진 것만 `plugins`에 두고, 깔기 명령은 끝났는데 켜지지 않은 것(같은 이름이 다른 범위로 이미 깔려 `install`이 아무것도 안 한 때 등)은 `not_enabled`와 `notices` 한 줄로 남긴다(명령은 실패시키지 않는다). 켠 플러그인은 그 홈의 세션을 다시 띄운 뒤부터 먹는다(`notices`). `--check`면 아무것도 쓰지 않고 더할 것만 돌려준다.
 
 결과: `{"home", "settings", "created", "added": [더한 칸 이름(점으로 이은 경로)…], "backup": 백업 자리 또는 null, "plugins": [켠(깐 뒤 다시 읽어 켜진 것만, 또는 --check 면 켤) 플러그인…], "not_enabled": [깔았는데 안 켜진 것…], "marketplaces": [더한 모음 자리…], "elsewhere": {프리셋 플러그인: 그 홈에 켜진 다른 모음의 같은 플러그인…}, "project": {플러그인: 띄우는 자리의 프로젝트 설정에서 켜진 이름…}, "cwd": 본 띄우는 자리, "studio": {"marketplace", "plugins"} | "건너뜀 — <까닭>", "gone": [끈(또는 --check 면 끌) 이름…], "check", "notices"}` — 더할 것·끌 것이 없으면 `added: []`·`plugins: []`·`gone: []`이고 파일을 쓰지 않는다.
 
 모음에서 사라진 플러그인: `--studio-local`로 studio 모음을 찾았을 때, 홈 `enabledPlugins`에 `true`로 켜진 `<이름>@<studio 모음>` 가운데 지금 모음 목록에 없는 것(이름을 바꾸거나 걷은 것 — 예: `tools@studio` → `coding-tools@studio`)을 `false`로 끄고 알림 한 줄을 `notices`에 싣는다(`libs/home.py` `turn_off_gone`). 쓰는 길은 더하기와 같다(백업 뒤 원자적으로). 다른 모음의 플러그인·이미 꺼 둔 것·studio 모음을 모를 때는 건드리지 않는다. 플러그인 켜기가 중간에 실패하면 된 것·안 된 것·백업 자리를 적고 멈춘다.
+
+### `claude-json [--check]` (있는 홈의 `.claude.json`에 빠진 꼭대기 열쇠만)
+
+홈 `.claude.json`에 프리셋 `.claude.json` 칸의 **빠진 꼭대기 열쇠만** 더한다(열쇠 목록의 정본은 프리셋 한 자리 — 코드에 이름을 박지 않는다). 있는 열쇠는 값이 달라도 덮지 않고, 파일이 없으면 프리셋 그대로 쓰고, 더할 것이 없으면 쓰지 않는다. 쓰기는 같은 폴더 임시 파일(지금 파일 권한 그대로)에 쓴 뒤 이름 바꾸기, 내용은 표준 입력으로 넘긴다(다른 기기도 같은 실행 앞머리). 읽은 뒤 크기가 바뀌었으면(떠 있는 Claude 가 쓴 것) 덮지 않고 멈춘다. 백업은 두지 않는다 — 열쇠를 더하기만 해 있던 값이 그대로 남고, 띄울 때마다 큰 파일을 복사해 쌓지 않으려고. `fill`이 같은 일을 하고, `agent`는 Claude 를 띄우기 직전마다 이것을 부른다. 파일이 JSON 객체가 아니면 고치지 않고 멈춘다. 결과: `{"path", "created", "added": [더한 열쇠…], "check"}`.
+
+### `fence [--area <작업 경로 아래 자리>]… [--tool Read|Edit]… [--tool-area <도구>=<자리>]… [--deny <도구>=<자리>]… [--drop-root-guides] [--check]` (영역 울타리)
+
+작업 경로 안에서 이 에이전트가 맡는 자리(영역 — 작업 경로 기준 상대 경로, 여럿) 밖을 홈 `settings.json`의 두 칸으로 막는다. 부르는 쪽은 `agent`(`start`·`fill`·`adopt` — 세팅 `agents.agent.areas`).
+
+- '밖'은 한 줄로 쓸 수 없어(deny 는 allow 로 뚫리지 않고 `!` 되살리기도 좁다) 그 기기에서 작업 경로 트리를 읽어, 영역의 조상 폴더마다 영역도 조상도 아닌 형제를 하나씩 막는다. 에이전트 홈은 늘 영역 안으로 본다.
+- `permissions.deny` — 형제마다 `Read(//<절대 경로>)`·`Edit(//<절대 경로>)`(폴더는 끝에 `/**`, `--tool`로 하나만도). 경로는 `//` 절대 꼴만, glob 글자(`* ? [ ] \`)와 끝 빈칸은 `\`로 가린다. Read 막기는 같은 자리의 쓰기도 막고, Edit 규칙이 쓰기 도구 전부에 먹는다.
+- 도구별 영역 `--tool-area Read=<넓은 자리> --tool-area Edit=<좁은 자리>` — 그 도구에만 거는 영역(`--area`·`--tool`과 섞지 않는다). 영역이 같은 도구끼리 묶어 트리를 읽으므로 두 도구에 같은 자리를 주면 `--area`와 같은 칸이 나온다. Read·Edit 둘 다 주면 Edit 영역은 Read 영역 안이어야 한다(Read 막기가 같은 자리의 쓰기도 막는다 — 아니면 멈춘다). 적지 않은 도구는 영역으로 막지 않는다.
+- 더 막을 자리 `--deny <도구>=<자리>` — 영역과 따로 그대로 한 칸: 작업 경로 기준 상대 경로·glob은 `<도구>(//<작업 경로>/<자리>)`(작업 경로만 glob 글자를 가리고 자리의 `*`는 glob 으로 둔다), `/`로 시작하면 `<도구>(//<절대 경로>)`, `~/`로 시작하면 `<도구>(~/…)`. `..`·괄호·여러 줄·빈 것은 멈춘다. 이 칸도 우리 칸이다(기록에 들고, 빼면 걷는다).
+- `claudeMdExcludes` — 막은 형제 폴더마다 `<절대 경로>/**`(도구별 영역이면 묶음마다 낸 것의 합 — 고치는 영역 밖 지침은 읽혀도 불러오지 않는다).
+- 조상 폴더의 지침(CLAUDE.md·CLAUDE.local.md·AGENTS.md·`.claude/`): 기본은 읽게 두고 `Edit`만 막는다(excludes 에 넣지 않음). `--drop-root-guides`면 Read·Edit 둘 다 막고 excludes 에도 넣는다.
+- 우리 칸은 `<홈>/records/fence.json`(0600)에 적어 그 칸만 갈거나 걷는다. 사람이 넣은 칸은 두고, 바라는 칸이 이미 사람 칸이면 사람 칸으로 둔다(뒤에 영역을 빼도 지우지 않는다). 영역도 `--deny`도 없으면 우리 칸을 모두 걷고 기록을 지운다.
+- 고칠 것이 있으면 먼저 `<홈>/settings.json.bak-fence-<시각>`으로 백업하고 `fill`과 같은 길로 갈아 끼운다. 비게 된 `deny`·`permissions`·`claudeMdExcludes`는 뺀다. `--check`면 쓰지 않고 더하고 뺄 것만.
+- 영역 밖에 새로 생긴 자리는 다음 `fence` 때 막힌다(트리를 그때 읽는다). 띄운 세션에는 다시 띄운 뒤부터 먹는다.
+
+결과: `{"home", "settings", "areas"(도구별 영역의 합), "tool_areas": {도구: [영역…]}, "deny": {"added", "removed", "human", "count"}, "claudeMdExcludes": {같은 꼴}, "backup", "record", "changed", "check", "notices"}` — `notices`에 더함·뺌 수 한 줄(바뀐 때만), 영역이 없을 때 걷은 것.
 
 ### `talks [--cwd <작업 경로 안 폴더>]` (이 작업 경로의 대화 기록들)
 
@@ -263,6 +283,7 @@ Claude Code가 스스로 적는 `<홈>/sessions/<pid>.json`(칸: name, pid, proc
 
 - 입력: `--folder`가 절대 경로가 아니다, `--exec-prefix`가 빈 칸 없는 문자열의 JSON 배열이 아니다, `--home`이 절대 경로가 아니다·`--folder` 없이 왔다·`open`·`close`·`backup`·`copy`에 왔다
 - fill: 홈이 없다, `settings.json`이 JSON 객체가 아니다(고치지 않는다), 백업 자리에 이미 있다
+- fence: 영역이 비었다·절대 경로다·`..`가 있다·작업 경로 자신이다, 도구가 Read·Edit 밖이다, 홈이 없다, `settings.json`·`permissions`가 JSON 객체가 아니다·`deny`·`claudeMdExcludes`가 목록이 아니다(고치지 않는다), 기록 `fence.json`이 깨졌다(지우지 않는다). 영역 자리가 작업 경로에 없거나 조상 폴더를 읽지 못하면 멈추지 않고 `notices`에 알린다
 - open: 폴더가 없다, 홈이 이미 있다(덮어쓰지 않는다) — 아무것도 만들지 않음
 - open: 폴더를 만든 뒤 멈춘 경우(예: "플러그인 설치 실패") — 홈은 지우지 않고 남겨 두며 된 것과 안 된 것을 알린다
 - transcript: `--id`가 없거나 UUID 꼴이 아니다

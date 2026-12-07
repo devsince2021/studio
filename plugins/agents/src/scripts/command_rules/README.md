@@ -2,7 +2,7 @@
 
 # command-rules — 모든 세션의 명령 규칙
 
-**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서, 설정으로 정한 명령을 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
+**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서, 설정으로 정한 명령을 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
 
 부르는 꼴:
 
@@ -15,7 +15,7 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 
 막으면 종료 2와 이유 한 줄(`[agents command-rules] 명령 규칙 <name>: …` — stderr, Claude 에게 돌아간다). **자기 오류로는 막지 않는다** — 입력이 깨졌거나 예상 밖 오류면 종료 0과 stderr 한 줄(`판정하지 못해 지나간다`). 인자는 받지 않는다 — 모르는 인자는 stderr 한 줄과 함께 버리고 판정한다. 판을 되돌려 훅 줄이 코드보다 새 판이 되면(모르는 하위 명령) 입구는 **훅 꼴 이름**(`…pre-tool`·`…post-tool`·`…stop`·`…start`)이면 종료 0 과 stderr 한 줄로 지나간다 — 종료 2 면 그 세션의 모든 Bash 가 막힌다. 그 밖 이름은 쓰는 법(종료 2). 되돌릴 때는 훅 줄과 코드의 판을 함께 맞춘다.
 
-**모든 세션**(리드·긱·손 세션 — 플러그인이 켜진 곳이면)의 PreToolUse(Bash) 훅이다. 리드 훅·긱 울타리와 따로 돌고 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다).
+**모든 세션**(리드·긱·손 세션 — 플러그인이 켜진 곳이면)의 PreToolUse(Bash) 훅이다. 리드 훅·긱 울타리와 따로 돌고 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다).
 
 ### 내장 판정 `rm-bare-var` — 설정 없이 늘 건다
 
@@ -35,19 +35,30 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 
 ### 규칙 꼴
 
-공통 칸: `name`(글, 유일 — 막는 글 머리 `명령 규칙 <name>:`), `message`(막을 때 보일 글), 종류 칸 하나(`deny`·`wrap`·`protect` 가운데 하나만).
+공통 칸: `name`(글, 유일 — 막는 글 머리 `명령 규칙 <name>:`), `message`(막을 때 보일 글), 종류 칸 하나(`deny`·`wrap`·`protect`·`glob-dotdot`·`settings-deny` 가운데 하나만). 골라서 — 세션 범위 `agents`(에이전트 이름 배열 — 세션 환경 `STUDIO_AGENT`)·`homes`(세션 홈 경로 배열 — 절대·`~/…`·`$VAR/…`·`@이름`, 프로젝트 규칙은 저장소 꼭대기 기준 상대 경로도. 세션의 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`)를 실제 경로로 맞대고 글롭 없이 같은 자리만). 둘 다 없으면 모든 세션에, 하나라도 있으면 그 가운데 하나가 맞는 세션에만 건다(`agents`·`homes`를 같이 두면 어느 쪽이든 맞으면). 틀린 값은 그 값만 빼고 알리고, 남는 값이 없으면 그 규칙을 빼고 알린다(모든 세션에 걸리지 않게).
 
 | 종류 | 칸 | 판정 |
 |---|---|---|
-| `deny` | `deny.names`: 명령 이름(바탕 이름, `/` 없이)의 배열. `deny.args`(없으면 아무 인자나): 인자들을 빈칸 하나로 이은 글에 `re.search`할 파이썬 정규식. `remote`(기본 `false`): ssh 너머 명령도 볼지. `unless`(프로젝트 규칙만): `["KEY=VAL", …]` | **명령 자리**(앞머리 지정·감싸는 명령·`sh -c`·`$( )`·백틱·heredoc 셸 본문·`eval`·`find -exec`·셸 스크립트 본문·스크립트 뒤 인자를 걷고 푼 뒤의 머리)의 바탕 이름이 `names`에 있고 인자가 `args`에 맞으면 막는다. echo 인자·따옴표 안 글·셸에 넘기지 않은 heredoc 본문은 명령 자리가 아니다. `unless`의 하나가 그 명령이 보는 **셸 변수**(앞머리 `KEY=VAL`·`env KEY=VAL`·같은 셸의 앞선 `KEY=VAL;`·`export KEY=VAL`, 바깥 셸이 `sh -c`·파이프 셸에 물려준 것)에 같은 값으로 있으면 통과. 훅 프로세스의 환경 변수는 보지 않는다 |
-| `wrap` | `wrap.kind`: 코드에 있는 종류 이름(지금 `pytest-wide`). `wrap.with`: 감쌀 스크립트(절대 경로·`~/…`·`$VAR/…`·`@이름`) | 그 종류의 명령이 `with` 스크립트의 인자로 돌지 않으면 막는다(그 스크립트는 안을 읽지 않는 믿는 스크립트로 푼다 — 스크립트 뒤 인자 자리마다 다시 푼 명령이 '감싼 것'). ssh 너머는 보지 않는다(그 기기 몫) |
+| `deny` | `deny.names`: 명령 이름(바탕 이름, `/` 없이)의 배열. `deny.sub`(골라서): 하위 명령 낱말의 배열 — 있으면 첫 하위 명령이 그 가운데 하나일 때만 걸고, `args`는 하위 명령 **뒤** 인자에 맞댄다. `git`은 앞 전역 옵션(`-C <자리>`·`-c <열쇠>=<값>`·`--git-dir=…` 같은 값 받는 옵션 포함)을 건너뛰어 하위 명령을 찾고, `-c alias.<이름>=…`으로 별칭을 준 호출은 하위 명령과 상관없이 막는다. 다른 이름은 `-`로 시작하지 않는 첫 낱말(`--` 뒤면 그다음 낱말). `deny.args`(없으면 아무 인자나): 인자들을 빈칸 하나로 이은 글에 `re.search`할 파이썬 정규식. `remote`(기본 `false`): ssh 너머 명령도 볼지. `scripts`(기본 `true`): `false`면 디스크 스크립트 파일 본문에서 나온 명령(`sh ./x.sh`·`./x.sh`·감싸는 스크립트로 돌린 스크립트의 본문 — 그 안의 `-c`·`$( )` 포함)은 이 규칙이 보지 않는다(명령 글에 직접 쓴 것·`sh -c`·heredoc·같은 명령에서 만든 스크립트는 계속 본다). `unless`(프로젝트 규칙만): `["KEY=VAL", …]` | **명령 자리**(앞머리 지정·감싸는 명령·`sh -c`·`$( )`·백틱·heredoc 셸 본문·`eval`·`find -exec`·셸 스크립트 본문·스크립트 뒤 인자를 걷고 푼 뒤의 머리)의 바탕 이름이 `names`에 있고 인자가 `args`에 맞으면 막는다. echo 인자·따옴표 안 글·셸에 넘기지 않은 heredoc 본문은 명령 자리가 아니다. `unless`의 하나가 그 명령이 보는 **셸 변수**(앞머리 `KEY=VAL`·`env KEY=VAL`·같은 셸의 앞선 `KEY=VAL;`·`export KEY=VAL`, 바깥 셸이 `sh -c`·파이프 셸에 물려준 것)에 같은 값으로 있으면 통과. 훅 프로세스의 환경 변수는 보지 않는다 |
+| `wrap` | 둘 가운데 하나 — `wrap.kind`: 코드에 있는 종류 이름(지금 `pytest-wide`), 또는 `wrap.names`: 명령 이름(바탕 이름, `/` 없이)의 배열과 `wrap.except`(골라서): 통과시킬 인자 낱말의 배열. `wrap.with`: 감쌀 스크립트(절대 경로·`~/…`·`$VAR/…`·`@이름`, 프로젝트 규칙은 저장소 꼭대기 기준 상대 경로도) | 그 종류(·그 이름)의 명령이 `with` 스크립트의 인자로 돌지 않으면 막는다(그 스크립트는 안을 읽지 않는 믿는 스크립트로 푼다 — 스크립트 뒤 인자 자리마다 다시 푼 명령이 '감싼 것'). ssh 너머는 보지 않는다(그 기기 몫) |
 | `protect` | `protect.paths`: 지킬 자리(절대 경로·`~/…`·`$VAR[/…]`·`@이름`)의 배열 | 그 아래를 **바꾸는** 명령을 막는다 — `rm`·`rmdir`·`unlink`·`mv`·`touch`·`mkdir`·`chmod`·`chown`·`chflags`·`truncate`·`tee`·`shred`·`trash`·`srm`, `cp`·`ln`·`install`·`rsync`·`ditto`의 대상, `>`·`>>` 덮어쓰기, `find -delete`·`-exec <바꾸는 명령>`(시작 자리가 그 아래거나, 시작 자리 아래의 그 자리(나 그 조상)를 이름·경로 거르개 `-name`·`-iname`·`-path`·`-ipath`·`-wholename`·`-regex`·`-iregex`가 고를 때 — 거르개가 없거나 부정 `!`·`-not`·갈래 `-o`·`-or`가 있으면 시작 자리 아래 모두, 다른 거르개는 판정하지 않는다. 시작 자리는 같은 셸의 변수(`D=…; find "$D"`)를 풀어 보고, 그래도 모르는 자리(`"$d"`·`$(…)`)는 다른 쓰기 대상처럼 판정하지 않는다), `sed -i`·`perl -i`, 앞 명령이 그 자리를 넘긴 `xargs <바꾸는 명령>`, 그 자리 글(또는 `$VAR` 경로의 이름 — `os.environ["VAR"]`)과 지우기 낱말(remove·rmtree·unlink …)이 함께 든 인터프리터 코드(`python -c`·heredoc). 읽기는 둔다. 경로는 실제 경로로 맞대고(`/tmp`↔`/private/tmp` 같은 링크 꼴), 같은 셸에서 지정한 변수(`B=…; rm $B/x`)·`cd` 뒤 상대 경로·글롭(`/tmp/x-*`)도 본다. `$VAR` 경로는 명령 글의 `$VAR`·`${VAR}` 참조를 늘 막고, 그 환경 값이 있으면 그 자리도 지킨다. ssh 너머도 본다 |
+| `glob-dotdot` | 칸 없음(`{}`) | 글롭 글자(`*`·`?`·`[` — 따옴표·`\` 밖) **뒤에** `..` 마디가 오는 낱말(`ls backend/*/../x`)을 막는다. 셸이 펼친 뒤에야 경로가 정해져 Claude Code 가 확인 창을 띄우는 꼴이다. `..` 이 글롭 앞(`../*`)·마디가 아닌 것(`a*..b`·`{1..3}`)·따옴표 안 글롭·`${…}`·`$((…))` 안·heredoc 본문·주석은 보지 않는다. 명령 풀기 없이 글로 본다 |
+| `settings-deny` | `settings-deny.kinds`(골라서, 기본 셋 다): `Read`·`Edit`·`Write` 가운데 고른 배열. `settings-deny.files`(골라서): 더 읽을 설정 파일(절대·`~/…`·`$VAR/…`·`@이름`, 프로젝트 규칙은 저장소 꼭대기 기준 상대 경로도) | 세션 권한 `permissions.deny`의 `Read(…)`·`Edit(…)`·`Write(…)`가 잡는 경로를 셸로 **읽거나(Read)·바꾸면(Edit·Write)** 막고, 막는 글에 걸린 deny 규칙 원문과 그 설정 파일을 적는다(아래). ssh 너머·디스크 스크립트 파일 본문은 보지 않는다 |
 
 wrap 종류 `pytest-wide`: 명령 자리의 `pytest`·`py.test`·`python… -m pytest`(경로의 파이썬·`uv|poetry|pipenv|pdm|hatch|rye run` 뒤 포함)가 감싸지 않았고 ① **좁히지 않았으면**(대상 없음·파일 전체·폴더, `-n` 2 이상 — 좁힌 것은 `-k <식>`이 있거나 대상이 모두 `<파일>::<이름>`, 조회 `--version`·`--help`·`--collect-only` 등) 막고, ② 좁혔어도 **병렬**(뒤로 띄운 pytest 가 둘 이상이거나 되풀이 `for|while|until|select` 안에서 뒤로 띄움, `xargs -P <1 아님>`)이면 막는다.
 
-**읽지 못한 명령**(따옴표 짝이 안 맞음·너무 깊음 — 셸도 돌리지 못한다)은 글 전체에 deny 의 이름(과 `args`)이나 protect 의 경로·`$VAR`, wrap(`pytest-wide`)의 `pytest`·`py.test`·`-m pytest` 낱말(감쌀 스크립트 이름이 글에 없을 때)이 보이면 막고(고쳐 다시 쓰게), 아니면 둔다. `$'…'`(ANSI-C 따옴표)는 읽는다.
+wrap 이름 목록 꼴(`names`): 명령 자리(deny 와 같은 풀이)의 바탕 이름이 `names`에 있고 `with`로 감싸지 않았으면 막는다(``감싸지 않은 `./gradlew test` — <message>``). 인자 낱말 하나가 `except`의 하나와 **같으면** 통과(`./gradlew --version` — 조회처럼 가벼운 실행). 글자로 쓴 이름(`echo ./gradlew`·`ls gradlew`·`git add gradlew`)은 명령 자리가 아니라 둔다. 같은 규칙 파일에 `kind` 꼴과 함께 둘 수 있고, 한 규칙에 `kind`와 `names`를 함께 두면 빠진다(알림).
 
-### 예 — 규칙 셋(Gradle 데몬 끄기·orca 메시지·단위 잠금)
+settings-deny 의 자리와 맞대기:
+- **읽는 설정 파일** — 세션 홈(`CLAUDE_CONFIG_DIR`, 없으면 `~/.claude`)의 `settings.json`·`settings.local.json`, 프로젝트 뿌리(시작 자리·`cwd`가 든 저장소 꼭대기, 저장소 밖이면 그 자리)의 `.claude/settings.json`·`settings.local.json`, 그리고 `files`. 판정 때마다 읽는다(규칙이 있을 때만). 없거나 깨진 파일·`Read`·`Edit`·`Write` 아닌 줄(`Bash(…)`·괄호 없는 `Read`)은 건너뛴다(막지 않는 쪽).
+- **패턴** — `//p`는 절대, `~/p`는 홈, `/p`는 절대와 프로젝트 뿌리 기준 둘 다(쓰는 설정에 두 꼴이 섞여 있다), 그 밖(`p`·`./p`)은 시작 자리·`cwd` 기준. `*`·`?`·`[…]`는 `/`를 넘지 않고 `**`는 넘는다(`/**/`는 0 단계도, 끝의 `/**`는 그 폴더 자신도). 패턴에 경로나 그 조상 하나가 맞으면 걸린다(폴더를 막은 규칙은 그 아래도). 글롭 앞 자리는 실제 경로로도 맞대고(`/tmp`↔`/private/tmp`), macOS 는 대소문자를 가리지 않는다.
+- **읽기(Read)** — 읽는 명령(`cat`·`head`·`tail`·`less`·`wc`·`sort`·`diff`·`base64`·`xxd`·`od`·`shasum` …)의 파일 인자, 식이 먼저인 명령(`grep`·`rg`·`sed`·`awk`·`jq` — `-e`·`-f`가 없으면 첫 위치 인자는 식이라 뺀다)의 뒤 인자, 복사 원본(`cp`·`rsync`·`scp`·`install`·`ditto`), 돌리는 스크립트 파일(`sh x`·`source x`·`python3 x` — `-c`·`-e`·`-m`이면 없음), `dd if=`, `<`. **쓰기(Edit·Write)** — protect 와 같은 쓰기 대상(`>`·`>>`·`tee`·`cp`·`mv`·`sed -i`·`touch`·`rm` …). 글롭은 펼쳐 보고, 풀 수 없는 `$…`·`$( )` 자리는 보지 않는다. `ls`·`echo`·`stat`처럼 내용을 읽지 않는 명령의 인자, 식 자리의 글(`grep <경로 글> f`)은 두고, Read 만 막은 자리에 쓰기·Edit 만 막은 자리 읽기도 둔다(도구마다 따로).
+- **막는 글** — ``명령 규칙 <name>: `cat /x/secret/a` 가 `/x/secret/a` 를 읽는다 — <설정 파일> 의 deny 규칙 Read(//x/secret/**) 에 걸린다. <message>``.
+- 못 보는 것(받아들인 틈): 조상 폴더를 통째로 읽는 것(`grep -r x /x`·`tar c /x`), `find … -exec cat {}`, `git show <rev>:<경로>`, xargs·파이프로 받은 경로, 인터프리터 코드 안의 열기.
+
+**읽지 못한 명령**(따옴표 짝이 안 맞음·너무 깊음 — 셸도 돌리지 못한다)은 글 전체에 deny 의 이름(과 `args`, `sub`이 있으면 그 낱말 하나도)이나 protect 의 경로·`$VAR`, wrap(`pytest-wide`)의 `pytest`·`py.test`·`-m pytest` 낱말이나 wrap 이름 목록의 이름(`except` 낱말이 없을 때 — 둘 다 감쌀 스크립트 이름이 글에 없을 때), glob-dotdot 의 낱말, settings-deny 패턴의 글롭 앞 자리가 보이면 막고(고쳐 다시 쓰게), 아니면 둔다. `$'…'`(ANSI-C 따옴표)는 읽는다.
+
+### 예 — 규칙 셋(Gradle 데몬 끄기·orca 메시지·단위 잠금·빌드 잠금·글롭 뒤 `..`·세션 권한)
 
 프로젝트 `.agents/guard/rules.json`:
 
@@ -65,12 +76,20 @@ wrap 종류 `pytest-wide`: 명령 자리의 `pytest`·`py.test`·`python… -m p
   {"name": "unit-lock-pytest", "wrap": {"kind": "pytest-wide", "with": "@lock_script"},
    "message": "넓은 pytest 와 병렬 되풀이는 단위 잠금 안에서 — zsh ~/tools/run-lock.sh <이름> <명령>. 잠금 밖은 -k 나 <파일>::<이름> 으로 좁힌 실행만."},
   {"name": "unit-lock-slots", "protect": {"paths": ["/tmp/example-repo-run.slots", "$RUN_LOCK_BASE"]},
-   "message": "잠금 칸은 손대지 않는다 — 죽은 칸은 잠금 스크립트가 스스로 치운다."}
+   "message": "잠금 칸은 손대지 않는다 — 죽은 칸은 잠금 스크립트가 스스로 치운다."},
+  {"name": "build-lock", "wrap": {"names": ["gradlew", "gradle"], "except": ["--version", "-v"], "with": "@lock_script"},
+   "message": "빌드는 단위 잠금 안에서 — zsh ~/tools/run-lock.sh <이름> ./gradlew …"},
+  {"name": "glob-dotdot", "glob-dotdot": {},
+   "message": "글롭 뒤 .. 는 쓰지 않는다 — 펼친 뒤에야 경로가 정해져 확인 창이 뜬다. 실제 경로를 쓴다."},
+  {"name": "settings-deny", "settings-deny": {"kinds": ["Read", "Edit", "Write"]},
+   "message": "세션 권한(permissions.deny)이 막은 자리다 — 셸로 돌아 읽거나 쓰지 않는다."}
 ]}
 ```
 
 - `orca-message`의 `args`는 묶음 낱말(`terminal`·`orchestration`) 뒤 옵션들(값이 붙을 수 있다 — 값이 메시지 낱말이면 그것이 하위 명령)을 건너 첫 하위 명령이 `send`(·`dispatch`)인지 본다: `orca terminal --terminal t send`·`orca --json terminal send`는 막고 `orca terminal read --terminal send`는 둔다. ssh 너머(`remote` 없음 = false)와 `ORCA_KEYS=1 orca …`는 통과.
 - Gradle 둘은 `remote: true` — `ssh machine-b './gradlew --stop'`도 막는다. 글 전체 grep 과 달리 `echo './gradlew --stop'`·커밋 글은 막지 않는다.
+- `build-lock`은 `./gradlew test`(감싸개 없음)를 막고 `./gradlew --version`·`zsh ~/tools/run-lock.sh t ./gradlew test`는 둔다. `--stop`은 감싸도 `gradle-daemon-stop`이 막는다.
+- `glob-dotdot`을 빼면 그 판정이 꺼진다(켜고 끄기 = 규칙을 두고 빼기, 기기에서만 켜려면 기기 세팅 `rules`에 둔다).
 
 기기 세팅(`<본 저장소>/.claude/studio.local.json`):
 
@@ -78,7 +97,17 @@ wrap 종류 `pytest-wide`: 명령 자리의 `pytest`·`py.test`·`python… -m p
 {"agents": {"command-rules": {"paths": {"lock_script": "~/tools/run-lock.sh"}}}}
 ```
 
-`paths.lock_script`이 없는 기기는 `unit-lock-pytest`를 걸지 않고 알린다(나머지 넷은 그대로 — 알림은 stderr 와 세션마다 한 번의 추가 맥락). 기기가 더 막고 싶은 것은 같은 꼴의 규칙을 `agents.command-rules.rules`에 더한다(`unless`는 쓸 수 없다).
+세션 범위 — 리드 홈에서 도는 세션(그 홈을 함께 쓰는 하위 세션 포함)과 이름 붙은 에이전트에서만 `git push`를 막는 프로젝트 규칙:
+
+```json
+{"name": "lead-no-push", "deny": {"names": ["git"], "sub": ["push"]},
+ "homes": ["services/mod-a/.agents/home/claude"], "agents": ["mod-a-lead"],
+ "message": "이 세션은 푸시하지 않는다 — 부모가 받아 합친다."}
+```
+
+`git push`·`git -C x push origin`·`git -c core.pager=cat push`·`sh -c 'git push'`는 막고 `git log --grep push`·`echo git push`는 둔다. 다른 홈·다른 이름의 세션에는 걸지 않는다.
+
+`paths.lock_script`이 없는 기기는 `unit-lock-pytest`·`build-lock`을 걸지 않고 알린다(나머지 여섯은 그대로 — 알림은 stderr 와 세션마다 한 번의 추가 맥락). 기기가 더 막고 싶은 것은 같은 꼴의 규칙을 `agents.command-rules.rules`에 더한다(`unless`는 쓸 수 없다).
 
 ### 명령 풀기 (`libs/shell.py`의 wide)
 
@@ -92,7 +121,10 @@ wrap 종류 `pytest-wide`: 명령 자리의 `pytest`·`py.test`·`python… -m p
 
 ```json
 {"agents": {"command-rules": {"paths": {"lock_script": "~/<홈 기준 경로>/run-lock.sh"},
-                              "rules": [{"name": "<기기에서 더 막을 규칙>", "deny": {"names": ["<명령 이름>"]}, "message": "<막을 때 보일 글>"}]}}}
+                              "rules": [{"name": "<기기에서 더 막을 규칙>", "deny": {"names": ["<명령 이름>"]}, "message": "<막을 때 보일 글>"},
+                                        {"name": "<감싸서만 돌릴 명령>", "wrap": {"names": ["<명령 이름>"], "except": ["--version"], "with": "@lock_script"}, "message": "<막을 때 보일 글>"},
+                                        {"name": "glob-dotdot", "glob-dotdot": {}, "message": "<막을 때 보일 글>"},
+                                        {"name": "settings-deny", "settings-deny": {"kinds": ["Read", "Edit", "Write"]}, "message": "<막을 때 보일 글>"}]}}}
 ```
 
 | 열쇠 | 뜻 | 없음·틀린 값 |
@@ -104,7 +136,7 @@ wrap 종류 `pytest-wide`: 명령 자리의 `pytest`·`py.test`·`python… -m p
 
 - `config example` — 이 칸의 예시(꼭대기부터).
 - `config skeleton` — 이 칸의 빈 뼈대 `{"agents": {"command-rules": {}}}`(세팅 파일을 읽지 않는다).
-- `config check` — 지금 자리에서 프로젝트 규칙 파일과 기기 몫을 합친 결과 `{"file","section","source","project_file","ok","active":[{"name","kind","source"}],"problems"}`(`source`는 기기 몫을 읽은 칸 — `agents.command-rules`·`null`). 문제(꼴이 틀려 뺀 규칙·무시한 칸·값이 없는 `@이름`·옛 칸에 남은 `rules`·`paths`)가 있으면 종료 1, 없으면 0. 세팅 파일·칸이 없어도 멈추지 않는다.
+- `config check` — 지금 자리에서 프로젝트 규칙 파일과 기기 몫을 합친 결과 `{"file","section","source","project_file","ok","active":[{"name","kind","source"}],"elsewhere":[…],"problems"}`(`source`는 기기 몫을 읽은 칸 — `agents.command-rules`·`null`). `active`는 이 세션(환경의 `STUDIO_AGENT`·`CLAUDE_CONFIG_DIR`)에 걸리는 규칙, `elsewhere`는 세션 범위가 맞지 않아 여기서는 걸리지 않는 규칙이다. 범위가 있는 규칙은 `agents`·`homes`(실제 경로)를 함께 보인다. 문제(꼴이 틀려 뺀 규칙·무시한 칸·값이 없는 `@이름`·옛 칸에 남은 `rules`·`paths`)가 있으면 종료 1, 없으면 0. 세팅 파일·칸이 없어도 멈추지 않는다.
 
 조절 값(`.env.*`)은 없다 — 기다림이 없고, 남은 숫자(ssh 너머를 푸는 깊이 `MAX_REMOTE`)는 환경과 무관한 판정이라 코드에 둔다.
 
@@ -114,4 +146,4 @@ wrap 종류 `pytest-wide`: 명령 자리의 `pytest`·`py.test`·`python… -m p
 
 ## 시험
 
-`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`).
+`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, wrap 이름 목록 꼴(`NameWrapTest`)·glob-dotdot(`GlobDotdotTest`)·settings-deny(임시 세션 홈·프로젝트 설정 — `SettingsDenyTest`)와 그 셋의 훅 전체(`NewKindsHookTest`), 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`).

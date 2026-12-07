@@ -24,24 +24,41 @@ SCRIPTS = os.path.dirname(HERE)  # src/scripts — 플러그인 공용 libs 와 
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.path.realpath(HERE)]
 sys.path.insert(0, SCRIPTS)
 
-from workspace.commands import check, close, copy_changes, copy_paths, drop_file, fetch, list_, open as open_, put_file, root, send, show, skeleton  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
-COMMANDS = {
-    "open": open_.main,
-    "close": close.main,
-    "show": show.main,
-    "list": list_.main,
-    "check": check.main,
-    "fetch": fetch.main,
-    "put-file": put_file.main,
-    "drop-file": drop_file.main,
-    "root": root.main,
-    "send": send.main,
-    "copy-changes": copy_changes.main,
-    "copy-paths": copy_paths.main,
-    "skeleton": skeleton.main,
-}
+COMMANDS = ("open", "close", "show", "list", "check", "fetch", "put-file", "drop-file", "root", "send", "copy-changes",
+            "copy-paths", "skeleton")
+
+
+def command(name):
+    """그 명령의 main — 부를 명령 하나만 불러온다(입구를 부를 때마다 모든 명령을 불러오지 않게)."""
+    if name == "open":
+        from workspace.commands import open as module
+    elif name == "close":
+        from workspace.commands import close as module
+    elif name == "show":
+        from workspace.commands import show as module
+    elif name == "list":
+        from workspace.commands import list_ as module
+    elif name == "check":
+        from workspace.commands import check as module
+    elif name == "fetch":
+        from workspace.commands import fetch as module
+    elif name == "put-file":
+        from workspace.commands import put_file as module
+    elif name == "drop-file":
+        from workspace.commands import drop_file as module
+    elif name == "root":
+        from workspace.commands import root as module
+    elif name == "send":
+        from workspace.commands import send as module
+    elif name == "copy-changes":
+        from workspace.commands import copy_changes as module
+    elif name == "copy-paths":
+        from workspace.commands import copy_paths as module
+    elif name == "skeleton":
+        from workspace.commands import skeleton as module
+    return module.main
 
 
 def main(argv):
@@ -49,7 +66,7 @@ def main(argv):
         sys.stderr.write("쓰는 법: main.py {open,close,show,list,check,fetch,put-file,drop-file,root,send,copy-changes,copy-paths,skeleton} …\n")
         return 2
     try:
-        return COMMANDS[argv[0]](argv[1:])
+        return command(argv[0])(argv[1:])
     except Stop as stop:
         sys.stderr.write("workspace: %s\n" % stop)
         return 2

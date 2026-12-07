@@ -20,20 +20,30 @@ SCRIPTS = os.path.dirname(HERE)  # src/scripts — 플러그인 공용 libs 와 
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.path.realpath(HERE)]
 sys.path.insert(0, SCRIPTS)
 
-from agent_auth.commands import add, check, config, pick, remove, show, usage  # noqa: E402
-from agent_auth.commands import set as set_  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
-COMMANDS = {
-    "show": show.main,
-    "usage": usage.main,
-    "pick": pick.main,
-    "check": check.main,
-    "set": set_.main,
-    "add": add.main,
-    "remove": remove.main,
-    "config": config.main,
-}
+COMMANDS = ("show", "usage", "pick", "check", "set", "add", "remove", "config")
+
+
+def command(name):
+    """그 명령의 main — 부를 명령 하나만 불러온다(입구를 부를 때마다 모든 명령을 불러오지 않게)."""
+    if name == "show":
+        from agent_auth.commands import show as module
+    elif name == "usage":
+        from agent_auth.commands import usage as module
+    elif name == "pick":
+        from agent_auth.commands import pick as module
+    elif name == "check":
+        from agent_auth.commands import check as module
+    elif name == "set":
+        from agent_auth.commands import set as module
+    elif name == "add":
+        from agent_auth.commands import add as module
+    elif name == "remove":
+        from agent_auth.commands import remove as module
+    elif name == "config":
+        from agent_auth.commands import config as module
+    return module.main
 
 
 def main(argv):
@@ -41,7 +51,7 @@ def main(argv):
         sys.stderr.write("쓰는 법: main.py {show,usage,pick,check,set,add,remove,config} …\n")
         return 2
     try:
-        return COMMANDS[argv[0]](argv[1:])
+        return command(argv[0])(argv[1:])
     except Stop as stop:
         sys.stderr.write("agent-auth: %s\n" % stop)
         return 2

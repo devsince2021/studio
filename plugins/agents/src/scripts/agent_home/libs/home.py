@@ -7,7 +7,6 @@ import io
 import json
 import os
 import subprocess
-import tarfile
 import time
 
 from agent_home.libs import config
@@ -319,6 +318,8 @@ def send(runner, source, target, replace=False):
     names = contents(source)
     mark = json.dumps({"version": kit_version(source), "sent_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")},
                       ensure_ascii=False, indent=2).encode("utf-8") + b"\n"
+
+    import tarfile  # 보내는 길에서만 — 홈을 보는 명령마다 불러오지 않게
 
     def write(pipe):
         with tarfile.open(fileobj=pipe, mode="w|") as tar:

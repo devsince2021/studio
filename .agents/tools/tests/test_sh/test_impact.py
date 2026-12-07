@@ -78,7 +78,7 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(self.targets("plugins/coding-tools/.claude-plugin/plugin.json"), sorted(whole + ["install"]))
 
     def test_test_only_change_runs_that_folder_only(self):
-        self.assertEqual(self.targets("plugins/agents/test/scripts/agent/test_look.py"), ["agents/agent"])
+        self.assertEqual(self.targets("plugins/agents/test/scripts/agent/test_look.py"), ["agents/agent:look"])
         self.assertEqual(self.targets("plugins/place/test/scripts/machines/test_machines.py"), ["place/machines"])
         self.assertEqual(self.targets("plugins/coding-tools/test/scripts/coding_job/fake-claude"), ["coding-tools/coding_job"])
 
@@ -141,6 +141,51 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(self.targets("plugins/duties/src/scripts/duty/main.py", "README.md",
                                       "plugins/agents/test/scripts/notify/test_notify.py"),
                          ["agents/notify", "duties/duty"])
+
+    def test_group_table_narrows_source_changes(self):
+        """agent 시험의 묶음 표(groups.json) — 표에 있는 소스는 그 묶음과 늘 도는 묶음만, 없는 소스는 폴더 전부."""
+        self.assertEqual(self.targets("plugins/agents/src/scripts/agent/libs/worktree.py"),
+                         ["agents/agent:adopted", "agents/agent:move_worktree", "agents/agent:source"])
+        self.assertEqual(self.targets("plugins/agents/src/scripts/agent/commands/look.py"),
+                         ["agents/agent:look", "agents/agent:source"])
+        self.assertEqual(self.targets("plugins/agents/src/scripts/agent/main.py"), ["agents/agent"])
+
+    def test_group_table_narrows_callee_changes(self):
+        """callees 에 있는 아래 패키지는 그 묶음만, 없는 것(worker_thread)은 폴더 전부."""
+        self.assertEqual(self.targets("plugins/agents/src/scripts/notify/main.py"),
+                         ["agents/agent:agent_notify", "agents/notify"])
+
+    def test_group_file_brings_its_importers(self):
+        """다른 묶음 파일이 가져다 쓰는 묶음 파일은 그 묶음들까지, 거슬러 끝까지(test_watch 를 fail·far·parent 가, test_far 를 reach 가)."""
+        self.assertEqual(self.targets("plugins/agents/test/scripts/agent/test_far.py"),
+                         ["agents/agent:far", "agents/agent:reach"])
+        self.assertEqual(self.targets("plugins/agents/test/scripts/agent/test_watch.py"),
+                         ["agents/agent:fail", "agents/agent:far", "agents/agent:parent", "agents/agent:reach",
+                          "agents/agent:watch"])
+
+    def test_shared_helper_runs_whole_folder(self):
+        self.assertEqual(self.targets("plugins/agents/test/scripts/agent/agent_base.py"), ["agents/agent"])
+
+    def test_group_and_whole_folder_merge_to_folder(self):
+        self.assertEqual(self.targets("plugins/agents/test/scripts/agent/test_look.py",
+                                      "plugins/agents/src/scripts/agent/main.py"), ["agents/agent"])
+
+    def test_group_table_matches_files(self):
+        """묶음 열쇠 = 시험 파일 test_<묶음>.py 들, sources 의 경로는 다 있는 소스, 묶음 이름은 다 groups 에 있다."""
+        folder = os.path.join(ROOT, "plugins", "agents", "test", "scripts", "agent")
+        src = os.path.join(ROOT, "plugins", "agents", "src", "scripts", "agent")
+        table = impact.groups_of(ROOT, "agents", "agent")
+        names = set(table["groups"])
+        files = {f[len("test_"):-len(".py")] for f in os.listdir(folder) if f.startswith("test_") and f.endswith(".py")}
+        self.assertEqual(names, files)
+        for name in table.get("always", []):
+            self.assertIn(name, names)
+        for rel, picked in table["sources"].items():
+            self.assertTrue(os.path.isfile(os.path.join(src, rel)), rel)
+            self.assertLessEqual(set(picked), names, rel)
+        for callee, picked in table["callees"].items():
+            self.assertTrue(os.path.isdir(os.path.join(ROOT, "plugins", "agents", "src", "scripts", callee)), callee)
+            self.assertLessEqual(set(picked), names, callee)
 
     @unittest.skipUnless(os.path.isfile(os.path.join(TOOLS, "structure.py")), "구조 검사가 없는 꼭대기(공개판)")
     def test_weavers_match_structure_check(self):
@@ -272,6 +317,39 @@ class ImpactRunTest(unittest.TestCase):
         self.assertRegex(row, r"^demo/two \S+ 1 \d+\.\ds OK$")
         self.assertRegex(done.stdout, r"(?m)^import-check \S+ \d+ OK$")
         self.assertRegex(done.stdout, r"(?m)^time \d+s$")
+
+    def group_table(self):
+        """two 의 시험을 묶음 둘(a·b)로 나누고 표를 둔다 — libs/a.py 는 묶음 a 만, 늘 도는 묶음은 없다."""
+        os.remove(os.path.join(self.root, "plugins/demo/test/scripts/two/test_two.py"))
+        for name in ("a", "b"):
+            self.write("plugins/demo/test/scripts/two/test_%s.py" % name,
+                       "import unittest\n\n\nclass T%s(unittest.TestCase):\n    def test_ok(self):\n        pass\n" % name)
+        self.write("plugins/demo/src/scripts/two/libs/a.py", "")
+        self.write("plugins/demo/test/scripts/two/groups.json",
+                   '{"groups": {"a": "a", "b": "b"}, "always": [], "sources": {"libs/a.py": ["a"]}, "callees": {}}\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "groups")
+
+    def test_group_table_runs_only_the_group(self):
+        self.group_table()
+        self.write("plugins/demo/src/scripts/two/libs/a.py", "A = 1\n")
+        done = self.run_sh("impact", "--base", "HEAD")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.rows(done.stdout), ["demo/two:a"], done.stdout)
+
+    def test_list_prints_targets_without_running(self):
+        self.group_table()
+        self.write("plugins/demo/src/scripts/two/libs/a.py", "A = 1\n")
+        done = self.run_sh("impact", "--base", "HEAD", "--list")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn("demo/two:a", done.stdout.split())
+        self.assertNotIn("import-check", done.stdout)
+
+    def test_group_target_by_name(self):
+        self.group_table()
+        done = self.run_sh("demo/two:b")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertEqual(self.rows(done.stdout), ["demo/two:b"], done.stdout)
 
     def test_nothing_to_test_still_runs_common_checks(self):
         self.write("README.md", "문서만\n")

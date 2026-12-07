@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 
+from agent.libs import packages
 from libs import tuning
 from libs.errors import Stop
 
@@ -51,6 +52,7 @@ def until_state(agent, sid, good, seconds):
 def spawn(agent, sid, then, token_name=None):
     """기다림 스크립트를 떼어 내(새 세션, 부른 기기) 띄우고, stopping 표시를 남길 때까지 기다린다. 그 전에 끝났으면 그 결과."""
     job = {"name": agent.name, "machine": agent.machine, "sid": sid, "then": then, "token": token_name}
+    packages.unsettled()  # 떼어 낸 기다림이 홈을 치울 수 있다 — 이 뒤로는 읽은 것을 다시 쓰지 않는다
     proc = subprocess.Popen([sys.executable, WAITER, json.dumps(job)], stdin=subprocess.DEVNULL,
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                             close_fds=True)

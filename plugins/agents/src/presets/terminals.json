@@ -14,7 +14,7 @@
                  "rows": ["result", "worktrees"], "path": "path"},
       "attached": {"list": ["orca", "terminal", "list", "--json"],
                    "rows": ["result", "terminals"], "handle": "handle", "orphaned": "orphaned",
-                   "worktree": "worktreePath"},
+                   "worktree": "worktreePath", "title": "title"},
       "prepare": {"check": ["orca", "repo", "show", "--repo", "path:{root}", "--json"],
                   "register": [["orca", "repo", "add", "--path", "{root}", "--json"],
                                ["orca", "repo", "set", "--repo", "path:{root}", "--external-worktree-visibility", "hide",
@@ -23,7 +23,9 @@
       "worktree": {"create": ["orca", "worktree", "create", "--repo", "path:{root}", "--name", "{name}",
                               "--base-branch", "{base}", "--setup", "skip", "--no-parent", "--json"],
                    "path": ["result", "worktree", "path"],
-                   "remove": ["orca", "worktree", "rm", "--worktree", "path:{worktree}", "--json"]}
+                   "remove": ["orca", "worktree", "rm", "--worktree", "path:{worktree}", "--json"],
+                   "find": {"list": ["orca", "worktree", "list", "--repo", "path:{root}", "--limit", "10000", "--json"],
+                            "rows": ["result", "worktrees"], "path": "path", "branch": "branch"}}
     },
     "tmux": {
       "tool": "tmux",

@@ -16,6 +16,11 @@ from workspace.libs import packages
 from libs.errors import Stop
 
 BASE_KEY = "workspaceBase"  # branch.<브랜치>.workspaceBase 에 바탕 브랜치를 적는다
+# show 의 셸 한 줄 — $1 작업 경로, $2 본 저장소 자리, $3 바탕 열쇠. 없으면 SHOW_ABSENT 로 끝나고, 있으면 브랜치 한 줄(없으면 빈 줄)과
+# 적어 둔 바탕 한 줄(없으면 빈 줄).
+SHOW_ABSENT = 3
+SHOW_LINE = ('test -e "$1" || exit 3; b=$(git -C "$1" symbolic-ref --quiet --short HEAD) || b=""; printf "%s\\n" "$b"; '
+             '[ -n "$b" ] || exit 0; git -C "$2" config --get "branch.$b.$3" || :')
 HUB_REMOTE = "origin"  # 가운데 기기가 아닌 기기의 저장소에서 가운데 기기를 가리키는 원격
 
 
@@ -153,14 +158,14 @@ def open_(name, branch, base=None, machine=None, as_is=False):
 def show(name, machine=None):
     """root 는 그 기기의 본 저장소 자리(<기기 path>/<repo>), local 은 부른 기기와 같은 기기인가."""
     place = Place(name, machine)
-    exists = place.folder_exists()
-    branch = base = None
-    if exists:
-        code, out, _ = place.run(["git", "-C", place.folder, "symbolic-ref", "--quiet", "--short", "HEAD"])
-        branch = out.strip() if code == 0 and out.strip() else None
-    if branch:
-        code, out, _ = place.run(["git", "-C", place.root, "config", "--get", "branch.%s.%s" % (branch, BASE_KEY)])
-        base = out.strip() if code == 0 and out.strip() else None
+    # 있는지·열린 브랜치·적어 둔 바탕을 그 기기에서 한 번에 본다(셋을 따로 돌리면 기기에 세 번 닿는다)
+    code, out, err = place.run(["sh", "-c", SHOW_LINE, "sh", place.folder, place.root, BASE_KEY])
+    if code not in (0, SHOW_ABSENT):
+        raise Stop("%s 를 보지 못했다(종료 코드 %d): %s" % (place.folder, code, err.strip()))
+    exists = code == 0
+    lines = [line.strip() for line in out.splitlines()] + ["", ""]
+    branch = (lines[0] or None) if exists else None
+    base = (lines[1] or None) if branch else None
     local = not machine or place.machine == packages.whoami()  # 기기를 안 주면 지금 기기
     return {"machine": place.machine, "folder": place.folder, "exists": exists, "branch": branch, "base": base,
             "exec": place.exec, "root": place.root, "local": local}

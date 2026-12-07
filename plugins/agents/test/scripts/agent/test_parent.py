@@ -2,7 +2,7 @@
 info·state 가 보이고, agent parent 로 보고·소급해 적고, send --upward 가 부모에게 보내고, 질문 창 훅이 부모 기록으로 가른다.
 
 부른 쪽: 플러그인 에이전트면 그 세션 환경의 STUDIO_AGENT(agent 가 띄울 때 넣는다), 아니면(손으로 띄운 윗선 세션) 지금 Claude 홈
-(CLAUDE_CONFIG_DIR)이 세팅 agents.agent.sessions 의 세션 가리킴 하나와 맞을 때 그 이름. 시험 자리·가짜 도구는 test_agent.py 의 Base
+(CLAUDE_CONFIG_DIR)이 세팅 agents.agent.sessions 의 세션 가리킴 하나와 맞을 때 그 이름. 시험 자리·가짜 도구는 agent_base.py 의 Base
 — 기본 부른 쪽은 손 세션 boss(Base 의 Claude 홈과 세션 가리킴 표).
 """
 import json
@@ -15,7 +15,8 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_agent import ENTRY, PLUGIN_DIR, Base, WatchTest, wait_for  # noqa: E402
+from agent_base import ENTRY, PLUGIN_DIR, Base, wait_for  # noqa: E402
+from test_watch import WatchTest  # noqa: E402
 
 HIERARCHY = os.path.join(PLUGIN_DIR, "src", "scripts", "hierarchy", "main.py")
 HOOKS = os.path.join(PLUGIN_DIR, "src", "hooks", "hooks.json")
@@ -230,9 +231,74 @@ class MoveParentTest(ParentBase):
         self.ok("stop", "a1", "--force")
 
 
+class ParentAnchorTest(ParentBase):
+    """자식(부모 기록 kind agent)의 탭 닻 기본값은 부모 에이전트의 닻 — 부모가 기록한 닻, 아니면 부모 작업 경로가 터미널에 보이는
+    워크트리면 그것. 차례: --anchor > 기록된 닻 > 옛 탭의 워크트리 > 부모 닻 > ① cwd > ② 본 저장소. 같은 기기의 부모만."""
+
+    def worktree(self, name):
+        path = os.path.join(self.top, name)
+        os.makedirs(path)
+        self.git(path, "init", "-q", "-b", "main")
+        return path
+
+    def setUp(self):
+        super().setUp()
+        self.lead = self.worktree("lead")
+        self.other = self.worktree("other")
+        self.set_lines("visible", self.lead, self.other, self.root)
+        self.assertEqual(self.ok("start", "p1", "--branch", "feat/p1", "--anchor", self.lead)["anchor"], self.lead)
+
+    def child(self, *args, parent="p1"):
+        return self.ok("start", "a1", "--branch", "feat/a1", "--parent", parent, *args)
+
+    def test_child_tab_goes_under_the_parents_recorded_anchor(self):
+        self.caller = self.other  # 부른 자리(보임)보다 부모 닻이 먼저
+        got = self.child()
+        self.assertEqual((got["anchor"], got["parent"]["kind"]), (self.lead, "agent"))
+        self.assertEqual(self.creates()[-1][2:4], ["--worktree", "path:" + self.lead])
+        self.assertFalse(os.path.exists(os.path.join(self.home, "records", "anchor.json")))  # 자식 기록에 남기지 않는다
+        # 다시 띄울 때도(옛 탭은 닫혀 없다) 부모 기록을 읽어 부모 닻 아래
+        self.ok("stop", "a1", "--force")
+        self.assertEqual(self.ok("start", "a1")["anchor"], self.lead)
+        self.ok("stop", "a1", "--force")
+
+    def test_given_anchor_beats_the_parents(self):
+        got = self.child("--anchor", self.other)
+        self.assertEqual(got["anchor"], self.other)
+        self.ok("stop", "a1", "--force")
+
+    def test_hidden_parent_anchor_falls_back_and_says_so(self):
+        self.set_lines("visible", self.other, self.root)
+        got = self.child()
+        self.assertEqual(got["anchor"], self.root)
+        self.assertTrue([n for n in got["notices"] if "부모 p1" in n and self.lead in n], got["notices"])
+        self.ok("stop", "a1", "--force")
+
+    def test_parent_folder_shown_by_the_terminal_is_the_anchor(self):
+        self.ok("start", "p2", "--branch", "feat/p2")
+        folder = os.path.join(self.projects, "repo-p2")
+        self.set_lines("visible", self.lead, folder, self.root)
+        got = self.child(parent="p2")
+        self.assertEqual(got["anchor"], folder)
+        self.assertFalse([n for n in got["notices"] if "부모" in n], got["notices"])
+        self.ok("stop", "a1", "--force")
+
+    def test_parent_on_another_machine_is_skipped(self):
+        self.assertEqual(self.child()["anchor"], self.lead)
+        self.ok("stop", "a1", "--force")
+        path = os.path.join(self.home, "records", "hierarchy.json")
+        with open(path) as f:
+            book = json.load(f)
+        book["parent"]["machine"] = "far"
+        with open(path, "w") as f:
+            json.dump(book, f)
+        self.assertEqual(self.ok("start", "a1")["anchor"], self.root)
+        self.ok("stop", "a1", "--force")
+
+
 class WaitingParentTest(ParentBase):
     """확인 창 알림은 부모 하나에게(세팅의 윗선 모두가 아니라) — 부모가 플러그인 에이전트면 그 에이전트에게. 손 세션 부모·부모 없음은
-    test_agent.py WaitingAlertTest."""
+    test_watch.py WaitingAlertTest."""
     EVERY = "0.3"
     watcher = WatchTest.watcher
     log = WatchTest.log
@@ -335,7 +401,7 @@ class SettingsMoveTest(ParentBase):
 
     def test_agent_config(self):
         example = json.loads(self.agent("config", "example").stdout)["agents"]["agent"]
-        self.assertEqual(list(example), ["sessions", "carry", "handoff_prompt", "handoff_wait_seconds", "work_wait_seconds"])
+        self.assertEqual(list(example), ["sessions", "carry", "areas", "handoff_prompt", "handoff_wait_seconds", "work_wait_seconds"])
         self.assertEqual(sorted(list(example["sessions"].values())[0]), ["folder", "home", "machine", "session"])
         self.assertEqual(self.agent("config", "check").returncode, 0)
         self.set_agent({"upward": {"mgr": ["ssh", "h", "agent-msg {to} {text}"],

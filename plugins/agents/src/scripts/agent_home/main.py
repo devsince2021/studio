@@ -33,6 +33,9 @@
     main.py marketplace put  --dir <그 기기의 모음 폴더> --exec-prefix <JSON 배열>    (없을 때만 모음 내용을 보내 둔다 — 홈 없이)
     main.py marketplace drop --dir <그 기기의 모음 폴더> --exec-prefix <JSON 배열>   (open 이 보낸 모음 폴더 치우기)
     main.py fill  --folder … --exec-prefix …     (있는 홈에 홈 설정 프리셋의 빠진 칸만 더한다 — 있는 칸은 덮지 않음, 고치기 전 백업)
+    main.py claude-json --folder … --exec-prefix … [--check]   (있는 홈 .claude.json 에 프리셋 칸의 빠진 꼭대기 열쇠만 — 띄우기 직전)
+    main.py fence --folder … --exec-prefix … [--area <자리>]… [--tool Read|Edit]… [--drop-root-guides] [--check]
+                  (영역 울타리 — 영역 밖을 홈 settings 의 permissions.deny·claudeMdExcludes 로 막는다, 우리 칸만 갈고 사람 칸은 둔다)
     main.py talks --folder … --exec-prefix … [--cwd <하위 폴더>]   (이 작업 경로(또는 그 하위 폴더)의 대화 기록들 — 새것부터)
     main.py config {example,skeleton,check}                          (세팅 파일의 이 패키지 칸 안내 — skeleton: 값 없는 빈 뼈대)
 
@@ -51,37 +54,71 @@ SCRIPTS = os.path.dirname(HERE)  # src/scripts — 플러그인 공용 libs 와 
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.path.realpath(HERE)]
 sys.path.insert(0, SCRIPTS)
 
-from agent_home.commands import alert, anchor, backup, close, config, copy, env, fill, live, marketplace, meta, model, open as open_, open_tool, prints, records, result, show, state, talks, terminal, token, transcript, watch, work  # noqa: E402
 from agent_home.libs import home  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
-COMMANDS = {
-    "open": open_.main,
-    "show": show.main,
-    "close": close.main,
-    "meta": meta.main,
-    "live": live.main,
-    "state": state.main,
-    "terminal": terminal.main,
-    "token": token.main,
-    "result": result.main,
-    "records": records.main,
-    "transcript": transcript.main,
-    "open-tool": open_tool.main,
-    "work": work.main,
-    "alert": alert.main,
-    "watch": watch.main,
-    "env": env.main,
-    "anchor": anchor.main,
-    "copy": copy.main,
-    "prints": prints.main,
-    "backup": backup.main,
-    "model": model.main,
-    "marketplace": marketplace.main,
-    "fill": fill.main,
-    "talks": talks.main,
-    "config": config.main,
-}
+COMMANDS = ("open", "show", "close", "meta", "live", "state", "terminal", "token", "result", "records", "transcript",
+            "open-tool", "work", "alert", "watch", "env", "anchor", "copy", "prints", "backup", "model", "marketplace",
+            "fill", "claude-json", "fence", "talks", "config")
+
+
+def command(name):
+    """그 명령의 main — 부를 명령 하나만 불러온다(입구를 부를 때마다 모든 명령을 불러오지 않게)."""
+    if name == "open":
+        from agent_home.commands import open as module
+    elif name == "show":
+        from agent_home.commands import show as module
+    elif name == "close":
+        from agent_home.commands import close as module
+    elif name == "meta":
+        from agent_home.commands import meta as module
+    elif name == "live":
+        from agent_home.commands import live as module
+    elif name == "state":
+        from agent_home.commands import state as module
+    elif name == "terminal":
+        from agent_home.commands import terminal as module
+    elif name == "token":
+        from agent_home.commands import token as module
+    elif name == "result":
+        from agent_home.commands import result as module
+    elif name == "records":
+        from agent_home.commands import records as module
+    elif name == "transcript":
+        from agent_home.commands import transcript as module
+    elif name == "open-tool":
+        from agent_home.commands import open_tool as module
+    elif name == "work":
+        from agent_home.commands import work as module
+    elif name == "alert":
+        from agent_home.commands import alert as module
+    elif name == "watch":
+        from agent_home.commands import watch as module
+    elif name == "env":
+        from agent_home.commands import env as module
+    elif name == "anchor":
+        from agent_home.commands import anchor as module
+    elif name == "copy":
+        from agent_home.commands import copy as module
+    elif name == "prints":
+        from agent_home.commands import prints as module
+    elif name == "backup":
+        from agent_home.commands import backup as module
+    elif name == "model":
+        from agent_home.commands import model as module
+    elif name == "marketplace":
+        from agent_home.commands import marketplace as module
+    elif name == "fill":
+        from agent_home.commands import fill as module
+    elif name == "claude-json":
+        from agent_home.commands import claude_json as module
+    elif name == "fence":
+        from agent_home.commands import fence as module
+    elif name == "talks":
+        from agent_home.commands import talks as module
+    elif name == "config":
+        from agent_home.commands import config as module
+    return module.main
 
 
 def main(argv):
@@ -90,7 +127,7 @@ def main(argv):
         return 2
     try:
         args = argv[1:] if argv[0] == "live" else home.pin(argv[0], argv[1:])
-        return COMMANDS[argv[0]](args)
+        return command(argv[0])(args)
     except Stop as stop:
         sys.stderr.write("agent-home: %s\n" % stop)
         return 2

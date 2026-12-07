@@ -62,8 +62,34 @@ def entry(package):
     raise Stop("모르는 패키지다: %s" % package)
 
 
+# 홈의 자리·있음(agent-home show)을 바꿀 수 있는 부르기(패키지, 명령[, 하위 명령]) — 홈을 만들거나 치우거나 옮겨 담는 것과
+# 작업 경로를 열고 닫는 것. 이것을 부르지 않은 동안에는 앞서 읽은 홈 보기를 다시 써도 된다(나머지 부르기는 홈 안의 기록만 바꾼다).
+HOME_CHANGES = {("agent-home", "open"), ("agent-home", "close"), ("agent-home", "copy"),
+                ("agent-home", "backup", "put"), ("agent-home", "backup", "take"), ("agent-home", "backup", "drop")}
+WORKSPACE_READS = {"show", "check", "list", "root"}
+_changes = [0]  # 홈을 바꿀 수 있는 부르기를 센 수(뒤에서 따로 도는 것을 띄웠으면 -1 — 그 뒤로는 다시 쓰지 않는다)
+
+
+def _changes_home(package, args):
+    if package == "workspace":
+        return not args or args[0] not in WORKSPACE_READS
+    return tuple([package] + list(args[:1])) in HOME_CHANGES or tuple([package] + list(args[:2])) in HOME_CHANGES
+
+
+def changes():
+    """같은 값이 다시 나오면 그 사이 아래 패키지에 바꾸는 부르기가 없었다. None 이면 다시 쓰지 않는다."""
+    return None if _changes[0] < 0 else _changes[0]
+
+
+def unsettled():
+    """뒤에서 따로 도는 프로세스(기다림 스크립트)를 띄웠다 — 이 프로세스가 끝날 때까지 읽은 것을 다시 쓰지 않는다."""
+    _changes[0] = -1
+
+
 def call(package, args, stdin=None):
     """(종료 코드, 표준 출력, 표준 오류)."""
+    if _changes[0] >= 0 and _changes_home(package, args):
+        _changes[0] += 1
     argv = [sys.executable, entry(package)] + list(args)
     done = subprocess.run(argv, input=stdin if stdin is not None else "", stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, universal_newlines=True)

@@ -22,7 +22,7 @@ import json
 import os
 import time
 
-from agent.libs import adopt, packages, parent, rest
+from agent.libs import adopt, packages, parent, rest, work
 from libs import tuning
 from libs.errors import Stop
 
@@ -96,9 +96,13 @@ def pending_why(seen):
     ours = pending(seen)
     if not ours:
         return None
-    why = PENDING_WHY.get(seen["claude"]["state"], "Claude 가 %s — 쉴 때까지" % seen["claude"]["state"])
-    if ours.get("note"):
-        why += ", " + ours["note"]
+    note = ours.get("note")
+    if note and note.startswith(work.PHASE):  # 쉼 뒤 살아 있는 일을 기다리는 단계 — 그 한 줄(대상 토큰까지 담았다)을 그대로
+        why = note
+    else:
+        why = PENDING_WHY.get(seen["claude"]["state"], "Claude 가 %s — 쉴 때까지" % seen["claude"]["state"])
+        if note:
+            why += ", " + note
     return {"what": "%s 대기" % (ours.get("what") or "stop"), "why": why, "since": ours.get("written_at"),
             "pid": ours.get("pid")}
 
@@ -531,7 +535,7 @@ def _look(job, me, kept):
     memo.pop("held", None)
     memo["down"], memo["sid"] = 0, seen["id"]
     _alerts(agent, job, seen, kept)  # 교대 전에 보는 알림(확인 창)
-    turned = _turn(job, log)
+    turned = _turn(agent, log)
     if turned is not None:
         _alerts(agent, job, seen, kept, turned)  # 교대의 답을 보는 알림(쓸 토큰 없음)
     return None
@@ -568,12 +572,12 @@ def _down(agent, job, seen, memo, log):
     return DOWN if memo["down"] >= 2 else None
 
 
-def _turn(job, log):
+def _turn(agent, log):
     """교대할 때인가 — rotate 와 같은 일(판정은 agent-auth check, 옮기기는 조합 flow.rotate). 살핌이 부르므로 attach=False — 살핌을
     붙이거나 갈아 태우지 않는다(자기를 내리게 된다). 그 답(이미 걸린 기다림이면 None). 갈래마다 로그 한 줄(keep 은 거름을 푼다)."""
     flow = _flow()
     try:
-        got = flow.rotate(job["name"], job["machine"], attach=False)
+        got = flow.rotate_agent(agent, attach=False)  # 이 살핌이 방금 본 자리 그대로(자리를 다시 읽지 않는다)
     except flow.Waiting as busy:
         log.line("옮기지 않음 — %s" % busy)
         return None

@@ -52,8 +52,18 @@ def opt(name):
     return args[args.index(name) + 1] if name in args else None
 visible = lines("visible")
 two = " ".join(args[:2])
-if two == "worktree list":
-    print(json.dumps({"ok": True, "result": {"worktrees": [{"path": p} for p in visible], "truncated": False}}))
+def git_out(*argv):
+    return subprocess.run(["git", "-C"] + list(argv), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          universal_newlines=True).stdout.strip()
+if two == "worktree list":  # --repo 를 주면 진짜처럼 그 저장소의 워크트리만, 가지(refs/heads/…)와 함께
+    repo = (opt("--repo") or "")[len("path:"):]
+    rows = [{"path": p} for p in visible]
+    if repo:
+        common = lambda p: git_out(p, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        mine = common(repo)
+        rows = [dict(row, branch=git_out(row["path"], "symbolic-ref", "-q", "HEAD") or None) for row in rows
+                if os.path.isdir(row["path"]) and common(row["path"]) == mine]
+    print(json.dumps({"ok": True, "result": {"worktrees": rows, "truncated": False}}))
 elif two == "worktree create":  # 진짜 Orca 처럼 새 가지(<접두>/<이름>)로 Orca 자리에 워크트리를 만든다
     if lines("worktree_fail"):
         sys.stderr.write("create boom\n")
@@ -94,12 +104,13 @@ elif two == "terminal create":
 elif two == "terminal list":
     lost = set(lines("orphaned"))
     rows = []
-    for row in lines("tabs"):
-        handle, path = row.split("\t")
+    for row in lines("tabs"):  # 손잡이<탭>자리[<탭>제목]
+        handle, path = row.split("\t")[:2]
+        title = (row.split("\t")[2:] or [None])[0]
         if handle in lines("unlisted"):
             continue
         orphan = handle in lost
-        rows.append({"handle": handle, "orphaned": orphan, "worktreePath": None if orphan else path})
+        rows.append({"handle": handle, "orphaned": orphan, "worktreePath": None if orphan else path, "title": title})
     print(json.dumps({"ok": True, "result": {"terminals": rows}}))
 elif two == "repo show":
     if (opt("--repo") or "")[len("path:"):] in lines("repos"):
@@ -1037,8 +1048,38 @@ class WorktreeTest(Base):
         self.assertEqual(done.returncode, 2)
         self.assertIn("워크트리를 치우지 못했다", done.stderr)
 
+    def test_find_tells_a_managed_worktree_with_that_name_its_branch_and_tabs(self):
+        # 다른 저장소에 같은 이름의 워크트리가 보여도 이 저장소의 것이 아니다
+        other = os.path.join(self.top, "other")
+        elsewhere = os.path.join(self.top, "elsewhere", "a1")
+        for args in (["init", "-q", other], ["-C", other, "commit", "-q", "--allow-empty", "-m", "c"],
+                     ["-C", other, "worktree", "add", "-q", "-b", "z", elsewhere]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t"] + args,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        self.set_visible(self.anchor, elsewhere)
+        got = json.loads(self.worktree("find", "--path", os.path.join(self.anchor, "sub"), "--name", "a1").stdout)
+        self.assertEqual((got["terminal"], got["root"], got["checked"], got["found"]), ("orca", self.anchor, True, None))
+        made = json.loads(self.worktree("create", "--path", self.anchor, "--name", "a1", "--base", "work").stdout)["path"]
+        # 걸린 탭만(목록에 없거나 orphaned 인 탭·다른 자리의 탭은 빼고)
+        self.set_lines("tabs", "term_a\t%s\t옛 탭" % made, "term_b\t%s" % made, "term_c\t%s" % self.anchor)
+        self.set_lines("orphaned", "term_b")
+        done = self.worktree("find", "--path", self.anchor, "--name", "a1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout)
+        self.assertEqual((got["checked"], got["found"]),
+                         (True, {"path": made, "branch": "t/a1", "tabs": [{"handle": "term_a", "title": "옛 탭"}]}))
+        listed = [c for c in self.calls("orca") if c[:2] == ["worktree", "list"]][-1]
+        self.assertEqual(listed[listed.index("--repo") + 1], "path:" + self.anchor)  # 그 저장소의 목록
+        # 본 작업 경로 자신은 같은 이름이어도 아니다
+        self.assertIsNone(json.loads(self.worktree("find", "--path", self.anchor, "--name", "lead").stdout)["found"])
+        # 워크트리를 다루지 않는 프리셋은 볼 것이 없다
+        got = json.loads(self.worktree("find", "--path", self.anchor, "--name", "a1", terminal="tmux").stdout)
+        self.assertEqual((got["terminal"], got["checked"], got["found"]), ("tmux", False, None))
+
     def test_bad_inputs_stop(self):
         for args in (["create", "--path", self.anchor, "--name", "a1"],
+                     ["find", "--path", self.anchor],
+                     ["find", "--path", self.folder, "--name", "a1"],
                      ["create", "--path", "rel", "--name", "a1", "--base", "work"],
                      ["create", "--path", self.folder, "--name", "a1", "--base", "work"],
                      ["create", "--path", self.anchor, "--name", "a/1", "--base", "work"],

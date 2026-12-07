@@ -22,7 +22,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_agent import ENTRY, PLUGIN_DIR, Base, FarBase, rejected, usage, wait_for  # noqa: E402
+from agent_base import ENTRY, PLUGIN_DIR, Base, FarBase, rejected, usage, wait_for  # noqa: E402
 
 SCHEDULER = os.path.join("scheduler", "main.py")  # 살핌 프로세스의 명령 줄에 드는 자리
 BRIDGE = os.path.join(PLUGIN_DIR, "src", "scripts", "agent", "libs", "watch.py")  # 걷은 옛 경로 다리 — 없어야 한다

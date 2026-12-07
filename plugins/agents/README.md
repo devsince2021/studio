@@ -11,7 +11,7 @@
 
 첫 줄은 모음 등록까지 한 번에 한다(Claude Code 2.1.275 이상). 둘째 줄은 `/plugin marketplace add devsince2021/studio`로 모음을 등록한 뒤의 꼴이다. 이 플러그인은 `place`를 부르니 함께 깐다. 셸 명령·다른 Claude 홈에 깔기·의존 플러그인·업데이트와 지우기는 [모음 README](../../README.md#install).
 
-**권한 경고.** 이 플러그인이 띄우는 세션(에이전트·워커 스레드)은 늘 `--dangerously-skip-permissions --permission-mode bypassPermissions`로 뜬다. 셸 명령·파일 고치기를 포함한 모든 도구를 묻지 않고 돌린다는 뜻이다. 또 에이전트 홈을 만들거나 채울 때(`open`·`adopt`·`fill`) 홈 `settings.json`에 `permissions.defaultMode: "bypassPermissions"`·`skipDangerousModePermissionPrompt: true`·`crossSessionInbound: "accept"`를 쓴다(`src/presets/agent-home.json`). 마지막 값은 같은 기기의 다른 Claude 세션이 소켓으로 보낸 메시지를 붙잡아 두지 않고 받는다는 뜻이다. 띄우는 플래그를 끄는 스위치는 없다. 믿는 기기·저장소에서 전용 홈으로만 쓴다(`adopt`는 기본 홈 `~/.claude`를 거절한다). `fill`은 있는 칸을 덮지 않으므로 홈에 다른 `permissions.defaultMode`나 `permissions.disableBypassPermissionsMode`, 다른 `crossSessionInbound`를 두면 그대로 남는다. 단 bypass를 끄면 띄운 세션이 권한 질문에서 멈춘다. 막을 도구·명령은 `permissions.deny`로 둔다. 자세한 것은 [모음 README](../../README.md#permissions-and-cross-session-messages).
+**권한 경고.** 이 플러그인이 띄우는 세션(에이전트·워커 스레드)은 늘 `--dangerously-skip-permissions --permission-mode bypassPermissions`로 뜬다. 셸 명령·파일 고치기를 포함한 모든 도구를 묻지 않고 돌린다는 뜻이다. 또 에이전트 홈을 만들거나 채울 때(`open`·`adopt`·`fill`) 홈 `settings.json`에 `permissions.defaultMode: "bypassPermissions"`·`skipDangerousModePermissionPrompt: true`·`crossSessionInbound: "accept"`를 쓴다(`src/presets/agent-home.json`). 마지막 값은 같은 기기의 다른 Claude 세션이 소켓으로 보낸 메시지를 붙잡아 두지 않고 받는다는 뜻이다. 띄우는 플래그를 끄는 스위치는 없다. 믿는 기기·저장소에서 전용 홈으로만 쓴다(`adopt`는 기본 홈 `~/.claude`를 거절한다). `fill`은 있는 칸을 덮지 않으므로 홈에 다른 `permissions.defaultMode`나 `permissions.disableBypassPermissionsMode`, 다른 `crossSessionInbound`를 두면 그대로 남는다. 단 bypass를 끄면 띄운 세션이 권한 질문에서 멈춘다. 막을 도구·명령은 `permissions.deny`로 둔다 — 에이전트마다 맡는 자리 밖의 파일 읽기·고치기는 세팅 `agents.agent.areas`(영역 울타리)가 그 칸에 채운다. 자세한 것은 [모음 README](../../README.md#permissions-and-cross-session-messages).
 
 ## 스킬
 
@@ -73,8 +73,9 @@ command-rules        (혼자 — 모든 세션의 Bash 앞 훅)
 | 세팅 파일 `agents.agent.handoff_prompt`·`handoff_wait_seconds` | 교대 직전 인계 한 턴 — 쉴 때를 기다려 옮기는 `rotate`가 내리기 전에 보낼 글(빈 글이면 끔, 없으면 기본 글)과 그 턴을 기다리는 상한(초, 없으면 조절 값 `AGENTS_AGENT_HANDOFF_WAIT_SECONDS`) | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.agent.work_wait_seconds` | 내리기 전 세션 안에서 도는 하위 에이전트·백그라운드 셸이 끝나길 기다리는 상한(초, 없으면 조절 값 `AGENTS_AGENT_WORK_WAIT_SECONDS` — 운영 1800) | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.agent.carry` | `agent move`가 작업 경로와 함께 옮길 자리(작업 경로 기준 상대 경로 목록, 무시된 자리도) | `STUDIO_SETTINGS` |
+| 세팅 파일 `agents.agent.areas` | 영역 울타리 — 에이전트 이름 → `paths`(맡는 자리, 작업 경로 기준 — 목록이면 `tools`의 도구 모두에, 도구별 객체 `{"Read": [넓은 자리], "Edit": [좁은 자리]}`면 그 도구에만)·`tools`(`Read`·`Edit`, 없으면 둘, 목록 꼴에만)·`deny`(영역과 따로 더 막을 자리 — 도구별 객체, 작업 경로 기준 상대 경로·glob, `/`절대, `~/`홈 기준)·`root_guides`(조상 폴더의 지침을 읽힐지, 없으면 true). `paths`·`deny` 가운데 하나는 꼭. `start`·`restart`·`adopt`·`fill`이 영역 밖을 그 홈 `settings.json`의 `permissions.deny`·`claudeMdExcludes`로 막는다(우리 칸만 갈고 사람 칸은 둔다, 우리 칸 목록은 홈의 `records/fence.json`) | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.notify.webhook_file` | 그 기기의 Discord 웹훅 주소 한 줄을 담은 파일의 절대 경로(주소는 비밀이라 세팅엔 자리만 — 세팅은 `agent reach`가 다른 기기로 물려준다). 없거나 비면 `agent notify`가 꺼짐 | `STUDIO_SETTINGS`, 보낸 기록 자리 `AGENTS_NOTIFY_STATE_DIR`, 보낼 곳 `AGENTS_NOTIFY_FAKE_BASE`(시험의 로컬 서버 — 127.0.0.1·localhost 만 받는다) |
-| 세팅 파일 `agents.command-rules.rules`·`paths` | 명령 규칙의 기기 몫 — 더할 규칙(`rules`)과 프로젝트 규칙의 `@이름`이 가리킬 기기 값(`paths`). 프로젝트 규칙을 덮지 못한다. 옛 칸 `coding-tools.guard`·`tools.guard`의 `rules`·`paths`는 읽지 않는다(남아 있으면 `config check`가 짚는다) | `STUDIO_SETTINGS` |
+| 세팅 파일 `agents.command-rules.rules`·`paths` | 명령 규칙의 기기 몫 — 더할 규칙(`rules`)과 프로젝트 규칙의 `@이름`이 가리킬 기기 값(`paths`). 프로젝트 규칙을 덮지 못한다. 규칙마다 하위 명령(`deny.sub` — `git push` 같은)과 걸 세션(`agents`·`homes`)으로 좁힐 수 있다. 옛 칸 `coding-tools.guard`·`tools.guard`의 `rules`·`paths`는 읽지 않는다(남아 있으면 `config check`가 짚는다) | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.agent-home.git` | 홈의 커밋 이름·메일(`name`·`email` → `GIT_AUTHOR_*`·`GIT_COMMITTER_*`) | `STUDIO_SETTINGS` |
 | `src/presets/policy.json` | 토큰 정책의 기본 숫자(`limit`·`fallback`·`recover`) — 세팅의 토큰에 없거나 일부만 있으면 채운다 | — |
 | `src/presets/agent-home.json` | 홈에 넣을 값 — `settings.json`(모델 opus·권한 건너뛰기 확인 끄기·커밋 표시 없음·다른 세션 글 받아들이기·권한 모드 bypass 등), `.claude.json` 값, 모음·플러그인 | `AGENTS_AGENT_HOME_FILE` |
@@ -93,7 +94,7 @@ python3 plugins/agents/src/scripts/agent/main.py restart a1 --anchor /path/to/ot
 python3 plugins/agents/src/scripts/agent/main.py restart a1 --anchor ''                         # 기록을 지우고 기존 규칙으로
 ```
 
-차례: `--anchor` > 기록된 닻 > 옛 탭의 워크트리 > 부른 자리(cwd) → 본 저장소 자리. 준 경로가 보이지 않으면 아무것도 하기 전에 멈추고, 기록된 닻이 보이지 않게 되면 알리고 다음 차례로 간다. Orca 밖에서 `git worktree`로만 만든 작업 경로는(그 저장소의 바깥 워크트리 보이기가 hide 면) Orca 가 모르는 자리라 닻이 될 수 없다 — Orca 관리 워크트리를 만들어(`orca worktree create --repo path:<본 저장소> --name <이름> --base-branch <가지>`) 그 경로를 준다. 자세한 것은 `src/skills/agent/SKILL.md`의 "정한 닻".
+차례: `--anchor` > 기록된 닻 > 옛 탭의 워크트리 > 부모 닻 > 부른 자리(cwd) → 본 저장소 자리. 준 경로가 보이지 않으면 아무것도 하기 전에 멈추고, 기록된 닻이 보이지 않게 되면 알리고 다음 차례로 간다. 부모 닻은 자식(부모가 같은 기기의 플러그인 에이전트)의 기본값이다 — 부모가 기록한 닻, 그다음 부모 작업 경로가 터미널이 관리하는 워크트리면 그것. 그래서 `--anchor`로 자리를 정한 부모가 띄운 자식은 따로 주지 않아도 부모 탭 옆에 뜬다(부모 닻이 보이지 않으면 알리고 다음 차례로, 자식 기록에는 남기지 않는다). Orca 밖에서 `git worktree`로만 만든 작업 경로는(그 저장소의 바깥 워크트리 보이기가 hide 면) Orca 가 모르는 자리라 닻이 될 수 없다 — Orca 관리 워크트리를 만들어(`orca worktree create --repo path:<본 저장소> --name <이름> --base-branch <가지>`) 그 경로를 준다. 자세한 것은 `src/skills/agent/SKILL.md`의 "정한 닻".
 
 ## 저장소에서 바로 부르기
 

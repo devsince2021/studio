@@ -29,6 +29,8 @@ from libs.errors import Stop
 VERB = "move --worktree"
 NO_TOOL = "터미널 프리셋 %s 로는 터미널이 관리하는 워크트리를 만들거나 치울 수 없다(프리셋에 worktree 가 없거나 이 기기에 도구가 없다)"
 DIRTY = "커밋 안 된 변경이 있다(%s) — 커밋하거나 치운 뒤 옮긴다(옮길 때 작업 가지만 넘긴다)"
+TAKEN = ("같은 이름(%s)의 터미널이 관리하는 워크트리가 이미 있다 — 아무것도 옮기지 않았다: %s (%s). "
+         "푸는 법: 그 워크트리가 필요 없으면 터미널에서 지운 뒤 다시 옮기고, 아니면 다른 이름의 에이전트로 옮긴다")
 NOT_MOVED = ("숨은 작업 경로로는 터미널이 관리하는 워크트리로 옮긴 에이전트(move --worktree)나 관리 워크트리에 들인 에이전트만 "
              "옮긴다 — %s 는 %s")
 
@@ -129,6 +131,36 @@ class _Shift(flow._Moving):
         self.switched = False  # 새 자리를 작업 가지로 바꿨는가(들이기)
         self.registered = False  # 등록 기록을 썼는가(들이기)
         self.entry = None  # 지운 등록 기록(내보내기 — 되돌릴 때 다시 쓴다)
+
+
+class Taken(Stop):
+    """같은 이름의 관리 워크트리가 이미 있어 멈춤 — data 는 결과 JSON 의 conflict(그 워크트리의 자리·가지·걸린 탭·고치다 만 파일)."""
+
+    def __init__(self, name, data):
+        tabs = ", ".join("%s(%s)" % (tab["handle"], tab["title"]) if tab["title"] else tab["handle"]
+                         for tab in data["tabs"]) or "없음"
+        dirty = data["dirty"]
+        if dirty is None:
+            files = "볼 수 없음"
+        elif dirty["count"]:
+            files = "%d개: %s%s" % (dirty["count"], ", ".join(dirty["head"]), " …" if dirty["count"] > len(dirty["head"]) else "")
+        else:
+            files = "없음"
+        Stop.__init__(self, TAKEN % (name, data["path"], "가지 %s · 걸린 탭 %s · 고치다 만 파일 %s"
+                                     % (data["branch"] or "없음", tabs, files)))
+        self.data = data
+
+
+def _taken(src, root, name, terminal):
+    """그 저장소에 같은 이름의 관리 워크트리가 이미 있으면 멈춘다(Taken) — 터미널은 이름이 겹치면 다른 이름('<이름>-2')을 말없이
+    붙여 새로 만든다. 고치다 만 파일은 그 자리의 git status --short(개수와 앞 세 줄, 못 보면 None)."""
+    found = src.thread("worktree", "find", "--path", root, "--name", name, *_terminal_args(terminal))["found"]
+    if not found:
+        return
+    seen = _git(found["path"], "status", "--short")
+    rows = seen.stdout.splitlines() if seen.returncode == 0 else None
+    dirty = {"count": len(rows), "head": rows[:3]} if rows is not None else None
+    raise Taken(name, {"path": found["path"], "branch": found["branch"], "tabs": found["tabs"], "dirty": dirty})
 
 
 def _ready(src, verb):
@@ -303,6 +335,7 @@ def move_in(name):
     m = _Shift(src, sid)
     m.terminal = terminal
     m.notices.extend(_tool(src, src.root, terminal))
+    _taken(src, src.root, name, terminal)  # 무엇을 하기 전에 — 같은 이름의 관리 워크트리가 있으면 멈춘다
     running = seen["claude"]["state"] != "absent"
     out = _result(m, src, seen)
     branch = src.branch

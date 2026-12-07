@@ -118,6 +118,7 @@ sh .agents/tools/test.sh
 
 runs every plugin's tests (Python 3.9, pytest in a local venv under `.agents/tools/.venv/`) and finishes with `claude plugin validate`.
 `sh .agents/tools/test.sh impact [--base <ref>]` runs only the tests touched by your changes since the fork point with `main` (plus the light checks); run the full suite once before merging.
+A test folder can carry a group table (`groups.json`, one group per `test_<group>.py`) that maps source files to the groups that exercise them; `impact` then picks only those groups (`agents/agent:move`), and anything the table does not list runs the whole folder. Run one group by name with `sh .agents/tools/test.sh agents/agent:move`; add `--list` to print the chosen targets without running them.
 
 ## Intended use
 

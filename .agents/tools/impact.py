@@ -4,8 +4,8 @@
   python3 .agents/tools/impact.py <저장소 꼭대기> [--base <기준>]     기준 기본 main
 
 바뀐 파일 = 기준과 HEAD 의 갈림점(merge-base) 대비 작업본 전부(커밋·스테이지·고침·지움, 무시되지 않은 새 파일, 옮김은 옛 이름과
-새 이름 둘 다). 표준 출력에는 test.sh 대상 이름을 한 줄에 하나(<플러그인>/<패키지 폴더>·<플러그인>/libs·hooks·install·kit/<이름>),
-전체를 돌아야 하면 'full' 한 줄. 표준 오류에는 바뀐 파일 수·대상 요약과 까닭 줄. 기준을 못 찾으면 종료 2.
+새 이름 둘 다). 표준 출력에는 test.sh 대상 이름을 한 줄에 하나(<플러그인>/<패키지 폴더>·<플러그인>/<패키지 폴더>:<묶음>·
+<플러그인>/libs·hooks·install·kit/<이름>), 전체를 돌아야 하면 'full' 한 줄. 표준 오류에는 바뀐 파일 수·대상 요약과 까닭 줄. 기준을 못 찾으면 종료 2.
 
 범위 규칙(근거는 루트 AGENTS.md "시험" — 영향 검사):
 - 패키지 코드 plugins/<P>/src/scripts/<pkg>/ → 그 패키지 시험 + 그 패키지를 진짜로 부르는 쪽(WEAVERS 를 거꾸로, 건너건너까지).
@@ -19,11 +19,17 @@
 - 저장소 도구(.agents/tools) → 그 도구의 시험(kit/<이름>), install.sh → install, .claude/ → hooks.
 - 시험 틀(conftest.py·requirements-test.txt)과 어디에도 맞지 않는 자리 → full(놓치는 것보다 더 도는 편).
 - 문서(루트 README·AGENTS·CLAUDE·LICENSE·.gitignore·.agents 의 rules·guides·decisions·todo)·in_test.sh → 시험 없음.
+- 묶음 표: 시험 폴더에 groups.json 이 있으면 그 폴더는 시험 파일 test_<묶음>.py 하나가 묶음 하나다. 위 규칙이 그 폴더를 고를 때
+  묶음만 고를 수 있으면 '<플러그인>/<폴더>:<묶음>' 으로 낸다 — 패키지 코드는 표 sources(패키지 안 경로 → 묶음, always 의 묶음은
+  표에 있는 소스마다 함께), 시험 파일 test_<묶음>.py 는 그 묶음(과 그 파일을 import 하는 묶음), 부르는 쪽으로 닫힐 때는 표
+  callees(불린 이름 → 묶음). 표에 없는 소스·불린 이름, 공용 도우미·표 자체, 플러그인 전체 규칙은 그 폴더 전부.
 시험 폴더가 없는 대상(시험 없는 패키지, 공개판의 install·kit·훅 시험)은 고르지 않는다.
 가벼운 공통 검사(불러 보기·스킬 수·구조 검사·validate)는 test.sh 가 영향 검사마다 늘 돈다 — 여기서 정하지 않는다.
 """
 import fnmatch
+import json
 import os
+import re
 import subprocess
 import sys
 
@@ -68,6 +74,7 @@ EVERYTHING = ["conftest.py", ".agents/tools/requirements-test.txt"]  # 시험 �
 NO_TESTS = ["README.md", "AGENTS.md", "CLAUDE.md", "LICENSE", ".gitignore", ".agents/decisions.md",
             ".agents/rules/*", ".agents/guides/*", ".agents/todo/*", ".agents/tools/in_test.sh"]
 PLUGIN_DOCS = ["README.md", "AGENTS.md", "CLAUDE.md"]  # 플러그인 꼭대기의 문서 — 시험이 읽지 않는다
+GROUPS = "groups.json"  # 시험 폴더의 묶음 표 — 시험 파일 test_<묶음>.py 마다 묶음 하나
 
 
 class BaseError(Exception):
@@ -117,7 +124,7 @@ def owner(root, called):
 
 
 def callers(root):
-    """(플러그인, 불린 패키지 폴더) → 부르는 쪽 대상 이름들(한 겹)."""
+    """(플러그인, 불린 패키지 폴더) → (부르는 쪽 대상 이름, 부르는 이름)들(한 겹). USERS 는 부르는 이름 없이(None)."""
     found = {}
     for (plugin, weaver), called in WEAVERS.items():
         here = owner(root, weaver)
@@ -125,26 +132,76 @@ def callers(root):
         for name in called:
             target = owner(root, name)
             if target:
-                found.setdefault(target, set()).add(caller)
+                found.setdefault(target, set()).add((caller, name))
     for key, users in USERS.items():
-        found.setdefault(key, set()).update(users)
+        found.setdefault(key, set()).update((user, None) for user in users)
     return found
 
 
+def groups_of(root, plugin, folder):
+    """시험 폴더의 묶음 표(groups.json) — 없거나 읽지 못하면 None(그 폴더는 통째로 돈다)."""
+    path = os.path.join(root, "plugins", plugin, "test", "scripts", folder, GROUPS)
+    try:
+        with open(path, encoding="utf-8") as f:
+            table = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return table if isinstance(table, dict) and isinstance(table.get("groups"), dict) else None
+
+
+def importers(root, plugin, folder, group):
+    """묶음 파일 test_<group>.py 를 import 하는 다른 묶음들(그 파일의 시험 클래스를 물려받거나 가져다 쓴다) — 거슬러 끝까지
+    (test_watch 를 test_far 가, test_far 를 test_reach 가 가져다 쓰면 셋 다)."""
+    base = os.path.join(root, "plugins", plugin, "test", "scripts", folder)
+    texts = {}
+    for name in sorted(os.listdir(base)):
+        if name.startswith("test_") and name.endswith(".py"):
+            with open(os.path.join(base, name), encoding="utf-8") as f:
+                texts[name[len("test_"):-len(".py")]] = f.read()
+    found, todo = set(), [group]
+    while todo:
+        pattern = re.compile(r"^\s*(?:from|import)\s+test_%s\b" % re.escape(todo.pop()), re.M)
+        for other, text in texts.items():
+            if other != group and other not in found and pattern.search(text):
+                found.add(other)
+                todo.append(other)
+    return found
+
+
+def narrowed(root, target, key, value):
+    """폴더 대상 하나를 묶음 표의 key(sources·callees) 칸으로 좁힌다. 표나 그 칸에 없으면 폴더 통째(그대로)."""
+    if "/" not in target or value is None:
+        return {target}
+    plugin, _, folder = target.partition("/")
+    table = groups_of(root, plugin, folder)
+    picked = (table or {}).get(key, {}).get(value)
+    if not isinstance(picked, list):
+        return {target}
+    if key == "sources":
+        picked = picked + list(table.get("always", []))
+    return set("%s:%s" % (target, group) for group in picked)
+
+
+def folder_target(target):
+    """묶음 대상 <플러그인>/<폴더>:<묶음> → 그 폴더 대상."""
+    return target.partition(":")[0]
+
+
 def close(root, start):
-    """대상들에서 부르는 쪽을 건너건너 모은다."""
+    """대상들에서 부르는 쪽을 건너건너 모은다. 부르는 쪽 폴더에 묶음 표가 있으면 그 표의 callees 로 좁힌다."""
     table = callers(root)
     seen = set(start)
-    todo = list(start)
+    todo = [folder_target(t) for t in start]
+    climbed = set()
     while todo:
         target = todo.pop()
-        if "/" not in target:
+        if target in climbed or "/" not in target:
             continue
+        climbed.add(target)
         plugin, _, folder = target.partition("/")
-        for up in table.get((plugin, folder), ()):
-            if up not in seen:
-                seen.add(up)
-                todo.append(up)
+        for up, called in table.get((plugin, folder), ()):
+            seen |= narrowed(root, up, "callees", called)
+            todo.append(up)
     return seen
 
 
@@ -173,11 +230,15 @@ def plugin_file(root, rel, notes):
         return set(), False
     if rest[0] == "test":
         if len(rest) >= 4 and rest[1] == "scripts" and os.path.isdir(os.path.join(root, "plugins", plugin, "test", "scripts", rest[2])):
-            return {"%s/%s" % (plugin, rest[2])}, False
+            folder = "%s/%s" % (plugin, rest[2])
+            group = rest[3][len("test_"):-len(".py")] if len(rest) == 4 and rest[3].startswith("test_") and rest[3].endswith(".py") else None
+            if group and group in ((groups_of(root, plugin, rest[2]) or {}).get("groups") or {}):
+                return set("%s:%s" % (folder, g) for g in {group} | importers(root, plugin, rest[2], group)), False
+            return {folder}, False
         return set("%s/%s" % (plugin, d) for d in test_dirs(root, plugin)), False
     if rest[0] == "src" and len(rest) >= 4 and rest[1] == "scripts" and rest[2] != "libs":
         if os.path.isdir(os.path.join(root, "plugins", plugin, "test", "scripts", rest[2])):
-            return {"%s/%s" % (plugin, rest[2])}, True
+            return narrowed(root, "%s/%s" % (plugin, rest[2]), "sources", "/".join(rest[3:])), True
         notes.append("%s — 시험 폴더가 없는 패키지라 플러그인 %s 전부" % (rel, plugin))
     return whole_plugin(root, plugin), True
 
@@ -191,6 +252,9 @@ def test_folder(target):
     if target.startswith("kit/"):
         return os.path.join(".agents", "tools", "tests", target[len("kit/"):])
     plugin, _, folder = target.partition("/")
+    folder, _, group = folder.partition(":")
+    if group:
+        return os.path.join("plugins", plugin, "test", "scripts", folder, "test_%s.py" % group)
     return os.path.join("plugins", plugin, "test", "scripts", folder)
 
 
@@ -230,9 +294,12 @@ def targets(root, files):
         (picked if closes else plain).update(got)
         picked |= extra
     closed = close(root, picked) | plain
+    whole = set(t for t in closed if ":" not in t)
     real = set()
     for target in closed:
-        if not os.path.isdir(os.path.join(root, test_folder(target))):
+        if ":" in target and folder_target(target) in whole:
+            continue  # 그 폴더를 통째로 돈다 — 묶음은 그 안에 든다
+        if not os.path.exists(os.path.join(root, test_folder(target))):
             continue  # 시험 폴더가 없다 — 시험 없는 패키지(부르는 쪽만 돈다), 공개판의 install·kit·훅 시험
         real.add(target)
     return sorted(real), notes

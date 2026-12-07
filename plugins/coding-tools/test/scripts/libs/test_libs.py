@@ -168,7 +168,15 @@ class FlowLogTest(unittest.TestCase):
         found, error = flowlog.commits(self.repo, "f1", FOLDER, rules())
         self.assertIsNone(error)
         self.assertEqual([(c["title"], c["step"], c["todos"]) for c in found],
-                         [("f1 req: 요구사항", "req", []), ("f1 plan: 설계 #1", "plan", [1])])
+                         [("f1 req: 요구사항", "req", []), ("f1 plan: 설계 #1", "plan", [])])
+
+    def test_todos_only_from_todo_steps(self):
+        """할 일 번호는 규칙에서 todo 인 단계(test·run)의 제목에서만 읽는다 — 다른 단계 제목 자유글의 '#N' 은 읽지 않는다."""
+        self.commit("f1 req: 요구 #57 뒤", FOLDER + "/requirements.md")
+        self.commit("f1 test: #1 시험", "t.py")
+        self.commit("f1 run: #1 #2 구현", "a.py")
+        found, _ = flowlog.commits(self.repo, "f1", FOLDER, rules())
+        self.assertEqual([(c["step"], c["todos"]) for c in found], [("req", []), ("test", [1]), ("run", [1, 2])])
 
     def test_without_rules_only_req_by_prefix_and_since(self):
         found, _ = flowlog.commits(self.repo, "f1", FOLDER)

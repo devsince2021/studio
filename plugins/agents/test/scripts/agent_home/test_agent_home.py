@@ -1704,7 +1704,7 @@ class ConfigTest(unittest.TestCase):
         with open(os.path.join(SRC, "presets", "agent-home.json"), encoding="utf-8") as f:
             conf = json.load(f)
         self.assertEqual(conf["plugins"], ["superpowers@claude-plugins-official"])
-        self.assertEqual(conf[".claude.json"], {"hasCompletedOnboarding": True})
+        self.assertEqual(conf[".claude.json"], {"hasCompletedOnboarding": True, "hasSeenAutoDefaultNudge": True})
         settings = conf["settings.json"]
         self.assertIs(settings["skipDangerousModePermissionPrompt"], True)
         self.assertEqual(settings["model"], "opus")

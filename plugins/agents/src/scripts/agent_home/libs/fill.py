@@ -4,7 +4,14 @@
 env 에 이미 있는 열쇠의 값이 세팅(커밋 이름·메일과 세팅 칸 env)과 다르면 덮지 않고 그 이름만 notices 에 알린다(값은 내지 않는다).
 더할 것이 있으면 고치기 전에 지금 파일을 옆에 백업 하나(<홈>/settings.json.bak-<시각>, 같은 이름이 있으면 멈춘다)로 두고, 같은 폴더의
 임시 파일(지금 파일의 권한을 그대로 받는다)에 쓴 뒤 이름 바꾸기로 갈아 끼운다. settings.json 이 없으면 프리셋 그대로 새로 쓴다(백업 없음).
-홈이 없으면 멈춘다(홈을 만들지 않는다 — 만드는 것은 open). .claude.json·무시 목록은 건드리지 않는다.
+홈이 없으면 멈춘다(홈을 만들지 않는다 — 만드는 것은 open). 무시 목록은 건드리지 않는다.
+
+.claude.json(fill_state — fill 과 agent start 의 띄우기 직전이 부른다): 프리셋 .claude.json 칸의 **빠진 꼭대기 열쇠만** 더한다
+(1회 안내를 이미 본 표시 등 — 열쇠 목록의 정본은 프리셋 그 칸 하나, 여기에 이름을 박지 않는다). 있는 열쇠는 값이 달라도 덮지
+않는다. 파일이 없으면 프리셋 그대로 새로 쓰고, 더할 것이 없으면 쓰지 않는다. 같은 폴더 임시 파일(지금 파일의 권한 그대로)에 쓴 뒤
+이름 바꾸기, 내용은 표준 입력으로 건넨다(큰 파일이 명령 인자 길이를 넘지 않게). 읽은 뒤 크기가 바뀌었으면(떠 있는 Claude 가 그 사이
+썼다) 덮지 않고 멈춘다. 백업은 두지 않는다 — 꼭대기 열쇠를 더하기만 해 있던 값은 그대로 남고, 대화 이력 등으로 큰 파일을 띄울 때마다
+복사해 쌓지 않는다. JSON 객체가 아니면 고치지 않고 fill 은 notices 에 한 줄(설정·플러그인 채우기는 그대로 간다).
 
 플러그인: 새 홈(open)과 같은 묶음(home.bundle — 프리셋의 모음·플러그인, --studio-local 이면 지금 기기의 studio 모음과 그 플러그인
 전부)에서 그 홈에 빠진 것만 켠다(home.plugin_steps — open 과 같은 코드, 같은 claude plugin 명령). 빠졌다는 것은 settings.json 의
@@ -66,6 +73,16 @@ BYPASS = "bypassPermissions"
 MODE_OFF = ("이 홈 settings.json 의 권한 모드가 bypass 가 아니다 — 덮지 않았다(세션끼리 글 받기에 허락 창이 뜰 수 있다. 맞추려면 "
             "그 칸을 지운 뒤 fill): %s")
 PROJECT_FILES = ("settings.json", "settings.local.json")  # 뒤의 것이 앞선다(Claude 의 차례)
+STATE = ".claude.json"  # 홈 아래 Claude 상태 파일 — 프리셋의 같은 이름 칸에서 빠진 꼭대기 열쇠만
+# 표준 입력의 새 내용을 같은 폴더 임시 파일(지금 파일의 권한 그대로)에 받아 갈아 끼운다. $2 는 읽을 때의 바이트 수(없었으면 -) —
+# 그 사이 바뀌었거나 없어졌으면(생겼으면) 덮지 않고 멈춘다(종료 3).
+WRITE_STATE = ('f=$1; n=$2; if [ -f "$f" ]; then '
+               '  [ "$n" != - ] && [ "$(wc -c < "$f" | tr -d " ")" = "$n" ] || '
+               '{ cat > /dev/null; echo "읽은 뒤 바뀌었다(덮지 않는다): $f" >&2; exit 3; }; '
+               '  t=$(mktemp "$f.XXXXXX") || exit 1; cp -p "$f" "$t" && cat > "$t" && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }; '
+               'else [ "$n" = - ] || { cat > /dev/null; echo "읽은 뒤 없어졌다(쓰지 않는다): $f" >&2; exit 3; }; '
+               '  set -C; cat > "$f"; fi')
+STATE_FAILED = "홈 .claude.json 의 빠진 열쇠를 채우지 못했다 — %s"
 
 
 def wanted():
@@ -109,6 +126,38 @@ def merge(have, want, at=""):
             out[key], more = merge(out[key], value, where + ".")
             added += more
     return out, added
+
+
+def fill_state(place, check=False):
+    """홈 .claude.json 에 프리셋 같은 칸의 빠진 꼭대기 열쇠만 더한다(머리말). 결과 {"path", "created", "added"} — created 는 파일이
+    없어 프리셋 그대로 새로 쓴(check 면 쓸) 것, added 는 더한(더할) 꼭대기 열쇠들. 홈이 없거나 JSON 객체가 아니거나 쓰기가 실패하면 멈춘다."""
+    runner = place.runner
+    if not runner.exists(place.home):
+        raise Stop("홈이 없다(만들지 않는다 — 새 홈은 open): %s" % place.home)
+    want = config.load().get(STATE) or {}
+    if not isinstance(want, dict):
+        raise Stop("프리셋의 %s 칸이 JSON 객체가 아니다: %s" % (STATE, config.path()))
+    path = os.path.join(place.home, STATE)
+    mark, _, body = runner.ok(["sh", "-c", READ, "sh", path]).partition("\n")
+    have = None
+    if mark == "Y":
+        try:
+            have = json.loads(body)
+        except ValueError:
+            have = None
+        if not isinstance(have, dict):
+            raise Stop("홈 %s 이 JSON 객체가 아니다(고치지 않는다): %s" % (STATE, path))
+    added = [key for key in want if have is None or key not in have]
+    result = {"path": path, "created": have is None and bool(added), "added": added}
+    if check or not added:
+        return result
+    value = dict(want) if have is None else dict(have, **{key: want[key] for key in added})
+    content = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    size = "-" if have is None else str(len(body.encode("utf-8")))
+    code, _, err = runner.pour(["sh", "-c", WRITE_STATE, "sh", path, size], lambda pipe: pipe.write(content))
+    if code != 0:
+        raise Stop("%s 쓰기 실패(종료 코드 %d): %s" % (path, code, err.strip()))
+    return result
 
 
 def _known(runner, place):
@@ -225,6 +274,11 @@ def fill(folder, runner, local=False, check=False, cwd=None):
     have = _home_settings(runner, path)
     merged, added = merge(have or {}, want)
     notices = []
+    try:
+        state = fill_state(place, check)
+    except Stop as stop:
+        state = {"path": os.path.join(place.home, STATE), "created": False, "added": [], "failed": str(stop)}
+        notices.append(STATE_FAILED % " ".join(str(stop).split()))
     different = differ(have, want)
     if different:
         notices.append(DIFFERENT_ENV % ", ".join(different))
@@ -288,7 +342,7 @@ def fill(folder, runner, local=False, check=False, cwd=None):
               "plugins": plugins, "not_enabled": [], "marketplaces": markets, "elsewhere": other,
               "project": in_project, "cwd": cwd,
               "studio": {"marketplace": kit["marketplace"], "plugins": kit["plugins"]} if kit else skipped,
-              "check": check, "notices": notices, "gone": gone}
+              "check": check, "notices": notices, "gone": gone, "claude_json": state}
     if check or not (added or gone or steps):
         return result
     backup = "%s.bak-%s" % (path, time.strftime("%Y%m%dT%H%M%S"))

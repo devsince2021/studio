@@ -15,7 +15,6 @@
 import json
 import os
 import subprocess
-import tempfile
 
 from libs.errors import Stop
 
@@ -91,6 +90,7 @@ def save(path, keys, value):
     text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
     real = os.path.realpath(path)
     tmp = None
+    import tempfile  # 쓰는 길에서만 — 읽기만 하는 명령마다 불러오지 않게
     try:
         fd, tmp = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".studio-settings-", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:

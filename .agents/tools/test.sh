@@ -9,10 +9,12 @@
 #   sh .agents/tools/test.sh coding-tools    한 플러그인의 패키지들(place·agents·tasks·coding-tools·runbook·duties)
 #   sh .agents/tools/test.sh coding-tools/guard  한 패키지(부르는 이름 coding-tools/coding-job 도 폴더 이름 coding-tools/coding_job 도
 #                                      받는다 — test/scripts/<폴더>, 하이픈은 밑줄로, inspect 는 inspect_), coding-tools/libs 는 그 플러그인 공용 자리
+#   sh .agents/tools/test.sh agents/agent:move  묶음 하나 — 묶음 표(시험 폴더의 groups.json)가 있는 폴더의 시험 파일 test_<묶음>.py
 #   sh .agents/tools/test.sh hooks           이 저장소 훅 시험만
 #   sh .agents/tools/test.sh install         모음 꼭대기 install.sh 시험만(.agents/tools/tests/install — 가짜 claude)
 #   sh .agents/tools/test.sh kit/<이름>      저장소 도구 시험 하나(structure·bundle_hooks·publish·import_check·test_sh)
 #   sh .agents/tools/test.sh kit             저장소 도구 시험만(.agents/tools/tests/structure — 구조 검사, .agents/tools/tests/bundle_hooks — runbook 훅 묶기, …/publish — 공개판 내보내기, …/import_check·test_sh — 최신판 불러 보기·이 입구의 판 나눔)
+#   --list                             돌 시험 폴더·파일만 한 줄에 하나 보이고 끝낸다(돌리지 않는다 — impact 가 고른 범위 보기)
 #   --no-validate                      끝의 claude plugin validate(저장소와 플러그인 여섯)를 끈다
 #   --serial                           동시 실행 없이 패키지마다 unittest discover 로 차례로(옛 방식)
 #   --both                             전체 시험을 최신 python3 으로도 한 판 더(옛 두 판 실행 — 최소 판을 올리거나 최신판에서만
@@ -57,6 +59,7 @@ public=0
 REQ="$ROOT/.agents/tools/requirements-test.txt"
 VENVS="$ROOT/.agents/tools/.venv"
 validate=1
+list=0
 serial=0
 both=0
 workers=""
@@ -81,7 +84,8 @@ while [ $# -gt 0 ]; do
       case "$2" in ''|*[!0-9]*) echo "test.sh: $1 의 값은 수: $2" >&2; exit 2 ;; esac
       if [ "$1" = --workers ]; then workers=$2; else durations=$2; fi
       shift ;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+    --list) list=1 ;;
+    -h|--help) sed -n '2,47p' "$0"; exit 0 ;;
     -*) echo "test.sh: 모르는 옵션: $1" >&2; exit 2 ;;
     *) targets="$targets $1" ;;
   esac
@@ -97,7 +101,7 @@ if [ -n "$base" ] && [ "$mode" != impact ]; then
 fi
 if [ -z "$workers" ]; then
   # 단위 상한 안으로: 1단위 = CPU 2·메모리 3.5GB(기기의 단위 잠금 스크립트). 일꾼 하나가 평균 0.8코어쯤 쓴다(가짜 claude·명령마다
-  # 파이썬 여러 겹 — 실측: agents test_agent.py 일꾼 4 에 3.1코어, 메모리 0.6GB) — 단위마다 일꾼 둘(약 1.6코어)이면
+  # 파이썬 여러 겹 — 실측: agents agent 시험 일꾼 4 에 3.1코어, 메모리 0.6GB) — 단위마다 일꾼 둘(약 1.6코어)이면
   # 그 단위의 CPU 안. --both 는 두 파이썬이 함께 도니 파이썬마다 단위 수만큼(합쳐 같은 수). 단위 수는 잠금이 읽는 RUN_UNITS(없으면 1 —
   # 잠금의 기본 가중치). 옛 기본(CPU 수의 절반)은 8코어 맥에서 파이썬마다 4, 함께 8 일꾼(약 6코어)으로 한 단위를 넘었다.
   units=${RUN_UNITS:-1}
@@ -130,6 +134,15 @@ dirs_for() {
       d="$ROOT/.agents/tools/tests/${1#kit/}"
       [ "${1#kit/}" != install ] && [ -d "$d" ] || return 1
       echo "$d" ;;
+    */*:*)
+      # 묶음 하나 — <플러그인>/<패키지>:<묶음> → 그 시험 폴더의 test_<묶음>.py
+      pkg=$(printf %s "${1#*/}" | tr - _)
+      group=${pkg#*:}
+      pkg=${pkg%%:*}
+      for d in "$ROOT/plugins/${1%%/*}/test/scripts/$pkg" "$ROOT/plugins/${1%%/*}/test/scripts/${pkg}_"; do
+        [ -f "$d/test_$group.py" ] && { echo "$d/test_$group.py"; return 0; }
+      done
+      return 1 ;;
     */*)
       # 패키지 이름은 쓰는 이름(coding-job)도 폴더 이름(coding_job)도 받는다 — 폴더는 하이픈을 밑줄로, inspect 는 inspect_
       pkg=$(printf %s "${1#*/}" | tr - _)
@@ -151,6 +164,13 @@ label() {
     "$HOOK_TESTS") echo "claude/hooks" ;;
     "$INSTALL_TESTS") echo "install" ;;
     "$ROOT"/.agents/tools/tests/*) echo "kit/${1##*/}" ;;
+    *.py)
+      p=${1#"$ROOT"/plugins/}
+      p=${p#*/test/scripts/}
+      f=${p##*/}
+      f=${f#test_}
+      q=${1#"$ROOT"/plugins/}
+      echo "${q%%/*}/${p%/*}:${f%.py}" ;;
     *)
       p=${1#"$ROOT"/plugins/}
       echo "${p%%/*}/${p#*/test/scripts/}" ;;
@@ -190,8 +210,12 @@ if [ -z "$targets" ]; then
   dirs_for kit >>"$LIST"
 elif [ -n "${targets# }" ]; then
   for t in $targets; do
-    dirs_for "$t" >>"$LIST" || { echo "test.sh: 모르는 대상: $t (플러그인 이름, <플러그인>/<패키지>, hooks, install, kit)" >&2; exit 2; }
+    dirs_for "$t" >>"$LIST" || { echo "test.sh: 모르는 대상: $t (플러그인 이름, <플러그인>/<패키지>[:<묶음>], hooks, install, kit)" >&2; exit 2; }
   done
+fi
+if [ "$list" = 1 ]; then
+  while IFS= read -r d; do label "$d"; done <"$LIST"
+  exit 0
 fi
 
 # 파이썬 하나의 venv 를 갖춘다(없거나 요구 파일이 바뀌었을 때만 만들고 깐다). 그 venv 의 python 경로를 내고, 못 하면 1.
@@ -220,7 +244,12 @@ run_serial() {
     i=$((i + 1))
     name=$(label "$d")
     log="$LOGS/serial-$ver-$i.log"
-    if PYTHONPYCACHEPREFIX="$PYC" "$py" -m unittest discover -s "$d" -t "$d" >"$log" 2>&1; then
+    if [ -f "$d" ]; then
+      set -- -s "${d%/*}" -t "${d%/*}" -p "${d##*/}"  # 묶음 파일 하나
+    else
+      set -- -s "$d" -t "$d"
+    fi
+    if PYTHONPYCACHEPREFIX="$PYC" "$py" -m unittest discover "$@" >"$log" 2>&1; then
       result=OK
     else
       result=FAIL
@@ -259,6 +288,9 @@ def label(d):
         return "kit/" + os.path.basename(d)
     p = os.path.relpath(d, os.path.join(root, "plugins"))
     plugin, _, rest = p.partition("/test/scripts/")
+    if rest.endswith(".py"):  # 묶음 파일 하나 — <플러그인>/<폴더>:<묶음>
+        folder, _, name = rest.rpartition("/")
+        return "%s/%s:%s" % (plugin, folder, name[len("test_"):-len(".py")])
     return "%s/%s" % (plugin, rest)
 count = dict((d, 0) for d in dirs)
 seconds = dict((d, 0.0) for d in dirs)
@@ -271,7 +303,7 @@ except (OSError, ET.ParseError) as error:
     cases, stray = [], ["junit 결과를 읽지 못했다: %s" % error]
 for case in cases:
     path = os.path.join(root, case.get("file") or "")
-    home = next((d for d in dirs if path.startswith(d + os.sep)), None)
+    home = next((d for d in dirs if path == d or path.startswith(d + os.sep)), None)
     problems = [c for c in case if c.tag in ("failure", "error")]
     if home is None:
         if problems:

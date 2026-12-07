@@ -29,6 +29,11 @@ WAITED = "살아 있는 일이 끝난 뒤 내림(%g초)"
 UNKNOWN = "살아 있는 일을 재지 못해 미루지 않았다(%s)"
 TELL_PARENT = "%s: 세션을 내리며(%s) 살아 있던 일을 죽였다 — %s"
 TELL_SESSION = "세션을 내리며(%s) 살아 있던 일이 죽었다: %s — 필요하면 다시 돌려라."
+# 미루는 동안 stopping 표시의 note 에 갈아 적는 단계 한 줄(state·info 의 pending.why 가 이것을 그대로 보인다 — look.pending_why).
+# 앞머리 PHASE 로 이 단계 표시인지 가린다. 일 목록은 짧게(개수와 첫 일), 바뀌면(개수·첫 일) 다시 적는다.
+PHASE = "살아 있는 일이 끝나길 기다림"
+PHASE_LINE = PHASE + "(%s) — 늦어도 %s(상한 %g초)에 죽이고 내린다. %s"
+FIRST_MAX = 80  # 첫 일 한 줄의 글자 상한
 
 
 def problems(section):
@@ -72,17 +77,39 @@ def notice(agent, sid, hint):
     return "%s. %s" % (HELD % (shown(rows), limit()), hint) if rows else None
 
 
-def until_done(agent, sid, claude, cancelled):
+def brief(rows):
+    """일 목록의 짧은 꼴 — "<개수>개: <첫 일>"(첫 일은 한 줄로 펴서 FIRST_MAX 자까지)."""
+    first = packages.one_line(rows[0])
+    if len(first) > FIRST_MAX:
+        first = first[:FIRST_MAX - 1] + "…"
+    return "%d개: %s" % (len(rows), first)
+
+
+def phase_line(rows, began, cap, hint):
+    """미루는 단계 한 줄(PHASE_LINE) — 늦어도 언제는 began+cap 의 이 기기 시각 HH:MM."""
+    return PHASE_LINE % (brief(rows), time.strftime("%H:%M", time.localtime(began + cap)), cap, hint)
+
+
+def until_done(agent, sid, claude, cancelled, relabel=None, hint=FORCE_HINT):
     """쉼 뒤(claude — 그때의 Claude 상태) 살아 있는 일이 끝날 때까지 POLL 마다(상한 안). 일이 끝나면 세션이 그 알림으로 턴을 돌 수 있어
     다시 쉼(rest.until_rest)도 기다린다. (work 꼴 결과, 그 뒤 Claude 상태). cancelled() 가 참이 되면 Claude 상태 대신 None.
-    이미 내려갔거나 일이 없으면 바로 돌아온다."""
+    이미 내려갔거나 일이 없으면 바로 돌아온다.
+    relabel(<한 줄>): 미루기 시작할 때와 일 목록의 짧은 꼴이 바뀔 때 단계 한 줄(phase_line, 끝에 hint)을 표시에 갈아 적게 부른다
+    (flow.wait_and_stop — 같은 pid 로 stopping 을 다시 적는다). 못 적어도(Stop) 기다림은 그대로 간다 — 보이기만 하는 일이다."""
     began = time.time()
     cap = limit()
     if claude == "absent":
         return _result(0, [], None, cap), claude
     rows, unknown = running(agent, sid)
     waited = bool(rows)
+    shown_brief = None
     while rows and time.time() - began < cap:
+        if relabel is not None and brief(rows) != shown_brief:
+            shown_brief = brief(rows)
+            try:
+                relabel(phase_line(rows, began, cap, hint))
+            except Stop:
+                pass
         time.sleep(tuning.seconds(rest.POLL))
         claude = rest.until_rest(agent, sid, cancelled)
         if claude is None:

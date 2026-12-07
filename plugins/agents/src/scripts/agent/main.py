@@ -44,31 +44,55 @@ SCRIPTS = os.path.dirname(HERE)  # src/scripts — 플러그인 공용 libs 와 
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.path.realpath(HERE)]
 sys.path.insert(0, SCRIPTS)
 
-from agent.commands import adopt, ask_gate, config, discard, fetch, fill, info, look, move, notify, parent, reach, remove, restart, restore, rotate, send, start, state, stop  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
-COMMANDS = {
-    "start": start.main,
-    "stop": stop.main,
-    "restart": restart.main,
-    "remove": remove.main,
-    "discard": discard.main,
-    "state": state.main,
-    "info": info.main,
-    "send": send.main,
-    "parent": parent.main,
-    "rotate": rotate.main,
-    "fetch": fetch.main,
-    "reach": reach.main,
-    "move": move.main,
-    "restore": restore.main,
-    "adopt": adopt.main,
-    "fill": fill.main,
-    "config": config.main,
-    "ask-gate": ask_gate.main,
-    "look": look.main,
-    "notify": notify.main,
-}
+COMMANDS = ("start", "stop", "restart", "remove", "discard", "state", "info", "send", "parent", "rotate", "fetch",
+            "reach", "move", "restore", "adopt", "fill", "config", "ask-gate", "look", "notify")
+
+
+def command(name):
+    """그 명령의 main — 부를 명령 하나만 불러온다(입구를 부를 때마다 모든 명령을 불러오지 않게)."""
+    if name == "start":
+        from agent.commands import start as module
+    elif name == "stop":
+        from agent.commands import stop as module
+    elif name == "restart":
+        from agent.commands import restart as module
+    elif name == "remove":
+        from agent.commands import remove as module
+    elif name == "discard":
+        from agent.commands import discard as module
+    elif name == "state":
+        from agent.commands import state as module
+    elif name == "info":
+        from agent.commands import info as module
+    elif name == "send":
+        from agent.commands import send as module
+    elif name == "parent":
+        from agent.commands import parent as module
+    elif name == "rotate":
+        from agent.commands import rotate as module
+    elif name == "fetch":
+        from agent.commands import fetch as module
+    elif name == "reach":
+        from agent.commands import reach as module
+    elif name == "move":
+        from agent.commands import move as module
+    elif name == "restore":
+        from agent.commands import restore as module
+    elif name == "adopt":
+        from agent.commands import adopt as module
+    elif name == "fill":
+        from agent.commands import fill as module
+    elif name == "config":
+        from agent.commands import config as module
+    elif name == "ask-gate":
+        from agent.commands import ask_gate as module
+    elif name == "look":
+        from agent.commands import look as module
+    elif name == "notify":
+        from agent.commands import notify as module
+    return module.main
 
 
 def main(argv):
@@ -76,7 +100,7 @@ def main(argv):
         sys.stderr.write("쓰는 법: main.py {%s} …\n" % ",".join(COMMANDS))
         return 2
     try:
-        return COMMANDS[argv[0]](argv[1:])
+        return command(argv[0])(argv[1:])
     except Stop as stop_:
         sys.stderr.write("agent: %s\n" % stop_)
         return 2

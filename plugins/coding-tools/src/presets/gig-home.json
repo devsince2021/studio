@@ -1,6 +1,6 @@
 {
   "about": "다른 기기에서 긱이 쓸 Claude 홈에 처음 한 번 두는 파일(gig home — 없는 파일만, 있으면 손대지 않는다). 같은 기기의 긱은 리드의 홈을 같이 쓰므로 쓰지 않는다. 긱의 모델·금지 목록·훅은 띄울 때 --settings 로 얹는다(여기 두지 않는다).",
-  ".claude.json": {"hasCompletedOnboarding": true},
+  ".claude.json": {"hasCompletedOnboarding": true, "hasSeenAutoDefaultNudge": true},
   "settings.json": {"skipDangerousModePermissionPrompt": true, "crossSessionInbound": "accept",
                     "promptSuggestionEnabled": false, "cleanupPeriodDays": 36500}
 }

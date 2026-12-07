@@ -3,7 +3,8 @@
 이어 띄우기(start 의 이어 띄움·restart·rotate, 기다림 스크립트가 이어 가는 길 모두 launch 를 지난다)는 띄우기 전에
 agent-home `transcript` 로 그 세션의 대화 기록이 있는지 본다. 없으면(첫 지시 없이 띄워 대화가 한 번도 없었다)
 `--resume` 이 "No conversation found" 로 끝나므로, 옛 세션을 거두고(retire — 띄움 스크립트·탭 닫기, 그 세션 기록 지우기)
-새 세션 id 로 새 대화를 띄운다. 토큰 값은 agent-auth pick 의 출력에서 받아 worker-thread 표준 입력으로만 넘긴다.
+새 세션 id 로 새 대화를 띄운다. 띄우기 직전(새 대화·이어 띄우기 모두)에는 홈 .claude.json 에 프리셋 칸의 빠진 꼭대기 열쇠만
+채운다(agent-home claude-json — 실패해도 띄우고 notices 에 한 줄). 토큰 값은 agent-auth pick 의 출력에서 받아 worker-thread 표준 입력으로만 넘긴다.
 
 살핌 프로세스(에이전트는 자기 자신을 스스로 살핀다): 에이전트마다 하나. 돌리는 틀은 scheduler 패키지이고, 여기는
 그 명령 줄(agent look — 처음 한 번·간격마다·끝날 때)을 건넨다(watch_args). 붙이기(attach)는 살아 있는 것이 없을 때만, 갈아 태우기
@@ -41,16 +42,22 @@ WATCH_TERM = "SIGTERM 을 받았다(stop·discard·remove, restart·rotate 의 �
 NO_WATCH = {"pid": None, "alive": False, "every": None}
 ATTACH_FAILED = "살핌 프로세스를 붙이지 못했다 — %s"
 RENEW_FAILED = "살핌 프로세스를 지금 코드로 갈지 못했다(떠 있던 것 그대로) — %s"
+STATE_FAILED = "띄우기 전 홈 .claude.json 의 빠진 열쇠를 채우지 못했다(그대로 띄움) — %s"
 # 갈아 태우며 내린 옛 살핌이 CANCEL_WAIT 안에 끝나지 않았다 — 하던 한 번 보기가 그 뒤에 기다림을 걸 수 있어
 # 부른 명령(restart·rotate)은 판정하지 않고 멈춘다(이미 내리는 중과 같은 꼴 — Stop, 종료 2). 새 살핌은 붙인 뒤에 멈춘다.
 RENEW_LATE = ("옛 살핌 프로세스(pid %d)가 %g초 안에 끝나지 않았다 — 하던 한 번 보기가 기다림을 걸고 있을 수 있어 겹쳐 걸지 않고 "
               "멈춘다(새 살핌은 붙였다). 잠시 뒤 state 로 보고 다시 부른다")
 
 
+_model = []  # agent-home model 을 한 번 읽은 값
+
+
 def launch_model(override=None):
     """띄울 모델: override(agent start --model), 없으면 agent-home 설정의 model(`agent-home model`).
     fable 을 담으면(대소문자 무시) 띄우기 전에 멈춘다 — 그 밖(opus·sonnet·haiku·전체 모델 id)은 통과."""
-    value = override if override is not None else packages.ok("agent-home", ["model"])["model"]
+    if override is None and not _model:
+        _model.append(packages.ok("agent-home", ["model"])["model"])  # 설정 읽기 — 한 명령 안에서는 한 번만 묻는다
+    value = override if override is not None else _model[0]
     value = (value or "").strip()
     if not value:
         raise Stop("띄울 모델이 비었다 — 작업 쓰레드는 늘 --model 을 박아 띄운다")
@@ -112,6 +119,7 @@ def launch(agent, sid, resume, model, token_name=None, terminal=None, prompt=Non
         up = parent.peek(agent, agent.notes)  # 그 세션의 부모 이름 — 다른 축이 STUDIO_SEND 로 부모에게 보낼 받는 쪽
         if up and up.get("name"):
             args += ["--env", "%s=%s" % (PARENT_ENV, up["name"])]
+        fill_state(agent)
         got = agent.thread(*args, stdin=secret + "\n")
         del secret
         agent.notes.extend(t for t in got.get("notices") or [] if t not in agent.notes)
@@ -135,6 +143,15 @@ def launch(agent, sid, resume, model, token_name=None, terminal=None, prompt=Non
             "state": seen["state"], "anchor": got.get("anchor"), "worktree": got.get("worktree"),
             "replaced": got.get("replaced"), "replaced_reason": got.get("replaced_reason"), "fresh": FRESH if old_sid else None, "old_session_id": old_sid,
             "old_tab": old_tab or got.get("old_tab")}
+
+
+def fill_state(agent):
+    """띄우기 직전 — 홈 .claude.json 에 프리셋 칸의 빠진 꼭대기 열쇠만(agent-home claude-json: 1회 안내 창에 세션이 멈추지 않게,
+    있는 홈도). 실패는 띄우기를 막지 않고 agent.notes 에 한 줄."""
+    try:
+        agent.home("claude-json")
+    except Stop as stop:
+        agent.notes.append(STATE_FAILED % packages.one_line(stop))
 
 
 def undo_launch(agent, sid, home, tab):

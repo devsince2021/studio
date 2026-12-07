@@ -423,6 +423,93 @@ class ProtectTest(Env):
 
 # ── 규칙 0·합치기·꼴 ──────────────────────────────────────────────────────────────
 
+class SubcommandTest(Env):
+    """deny.sub — 하위 명령을 앞 옵션을 건너뛰고 맞춘다(git 은 값을 받는 전역 옵션 -C·-c·--git-dir 등도)."""
+
+    def made(self, body):
+        rules, problems = cmdrules.merge([{"name": "no-push", "deny": body, "message": "밀지 않는다"}], [], {})
+        self.assertEqual(problems, [])
+        return rules
+
+    def test_git_push_in_every_form_is_blocked(self):
+        rules = self.made({"names": ["git"], "sub": ["push"]})
+        for cmd in ("git push", "git push origin main", "git -C /x/y push", "git -c k=v push -f", "/usr/bin/git push",
+                    "git --git-dir=/x/.git push", "git --no-pager -C x push", "cd x && git push", "sh -c 'git push'",
+                    "git -c alias.p=push p", "git -c ALIAS.x=push x"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("밀지 않는다", self.r(cmd, rules) or "")
+        for cmd in ("git commit -m push", "git log --grep push", "git -C push status", "git status", "echo git push",
+                    "git pushx", "gitx push", "ssh far 'git push'"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, rules))
+
+    def test_args_after_the_subcommand(self):
+        rules = self.made({"names": ["git"], "sub": ["push"], "args": r"(^|\s)(-f|--force)(\s|$)"})
+        self.assertIsNotNone(self.r("git -C x push -f origin", rules))
+        self.assertIsNone(self.r("git -C x push origin", rules))
+        self.assertIsNone(self.r("git -c f=-f push origin", rules))
+
+    def test_other_names_take_the_first_non_option_word(self):
+        rules = self.made({"names": ["tool"], "sub": ["publish", "release"]})
+        self.assertIsNotNone(self.r("tool -v publish x", rules))
+        self.assertIsNotNone(self.r("tool release", rules))
+        self.assertIsNone(self.r("tool build publish", rules))
+
+    def test_unreadable_command_sees_the_subcommand_word(self):
+        rules = self.made({"names": ["git"], "sub": ["push"]})
+        self.assertIsNotNone(self.r("git -C x push 'oops", rules))
+        self.assertIsNone(self.r("git status 'oops", rules))
+
+    def test_bad_sub_is_dropped(self):
+        for sub in ("push", [], ["a b"], [1]):
+            rules, problems = cmdrules.merge([{"name": "x", "deny": {"names": ["git"], "sub": sub}, "message": "m"}], [], {})
+            self.assertEqual(rules, [], sub)
+            self.assertIn("deny.sub", " ".join(problems))
+
+
+class DenyScriptsTest(Env):
+    """deny 칸 `scripts`(기본 true) — false 면 디스크 스크립트 파일 본문에서 나온 명령(in_file)은 그 규칙이 보지 않는다. 믿는
+    검사 스크립트가 안에서 push 해도, push 를 막는 세션이 그 스크립트를 돌릴 수 있게. 에이전트가 명령 글에 쓴 것은 계속 막는다."""
+
+    def made(self, **extra):
+        raw = {"name": "no-push", "deny": {"names": ["git"], "sub": ["push"]}, "message": "밀지 않는다"}
+        raw.update(extra)
+        rules, problems = cmdrules.merge([raw], [], {})
+        self.assertEqual(problems, [])
+        return rules
+
+    def setUp(self):
+        super().setUp()
+        path = os.path.join(self.cwd, "verify.sh")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nREPO=\"$1\"\ngit -C \"$REPO\" push origin HEAD\n")
+        os.chmod(path, 0o755)
+
+    def test_default_still_sees_inside_scripts(self):
+        rules = self.made()
+        for cmd in ("sh ./verify.sh /x", "./verify.sh /x", "zsh ~/tools/run-lock.sh t sh ./verify.sh /x"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("밀지 않는다", self.r(cmd, rules) or "")
+
+    def test_scripts_false_skips_commands_from_script_files(self):
+        rules = self.made(scripts=False)
+        for cmd in ("sh ./verify.sh /x", "./verify.sh /x", "zsh ~/tools/run-lock.sh t sh ./verify.sh /x"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, rules))
+        for cmd in ("git push", "git -C /x push origin", "sh -c 'git push'", "sh <<'E'\ngit push\nE",
+                    "cat > ./made.sh <<'E'\ngit push\nE\nsh ./made.sh", "sh ./verify.sh /x && git push"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("밀지 않는다", self.r(cmd, rules) or "")
+
+    def test_bad_scripts_value_and_other_kinds(self):
+        rules, problems = cmdrules.merge([{"name": "x", "deny": {"names": ["git"]}, "scripts": "no", "message": "m"}], [], {})
+        self.assertIn("scripts", " ".join(problems))
+        self.assertIsNotNone(self.r("sh ./verify.sh /x", rules))  # 틀린 값은 기본(스크립트 안도 봄)
+        rules, problems = cmdrules.merge([{"name": "y", "glob-dotdot": {}, "scripts": False, "message": "m"}], [], {})
+        self.assertEqual(len(rules), 1)
+        self.assertIn("scripts 는 deny 만", " ".join(problems))
+
+
 def git(where, *args):
     subprocess.run(["git", "-C", where] + list(args), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
@@ -548,6 +635,63 @@ class HookTest(Env):
         self.assertEqual(done.returncode, 2)
         self.assertIn("끄지 않는다", done.stderr)
         self.assertEqual(self.hook("ls").returncode, 0)
+
+    def test_rules_scoped_to_agents_and_homes(self):
+        """agents(STUDIO_AGENT 이름)·homes(세션 홈 CLAUDE_CONFIG_DIR, 없으면 ~/.claude) 가운데 하나라도 맞는 세션에만 건다."""
+        lead = os.path.join(self.repo, "mod", ".agents", "home", "claude")
+        os.makedirs(lead)
+        self.project({"rules": [{"name": "no-push", "deny": {"names": ["git"], "sub": ["push"]}, "message": "밀지 않는다",
+                                 "agents": ["lead-a"], "homes": ["mod/.agents/home/claude"]}]})
+        for env, blocked in (({}, False), ({"STUDIO_AGENT": "lead-a"}, True), ({"STUDIO_AGENT": "lead-b"}, False),
+                             ({"CLAUDE_CONFIG_DIR": lead}, True), ({"CLAUDE_CONFIG_DIR": lead + "/"}, True),
+                             ({"CLAUDE_CONFIG_DIR": os.path.join(self.tmp, "other")}, False)):
+            with self.subTest(env=env):
+                self.env.pop("STUDIO_AGENT", None)
+                self.env.pop("CLAUDE_CONFIG_DIR", None)
+                self.env.update(env)
+                done = self.hook("git -C x push")
+                self.assertEqual(done.returncode, 2 if blocked else 0, done.stderr)
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
+        self.env.pop("STUDIO_AGENT", None)
+        code, report = self.check()
+        self.assertEqual((code, report["active"]), (0, []))
+        self.assertEqual(report["elsewhere"], [{"name": "no-push", "kind": "deny", "source": "project",
+                                                "agents": ["lead-a"], "homes": [os.path.realpath(lead)]}])
+        self.env["STUDIO_AGENT"] = "lead-a"
+        code, report = self.check()
+        self.assertEqual([r["name"] for r in report["active"]], ["no-push"])
+
+    def test_deny_scripts_false_hook_and_check(self):
+        """deny 칸 scripts:false — 훅은 디스크 스크립트 안 push 를 두고 직접 쓴 push 는 막는다, config check 는 그 칸을 안다."""
+        with open(os.path.join(self.repo, "verify.sh"), "w") as f:
+            f.write("#!/bin/sh\ngit -C \"$1\" push origin HEAD\n")
+        rule = {"name": "no-push", "deny": {"names": ["git"], "sub": ["push"]}, "message": "밀지 않는다"}
+        self.project({"rules": [rule]})
+        self.assertEqual(self.hook("sh ./verify.sh /x").returncode, 2)
+        self.project({"rules": [dict(rule, scripts=False)]})
+        done = self.hook("sh ./verify.sh /x")
+        self.assertEqual((done.returncode, done.stderr), (0, ""))
+        self.assertEqual(self.hook("git -C /x push").returncode, 2)
+        code, report = self.check()
+        self.assertEqual((code, report["problems"]), (0, []))
+        self.assertEqual(report["active"], [{"name": "no-push", "kind": "deny", "source": "project", "scripts": False}])
+
+    def test_machine_home_scope_and_bad_scope(self):
+        home = os.path.join(self.tmp, "lead-home")
+        self.machine({"paths": {"lead": home}, "rules": [
+            {"name": "a", "deny": {"names": ["git"], "sub": ["push"]}, "homes": ["@lead"], "message": "기기 몫"},
+            {"name": "b", "deny": {"names": ["ls"]}, "agents": "x", "message": "꼴 틀림"},
+            {"name": "c", "deny": {"names": ["ls"]}, "homes": ["rel/home"], "message": "꼴 틀림"}]})
+        self.env["CLAUDE_CONFIG_DIR"] = home
+        done = self.hook("git push")
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertIn("기기 몫", done.stderr)
+        self.assertEqual(self.hook("ls").returncode, 0)
+        code, report = self.check()
+        problems = " ".join(report["problems"])
+        self.assertEqual(code, 1)
+        self.assertIn("agents", problems)
+        self.assertIn("homes", problems)
 
     def test_unless_only_from_command_shell(self):
         """예외 표지는 명령의 셸 변수로만 본다 — 훅 프로세스 환경의 같은 값은 보지 않는다(지금 orca 판정과 같다)."""
@@ -1158,6 +1302,307 @@ class BareVarRmTest(Env):
                 self.assertIsNone(self.b(cmd), cmd)
 
 
+BUILD_MSG = "빌드는 잠금 안에서 돈다 — `zsh ~/tools/run-lock.sh <이름> ./gradlew …`."
+
+
+def build_rule(**wrap):
+    body = {"names": ["gradlew", "gradle"], "except": ["--version", "-v"], "with": "@lock_script"}
+    body.update(wrap)
+    return {"name": "build-lock", "wrap": body, "message": BUILD_MSG}
+
+
+class NameWrapTest(Env):
+    """wrap 의 이름 목록 꼴 — 이름이 맞는 명령은 `with` 로 감쌌을 때만, `except` 인자가 있으면 그냥 통과."""
+
+    BLOCKED = ("./gradlew test", "gradle build", "/x/y/gradlew check", "gradlew", "cd a && ./gradlew test",
+               "sh -c './gradlew test'", "nohup ./gradlew test &", "echo $(./gradlew test)", f"{QUIET} n ./gradlew test",
+               "env A=1 ./gradlew test", "./gradlew test --version-check")
+    PASSED = ("./gradlew --version", "gradle -v", "./gradlew -q --version", f"{LOCK} t ./gradlew test",
+              f"{LOCK} t gradle build", "ssh machine-b './gradlew test'", "echo ./gradlew test", "ls gradlew",
+              "cat ./gradlew", "git add gradlew", "ls")
+
+    def setUp(self):
+        super().setUp()
+        self.wrap_rules, problems = cmdrules.merge([build_rule()], [], self.paths)
+        self.assertEqual(problems, [])
+
+    def test_blocked(self):
+        for cmd in self.BLOCKED:
+            with self.subTest(cmd=cmd):
+                why = self.r(cmd, self.wrap_rules)
+                self.assertIsNotNone(why, cmd)
+                self.assertIn("명령 규칙 build-lock: 감싸지 않은", why)
+                self.assertIn(BUILD_MSG, why)
+
+    def test_passed(self):
+        for cmd in self.PASSED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, self.wrap_rules), cmd)
+
+    def test_old_kind_still_works_beside(self):
+        rules, problems = cmdrules.merge(project_rules()["rules"] + [build_rule()], [], self.paths)
+        self.assertEqual(problems, [])
+        self.assertIn("unit-lock-pytest", self.r("pytest tests/", rules))
+        self.assertIsNone(self.r(f"{LOCK} t pytest tests/", rules))
+        self.assertIn("build-lock", self.r("./gradlew test", rules))
+        self.assertIn("gradle-daemon-stop", self.r("./gradlew --stop", rules))
+        self.assertIsNone(self.r(f"{LOCK} t ./gradlew test", rules))
+
+    def test_except_is_optional(self):
+        rules, problems = cmdrules.merge([build_rule(**{"except": []})], [], self.paths)
+        self.assertEqual(problems, [])
+        self.assertIsNotNone(self.r("./gradlew --version", rules))
+        body = build_rule()
+        del body["wrap"]["except"]
+        rules, problems = cmdrules.merge([body], [], self.paths)
+        self.assertEqual(problems, [])
+        self.assertIsNotNone(self.r("./gradlew --version", rules))
+
+    def test_bad_forms_are_dropped(self):
+        both = build_rule(kind="pytest-wide")
+        neither = {"name": "neither", "wrap": {"with": "@lock_script"}, "message": "m"}
+        slash = build_rule(names=["./gradlew"])
+        empty = build_rule(names=[])
+        bad_except = build_rule(**{"except": "--version"})
+        for raw in (both, neither, slash, empty, bad_except):
+            with self.subTest(raw=raw):
+                rules, problems = cmdrules.merge([raw], [], self.paths)
+                self.assertEqual(rules, [])
+                self.assertTrue(problems)
+        rules, problems = cmdrules.merge([build_rule(typo=1)], [], self.paths)
+        self.assertEqual(len(rules), 1)
+        self.assertIn("wrap.typo", " ".join(problems))
+
+    def test_relative_wrapper_in_project_rules(self):
+        """프로젝트 규칙의 상대 `with` 는 그 규칙 파일이 든 저장소 꼭대기 기준 — 작업 경로마다 제 사본을 믿는다."""
+        top = os.path.join(self.tmp, "top")
+        os.makedirs(os.path.join(top, "tools"))
+        script = os.path.join(top, "tools", "lock.sh")
+        with open(script, "w") as f:
+            f.write("#!/bin/sh\nexec \"$@\"\n")
+        rules, problems = cmdrules.merge([build_rule(**{"with": "tools/lock.sh"})], [], {}, top=top)
+        self.assertEqual(problems, [])
+        self.assertEqual(rules[0]["with"], os.path.realpath(script))
+        self.assertIsNone(cmdrules.judge("sh tools/lock.sh t ./gradlew test", top, rules))
+        self.assertIsNotNone(cmdrules.judge("./gradlew test", top, rules))
+        rules, problems = cmdrules.merge([], [build_rule(**{"with": "tools/lock.sh"})], {}, top=top)
+        self.assertEqual(rules, [])
+        self.assertIn("tools/lock.sh", " ".join(problems))
+
+    def test_missing_wrapper_value_skips(self):
+        rules, problems = cmdrules.merge([build_rule()], [], {})
+        self.assertEqual(rules, [])
+        self.assertIn("lock_script", " ".join(problems))
+
+    def test_unreadable(self):
+        self.assertIn("build-lock", self.r("./gradlew test 'x", self.wrap_rules))
+        self.assertIsNone(self.r(f"{LOCK} t ./gradlew test 'x", self.wrap_rules))
+        self.assertIsNone(self.r("./gradlew --version 'x", self.wrap_rules))
+        self.assertIsNone(self.r("echo 'x", self.wrap_rules))
+
+
+DOTDOT_MSG = "글롭 뒤 `..` 는 쓰지 않는다 — 펼친 뒤에야 경로가 정해진다. 실제 경로를 쓴다."
+
+
+class GlobDotdotTest(Env):
+    """glob-dotdot — 글롭 글자(따옴표·`\\` 밖) 뒤에 `..` 마디가 오는 낱말을 막는다. 규칙이 있을 때만(켜고 끄기 = 규칙을 두고 빼기)."""
+
+    BLOCKED = ("ls backend/*/../x", "cat a/b?/../c", "ls x/[ab]/../y", "ls a/* && ls b/*/..", "echo $(ls a/*/../b)",
+               "ls a/*/../../b", "ls ./*/.. ", 'ls "a"/*/../b')
+    PASSED = ("ls ../*", "ls ../../a/*", "echo {1..3}", "ls 'a*/../b'", 'ls "a/*/../b"', "ls a\\*/../b", "ls a*..b",
+              "ls a/*/..b", "cat <<'EOF'\nls a/*/../b\nEOF", "ls # a/*/../b", "echo ${x:-*}/../y", "echo $((2*3))/../y",
+              "ls", "cd .. && ls *")
+
+    def setUp(self):
+        super().setUp()
+        self.dot_rules, problems = cmdrules.merge([{"name": "glob-dotdot", "glob-dotdot": {}, "message": DOTDOT_MSG}], [],
+                                                  self.paths)
+        self.assertEqual(problems, [])
+
+    def test_blocked(self):
+        for cmd in self.BLOCKED:
+            with self.subTest(cmd=cmd):
+                why = self.r(cmd, self.dot_rules)
+                self.assertIsNotNone(why, cmd)
+                self.assertIn("명령 규칙 glob-dotdot:", why)
+                self.assertIn(DOTDOT_MSG, why)
+        self.assertIn("backend/*/../x", self.r("ls backend/*/../x", self.dot_rules))
+
+    def test_passed(self):
+        for cmd in self.PASSED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, self.dot_rules), cmd)
+
+    def test_off_without_rule(self):
+        self.assertIsNone(self.r("ls backend/*/../x"))
+
+    def test_unreadable(self):
+        self.assertIsNotNone(self.r("ls a/*/../b 'x", self.dot_rules))
+        self.assertIsNone(self.r("ls a/* 'x", self.dot_rules))
+
+    def test_bad_form(self):
+        for body in ([], {"typo": 1}):
+            with self.subTest(body=body):
+                rules, problems = cmdrules.merge([{"name": "g", "glob-dotdot": body, "message": "m"}], [], {})
+                self.assertEqual(len(rules), 1 if isinstance(body, dict) else 0)
+                self.assertTrue(problems)
+
+
+DENY_MSG = "세션 권한(permissions.deny)이 막은 자리다 — 셸로 돌아 읽거나 쓰지 않는다."
+
+
+class SettingsDenyTest(Env):
+    """settings-deny — 세션 홈·프로젝트 설정의 permissions.deny 의 Read·Edit·Write 규칙이 잡는 경로를 셸로 읽거나 쓰면 막는다."""
+
+    def setUp(self):
+        super().setUp()
+        saved = os.environ.get("CLAUDE_CONFIG_DIR")
+        self.addCleanup(lambda: os.environ.__setitem__("CLAUDE_CONFIG_DIR", saved) if saved is not None
+                        else os.environ.pop("CLAUDE_CONFIG_DIR", None))
+        self.config = os.path.join(self.tmp, "session-home")
+        os.makedirs(self.config)
+        os.environ["CLAUDE_CONFIG_DIR"] = self.config
+        t = self.tmp
+        for rel in ("secret/a.txt", "locked/b", "z/k.txt", "z/y/k.txt", "work/ok.txt", "work/.env", "work/data/x",
+                    "home/notes/n.txt", "home/notes/n.md", "secretive/x"):
+            path = os.path.join(t, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write("x\n")
+        self.home_settings = os.path.join(self.config, "settings.json")
+        self.write(self.home_settings, ["Read(/%s/secret/**)" % t, "Edit(%s/locked/**)" % t, "Write(~/notes/*.txt)",
+                                        "Read(.env)", "Read(/%s/z/**/k.txt)" % t, "Bash(rm *)", "Read"])
+        self.project_settings = os.path.join(self.cwd, ".claude", "settings.local.json")
+        self.write(self.project_settings, ["Read(/data/**)"])
+        self.deny_rules = self.make({})
+
+    def write(self, path, deny):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"permissions": {"deny": deny}}, f)
+
+    def make(self, body):
+        rules, problems = cmdrules.merge([{"name": "settings-deny", "settings-deny": body, "message": DENY_MSG}], [],
+                                         self.paths)
+        self.assertEqual(problems, [])
+        return rules
+
+    def blocked(self):
+        t = self.tmp
+        return ("cat %s/secret/a.txt" % t, "head -n 3 %s/secret/a.txt" % t, "sed -n 1p %s/secret/a.txt" % t,
+                "grep x %s/secret/a.txt" % t, "grep -e x -- %s/secret/a.txt" % t, "cp %s/secret/a.txt /dev/null" % t,
+                "wc -l < %s/secret/a.txt" % t, "cat %s/secret/*" % t, "cat .env", "cd %s && cat secret/a.txt" % t,
+                "D=%s/secret; cat $D/a.txt" % t, "cat %s/z/k.txt" % t, "cat %s/z/y/k.txt" % t,
+                "cat %s/data/x" % self.cwd, "cat data/x", "sh %s/secret/a.txt" % t, "ls | cat %s/secret/a.txt" % t,
+                "echo x > %s/locked/b" % t, "echo x >> %s/locked/new" % t, "tee %s/locked/b < ok.txt" % t,
+                "cp ok.txt %s/locked/" % t, "mv ok.txt %s/locked/b" % t, "touch ~/notes/new.txt",
+                "sed -i s/a/b/ %s/locked/b" % t, "rm %s/locked/b" % t)
+
+    def passed(self):
+        t = self.tmp
+        return ("ls %s/secret" % t, "echo %s/secret/a.txt" % t, "cat ok.txt", "echo x > %s/other" % t,
+                "grep secret ok.txt", "grep %s/secret/a.txt ok.txt" % t, "cat %s/locked/b" % t,
+                "echo x > %s/secret/new" % t, "ssh m 'cat %s/secret/a.txt'" % t, "cat ~/notes/n.md", "cat .envrc",
+                "cat %s/secretive/x" % t, "cat %s/z/k.md" % t, "cat $UNKNOWN/a.txt", "ls", "git status")
+
+    def test_blocked(self):
+        for cmd in self.blocked():
+            with self.subTest(cmd=cmd):
+                why = self.r(cmd, self.deny_rules)
+                self.assertIsNotNone(why, cmd)
+                self.assertIn("명령 규칙 settings-deny:", why)
+                self.assertIn(DENY_MSG, why)
+
+    def test_passed(self):
+        for cmd in self.passed():
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, self.deny_rules), cmd)
+
+    def test_message_names_rule_and_file(self):
+        why = self.r("cat %s/secret/a.txt" % self.tmp, self.deny_rules)
+        self.assertIn("Read(/%s/secret/**)" % self.tmp, why)
+        self.assertIn(self.home_settings, why)
+        why = self.r("echo x > %s/locked/b" % self.tmp, self.deny_rules)
+        self.assertIn("Edit(%s/locked/**)" % self.tmp, why)
+        why = self.r("cat data/x", self.deny_rules)
+        self.assertIn("Read(/data/**)", why)
+        self.assertIn(self.project_settings, why)
+
+    def test_symlinked_form(self):
+        link = os.path.join(self.tmp, "link")
+        os.symlink(self.tmp, link)
+        self.assertIsNotNone(self.r("cat %s/secret/a.txt" % link, self.deny_rules))
+
+    @unittest.skipUnless(sys.platform == "darwin", "대소문자를 가리지 않는 파일 시스템")
+    def test_case_folded_on_darwin(self):
+        self.assertIsNotNone(self.r("cat %s/SECRET/a.txt" % self.tmp, self.deny_rules))
+
+    def test_kinds(self):
+        rules = self.make({"kinds": ["Edit"]})
+        self.assertIsNone(self.r("cat %s/secret/a.txt" % self.tmp, rules))
+        self.assertIsNotNone(self.r("echo x > %s/locked/b" % self.tmp, rules))
+        self.assertIsNone(self.r("touch ~/notes/new.txt", rules))
+
+    def test_extra_files(self):
+        extra = os.path.join(self.tmp, "extra.json")
+        self.write(extra, ["Read(/%s/secretive/**)" % self.tmp])
+        rules = self.make({"files": [extra]})
+        why = self.r("cat %s/secretive/x" % self.tmp, rules)
+        self.assertIn(extra, why)
+
+    def test_no_settings_no_block(self):
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "empty-home")
+        os.remove(self.project_settings)
+        self.assertIsNone(self.r("cat %s/secret/a.txt" % self.tmp, self.deny_rules))
+
+    def test_broken_settings_file_is_skipped(self):
+        with open(self.project_settings, "w") as f:
+            f.write("{")
+        self.assertIsNotNone(self.r("cat %s/secret/a.txt" % self.tmp, self.deny_rules))
+        self.assertIsNone(self.r("cat data/x", self.deny_rules))
+
+    def test_unreadable(self):
+        self.assertIsNotNone(self.r("cat %s/secret/a.txt 'x" % self.tmp, self.deny_rules))
+        self.assertIsNone(self.r("cat ok.txt 'x", self.deny_rules))
+
+    def test_bad_forms(self):
+        for body in ({"kinds": ["Bash"]}, {"kinds": "Read"}, {"kinds": []}, {"files": "x.json"}, {"files": ["rel.json"]}):
+            with self.subTest(body=body):
+                rules, problems = cmdrules.merge([{"name": "d", "settings-deny": body, "message": "m"}], [], {})
+                self.assertTrue(problems, body)
+
+
+class NewKindsHookTest(HookTest):
+    """새 꼴(이름 목록 wrap·glob-dotdot·settings-deny)이 훅 전체에서도 건다 — 프로젝트 규칙 파일의 상대 `with`."""
+
+    def test_hook(self):
+        os.makedirs(os.path.join(self.repo, "tools"))
+        with open(os.path.join(self.repo, "tools", "lock.sh"), "w") as f:
+            f.write("#!/bin/sh\nexec \"$@\"\n")
+        config = os.path.join(self.tmp, "session-home")
+        os.makedirs(config)
+        with open(os.path.join(config, "settings.json"), "w") as f:
+            json.dump({"permissions": {"deny": ["Read(//%s/secret/**)" % self.tmp]}}, f)
+        self.env["CLAUDE_CONFIG_DIR"] = config
+        self.project({"rules": [build_rule(**{"with": "tools/lock.sh"}),
+                                {"name": "glob-dotdot", "glob-dotdot": {}, "message": DOTDOT_MSG},
+                                {"name": "settings-deny", "settings-deny": {}, "message": DENY_MSG}]})
+        for cmd, why in (("./gradlew test", "build-lock"), ("ls a/*/../b", "glob-dotdot"),
+                         ("cat %s/secret/a.txt" % self.tmp, "settings-deny")):
+            with self.subTest(cmd=cmd):
+                done = self.hook(cmd)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("%s 명령 규칙 %s:" % (TAG, why), done.stderr)
+        for cmd in ("sh tools/lock.sh t ./gradlew test", "./gradlew --version", "ls ../*", "cat README"):
+            with self.subTest(cmd=cmd):
+                done = self.hook(cmd)
+                self.assertEqual((done.returncode, done.stderr), (0, ""), cmd)
+        code, report = self.check()
+        self.assertEqual(code, 0, report)
+        self.assertEqual([(r["name"], r["kind"]) for r in report["active"]],
+                         [("build-lock", "wrap"), ("glob-dotdot", "glob-dotdot"), ("settings-deny", "settings-deny")])
+
+
 class ReadmeExampleTest(Env):
     """command_rules README "예 — 규칙 셋" 의 규칙 파일이 꼴에 맞고 시험의 예시와 같은 판정을 낸다(문서가 어긋나지 않게)."""
 
@@ -1168,13 +1613,22 @@ class ReadmeExampleTest(Env):
         block = part.split("```json\n", 1)[1].split("```", 1)[0]
         rules, problems = cmdrules.merge(json.loads(block)["rules"], [], {"lock_script": "~/tools/run-lock.sh"})
         self.assertEqual(problems, [])
-        self.assertEqual(len(rules), 5)
+        self.assertEqual(len(rules), 8)
+        saved = os.environ.get("CLAUDE_CONFIG_DIR")
+        self.addCleanup(lambda: os.environ.__setitem__("CLAUDE_CONFIG_DIR", saved) if saved is not None
+                        else os.environ.pop("CLAUDE_CONFIG_DIR", None))
+        os.environ["CLAUDE_CONFIG_DIR"] = os.path.join(self.tmp, "session-home")
+        os.makedirs(os.environ["CLAUDE_CONFIG_DIR"])
+        with open(os.path.join(os.environ["CLAUDE_CONFIG_DIR"], "settings.json"), "w") as f:
+            json.dump({"permissions": {"deny": ["Read(//%s/secret/**)" % self.tmp]}}, f)
         for cmd in (SEND, "orca terminal --terminal t send", "./gradlew --stop", "ssh machine-b 'pkill -f GradleDaemon'",
-                    "pytest tests/", 'rm -rf "$RUN_LOCK_BASE/slot1"'):
+                    "pytest tests/", 'rm -rf "$RUN_LOCK_BASE/slot1"', "./gradlew test", f"{LOCK} t ./gradlew --stop",
+                    "ls backend/*/../x", "cat %s/secret/a" % self.tmp):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.r(cmd, rules), cmd)
         for cmd in ("orca terminal read --terminal send", f"ORCA_KEYS=1 {SEND}", f"ssh machine-b '{SEND}'",
-                    f"{LOCK} t pytest tests/", "echo './gradlew --stop'"):
+                    f"{LOCK} t pytest tests/", "echo './gradlew --stop'", "./gradlew --version", f"{LOCK} t ./gradlew test",
+                    "ls ../*", "ls %s/secret" % self.tmp):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(self.r(cmd, rules), cmd)
 

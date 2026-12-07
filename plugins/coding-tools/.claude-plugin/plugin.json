@@ -1,7 +1,7 @@
 {
   "name": "coding-tools",
   "description": "C축 — 작업할 때 쓰는 도구 상자. 코딩 작업 하나를 작업 흐름(coding-job: 요구 → 설계 → 설계 검토 → 시험·구현 → 코드 검토 → 반영 → 마무리 → 합치기)으로 리드와 일회성 긱이 나눠 돌고, 훅이 차례와 울타리를 지킨다. 스킬: coding-job.",
-  "version": "0.9.7",
+  "version": "0.9.15",
   "skills": "./src/skills",
   "hooks": "./src/hooks/hooks.json",
   "author": {

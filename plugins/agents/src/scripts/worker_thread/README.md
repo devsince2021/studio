@@ -38,8 +38,8 @@ JSON 배열. **앞머리 argv 뒤에 셸 한 줄을 붙여 실행하면 그 기�
 | `anchor` | (`open`이 `{anchor}`를 쓰면 꼭) 그 터미널에 **보이는 자리**의 목록을 내는 argv와 JSON 길(`rows`), 줄마다 자리 열쇠(`path`). orca는 `orca worktree list --limit 10000 --json`의 `result.worktrees[].path` — Orca 사이드바에 올리는 워크트리 |
 | `prepare` | (고를 수 있음, 없거나 `null`이면 할 것 없음 — tmux) 그 저장소에서 탭을 열 수 있게 하는 단계. `{root}`는 본 저장소 자리(준 자리가 든 git 저장소의 본 작업 경로). `check`가 종료 0이면 이미 됨(아무것도 안 한다 — 있는 등록의 설정도 바꾸지 않는다), 아니면 `register`를 차례로 돌리고 `notice`를 알린다. orca: `repo show --repo path:{root}` → 없으면 `repo add --path {root}`·`repo set --repo path:{root} --external-worktree-visibility hide`(새로 등록할 때만 바깥 작업 경로 숨김 — 아래 "닻"의 까닭) |
 | `tty` | (고를 수 있음, 없거나 `null`이면 "물을 길 없음") 손잡이로 그 탭의 tty 를 묻는 argv(`{handle}`) — 표준 출력 첫 줄이 `/dev/…` 경로, 빈 출력이면 탭이 이미 없다. 옛 탭을 닫기 전에 셸만 남았는지 볼 때, 터미널과 무관한 길(아래 "옛 탭 닫기")로 tty 를 모를 때만 쓴다. tmux: `has-session` 뒤 `display-message -p -t <손잡이> '#{pane_tty}'`(세션이 없으면 빈 출력). orca: `null` — 손잡이로 tty 를 얻는 명령을 확인하지 못했다 |
-| `worktree` | (고를 수 있음, 없거나 `null`이면 워크트리를 만들지 않는다 — tmux) 터미널이 관리하는 워크트리(Orca 사이드바에 실제 가지로 보이는 자리)를 만들고 치우는 argv. `create`는 `{root}`(본 저장소)·`{name}`·`{base}`(갈라질 가지)로 새 가지의 워크트리를 만들고, 그 JSON 출력의 `path` 길이 만든 자리. 가지 이름은 터미널이 정한다(Orca는 사용자 접두를 붙인 새 가지만 만든다 — 있는 가지를 꺼내는 길이 없다). `remove`는 `{worktree}`를 치운다(Orca는 꺼내 있던 가지도 지우려 한다 — 부르는 쪽은 지키려는 가지를 먼저 다른 자리로 옮긴다). orca: `orca worktree create --repo path:{root} --name {name} --base-branch {base} --setup skip --no-parent --json`(부르는 자리를 부모로 적지 않는다), `orca worktree rm --worktree path:{worktree} --json` |
-| `attached` | (고를 수 있음) 연 탭이 어디에 걸렸는지 보는 argv와 JSON 길, 줄마다 손잡이·orphaned·걸린 자리 열쇠. orca는 `orca terminal list --json`의 `result.terminals[]`(`handle`·`orphaned`·`worktreePath`). 없으면 확인하지 않는다(tmux) |
+| `worktree` | (고를 수 있음, 없거나 `null`이면 워크트리를 만들지 않는다 — tmux) 터미널이 관리하는 워크트리(Orca 사이드바에 실제 가지로 보이는 자리)를 만들고 치우는 argv. `create`는 `{root}`(본 저장소)·`{name}`·`{base}`(갈라질 가지)로 새 가지의 워크트리를 만들고, 그 JSON 출력의 `path` 길이 만든 자리. 가지 이름은 터미널이 정한다(Orca는 사용자 접두를 붙인 새 가지만 만든다 — 있는 가지를 꺼내는 길이 없다). `remove`는 `{worktree}`를 치운다(Orca는 꺼내 있던 가지도 지우려 한다 — 부르는 쪽은 지키려는 가지를 먼저 다른 자리로 옮긴다). orca: `orca worktree create --repo path:{root} --name {name} --base-branch {base} --setup skip --no-parent --json`(부르는 자리를 부모로 적지 않는다), `orca worktree rm --worktree path:{worktree} --json`. 고를 수 있는 `find`는 `{root}` 저장소의 관리 워크트리 목록 argv와 JSON 길(`rows`), 줄마다 자리(`path`)·가지(`branch`) 열쇠 — 만들기 전에 같은 이름이 이미 있는지 본다(터미널은 이름이 겹치면 다른 이름을 말없이 붙인다). orca: `orca worktree list --repo path:{root} --limit 10000 --json`의 `result.worktrees[]`(`path`·`branch`) |
+| `attached` | (고를 수 있음) 연 탭이 어디에 걸렸는지 보는 argv와 JSON 길, 줄마다 손잡이·orphaned·걸린 자리 열쇠, 고를 수 있는 제목 열쇠(`title` — 한 워크트리에 걸린 탭을 알릴 때). orca는 `orca terminal list --json`의 `result.terminals[]`(`handle`·`orphaned`·`worktreePath`·`title`). 없으면 확인하지 않는다(tmux) |
 
 - 있는 프리셋: `orca`(기본) — `orca terminal create --worktree path:<닻> --title <이름> --command <한 줄> --json`(한 줄은 Orca가 탭의 로그인 셸에 넣어 돌린다 — 셸은 닻에서 시작하고 띄움 스크립트가 `--folder`로 들어가 Claude를 띄운다), 손잡이 `result.terminal.handle`, 닫기 `orca terminal close --terminal <손잡이> --tab`. `tmux` — `tmux new-session -d -s <이름> -c <폴더> -P -F '#{session_id}' <한 줄>`(ssh로 들어가 실행하므로 tmux 세션 밖일 수 있어 새 분리 세션으로 연다), 손잡이는 세션 id(`$7` 꼴), 닫기는 세션이 남아 있을 때만 `tmux kill-session`.
 - **프리셋이 맡는 것은 열기와 닫기(와 그 둘을 돕는 읽기 — 보이는 자리·걸림·tty)뿐이다.** 터미널에 글을 쳐 넣는 명령(`orca terminal send`, `tmux send-keys` 등)은 두지 않는다. 글은 어느 터미널이든 `send`(소켓)로 보낸다.
@@ -76,9 +76,9 @@ Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 �
 
 그 기기에서 그 저장소에서 탭을 열 수 있게 준비한다(프리셋의 `prepare`). 결과: `{"terminal", "root": "<본 저장소>"|null, "prepared": "none"|"present"|"registered", "notices": [<글>…]}` — `registered`면 `notices`에 "Orca에 저장소를 등록했다(<자리>, 바깥 작업 경로 숨김)". 등록이 실패하거나 git 작업 경로가 아니면 멈춘다.
 
-### `worktree check|create|remove … [--terminal <프리셋>] --exec-prefix <JSON 배열>`
+### `worktree check|find|create|remove … [--terminal <프리셋>] --exec-prefix <JSON 배열>`
 
-터미널이 관리하는 워크트리를 다룬다(프리셋의 `worktree`). `check` → `{"terminal", "can": true|false}`(그 프리셋에 `worktree`가 있고 그 기기에 도구가 있는가). `create --path <저장소 안 자리> --name <이름> --base <가지>` → `{"terminal", "root": "<본 저장소>", "path": "<만든 워크트리>"}` — 만든 가지 이름은 돌려주지 않는다(부르는 쪽이 그 자리에서 git으로 읽는다). `remove --worktree <자리>` → `{"terminal", "removed": true}`. 프리셋에 `worktree`가 없으면(tmux) "워크트리를 만들지 않는다"로 멈춘다.
+터미널이 관리하는 워크트리를 다룬다(프리셋의 `worktree`). `check` → `{"terminal", "can": true|false}`(그 프리셋에 `worktree`가 있고 그 기기에 도구가 있는가). `find --path <저장소 안 자리> --name <이름>` → `{"terminal", "root", "checked": true|false, "found": null | {"path", "branch", "tabs": [{"handle", "title"}]}}` — 그 저장소에 자리의 끝 이름이 `<이름>`인 관리 워크트리가 이미 있으면 그 자리·가지(`refs/heads/`를 뗀 이름)·걸린 탭(orphaned 는 빼고). 본 작업 경로 자신은 셈하지 않는다. 프리셋에 `worktree.find`가 없으면 볼 길이 없어 `checked: false`. `create --path <저장소 안 자리> --name <이름> --base <가지>` → `{"terminal", "root": "<본 저장소>", "path": "<만든 워크트리>"}` — 만든 가지 이름은 돌려주지 않는다(부르는 쪽이 그 자리에서 git으로 읽는다). `remove --worktree <자리>` → `{"terminal", "removed": true}`. 프리셋에 `worktree`가 없으면(tmux) "워크트리를 만들지 않는다"로 멈춘다.
 
 ### `anchor --path <후보> [--path <후보> …] [--handle <옛 탭 손잡이>] [--terminal <프리셋>] --exec-prefix <JSON 배열>`
 
@@ -161,7 +161,7 @@ Claude에 SIGTERM을 보내 곱게 끝내고 끝날 때까지(최대 30초) 기�
 - resume: 띄움 스크립트가 Claude를 돌리는 중이다, 기다리는 띄움 스크립트가 5초 안에 토큰을 집어 가지 않았다(거둬들인다), 옛 탭이 보이지 않는데 `--anchor`가 없다(닫기 전에), 새 탭이 필요할 때 start와 같은 경우
 - anchor: 그 기기에 프리셋의 도구가 없다, 보이는 자리 목록을 읽지 못했다
 - prepare: 그 기기에 프리셋의 도구가 없다, 자리가 git 작업 경로가 아니다, 등록 명령이 실패했다
-- worktree: 프리셋에 `worktree`가 없다, 그 기기에 도구가 없다, `create`에 `--path`가 절대 경로가 아니거나 git 작업 경로가 아니다·`--name`이 한 낱말(영문·숫자·`.-_`)이 아니다·`--base`가 없다, 만드는 명령이 실패했거나 답에서 자리를 읽지 못했다, `remove`에 `--worktree`가 절대 경로가 아니거나 치우는 명령이 실패했다
+- worktree: 프리셋에 `worktree`가 없다(`find`는 멈추지 않고 `checked: false`), 그 기기에 도구가 없다, `find`에 `--path`가 git 작업 경로가 아니다·`--name`이 한 낱말이 아니다·목록을 읽지 못했다, `create`에 `--path`가 절대 경로가 아니거나 git 작업 경로가 아니다·`--name`이 한 낱말(영문·숫자·`.-_`)이 아니다·`--base`가 없다, 만드는 명령이 실패했거나 답에서 자리를 읽지 못했다, `remove`에 `--worktree`가 절대 경로가 아니거나 치우는 명령이 실패했다
 - send: 소켓에 쓰지 못했다
 - stop: 30초 안에 끝나지 않았다, `--pid`도 `--close-tab`도 없다, `--close-tab`에 `--home`·`--session-id`가 없다, 탭 닫기 인자를 `--close-tab` 없이 줬다, 모르는 프리셋(탭을 닫지 못한 것은 멈추지 않는다 — 위)
 - close: 띄움 스크립트가 5초 안에 끝나지 않았다(탭은 닫지 않는다). 탭을 닫지 못한 것은 멈추지 않는다(`notices`)

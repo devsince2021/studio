@@ -832,6 +832,29 @@ def worktree_check(runner, terminal):
     return {"terminal": terminal, "can": bool(preset.get("worktree")) and presets.has_tool(runner, preset)}
 
 
+def worktree_find(runner, path, name, terminal):
+    """path 가 든 저장소에 그 이름(자리의 끝 이름)의 관리 워크트리가 이미 있는지 — 있으면 터미널은 만들 때 다른 이름('<이름>-2')을
+    말없이 붙인다. {terminal, root, checked, found} — found 는 None 또는 {path, branch, tabs: [{handle, title}]}(걸린 탭).
+    본 작업 경로 자신은 셈하지 않는다. 프리셋에 worktree.find 가 없으면 볼 길이 없다(checked 거짓, found None)."""
+    path = _abs("--path", path)
+    if not name or not WORKTREE_NAME.match(name):
+        raise Stop("--name 은 영문·숫자·.-_ 로 된 한 낱말이어야 한다: %r" % name)
+    terminal, preset = presets.get(terminal)
+    root = _main_root(runner, path)
+    if root is None:
+        raise Stop("관리 워크트리를 찾지 못했다 — git 작업 경로가 아니다: %s" % path)
+    how = (preset.get("worktree") or {}).get("find")
+    if not how:
+        return {"terminal": terminal, "root": root, "checked": False, "found": None}
+    if not presets.has_tool(runner, preset):
+        raise Stop("이 기기에는 %s 가 없다(터미널 프리셋 %s 로 워크트리를 볼 수 없다)" % (preset["tool"], terminal))
+    for row in presets.managed(runner, how, root):
+        if row["path"] != root and os.path.basename(row["path"]) == name:
+            found = dict(row, tabs=presets.tabs_at(runner, preset, row["path"]))
+            return {"terminal": terminal, "root": root, "checked": True, "found": found}
+    return {"terminal": terminal, "root": root, "checked": True, "found": None}
+
+
 def worktree_create(runner, path, name, base, terminal):
     """path 가 든 저장소(본 작업 경로)에 터미널이 관리하는 워크트리를 base 에서 만든다 — 가지 이름은 터미널이 정한다.
     {terminal, root, path}. 만든 자리는 터미널의 답에서 읽는다(프리셋 worktree.path — JSON 열쇠 길). 못 하면 멈춘다."""

@@ -11,7 +11,8 @@ close(닫는 argv), 그리고 고를 수 있는 셋:
 - anchor: open 이 {anchor}(탭을 걸 자리)를 쓰면 꼭. {"list": argv, "rows": [JSON 길], "path": 열쇠} — 그 터미널에
   보이는 자리의 목록(orca 는 사이드바에 올리는 워크트리). 닻 후보의 git 꼭대기가 이 목록에 있어야 닻이 된다.
 - attached: 연 탭이 어딘가에 걸렸는지 보는 법. {"list": argv, "rows": [JSON 길], "handle": 열쇠, "orphaned": 열쇠,
-  "worktree": 열쇠} — 목록에서 그 손잡이의 줄을 찾아 orphaned 가 참이면 걸리지 않은 것.
+  "worktree": 열쇠, "title": 열쇠(고를 수 있음)} — 목록에서 그 손잡이의 줄을 찾아 orphaned 가 참이면 걸리지 않은 것.
+  같은 목록으로 한 워크트리에 걸린 탭들(손잡이·제목)도 본다(tabs_at).
 - prepare: 그 저장소에서 탭을 열 수 있게 하는 단계(orca 는 등록된 저장소에서만 탭을 열고 사이드바에 올린다) 또는 null.
   {"check": argv, "register": [argv, …], "notice": 글} — {root} 는 본 저장소 자리. check 가 종료 0 이면 이미 됨(아무것도
   안 한다 — 있는 설정을 바꾸지 않는다), 아니면 register 를 차례로 돌리고 notice 를 알린다(thread.prepare).
@@ -22,6 +23,8 @@ close(닫는 argv), 그리고 고를 수 있는 셋:
   {"create": argv, "path": [JSON 길], "remove": argv} — create 는 {root}(본 저장소)·{name}·{base}(갈라질 가지)로 새 가지의
   워크트리를 만들고(가지 이름은 터미널이 정한다), 그 JSON 출력의 path 길이 만든 자리. remove 는 {worktree} 를 치운다
   (thread.worktree_create·worktree_remove). 없으면 그 프리셋으로는 워크트리를 만들지 않는다.
+  고를 수 있는 find: {"list": argv, "rows": [JSON 길], "path": 열쇠, "branch": 열쇠} — {root} 저장소의 관리 워크트리 목록
+  (자리와 가지). 같은 이름의 관리 워크트리가 이미 있는지 볼 때 쓴다(thread.worktree_find). 없으면 볼 길이 없다.
 argv 의 {folder}·{anchor}·{title}·{command}·{handle}·{root}·{name}·{base}·{worktree} 를 값으로 바꾼다.
 """
 import json
@@ -126,6 +129,38 @@ def visible(runner, preset):
         raise Stop("터미널 프리셋이 {anchor} 를 쓰는데 anchor(보이는 자리 목록)가 없다")
     return set(os.path.normpath(row[how["path"]]) for row in _rows(runner, how, "보이는 자리")
                if isinstance(row.get(how["path"]), str))
+
+
+def managed(runner, how, root):
+    """그 저장소(root)의 관리 워크트리 목록(프리셋 worktree.find) — [{"path": 정규화한 절대 경로, "branch": 가지 또는 None}].
+    가지는 refs/heads/ 를 뗀 이름."""
+    out = []
+    for row in _rows(runner, dict(how, list=fill(how["list"], root=root)), "관리 워크트리"):
+        path = row.get(how["path"])
+        if not isinstance(path, str) or not os.path.isabs(path):
+            continue
+        branch = row.get(how.get("branch") or "")
+        if isinstance(branch, str) and branch:
+            branch = branch[len("refs/heads/"):] if branch.startswith("refs/heads/") else branch
+        else:
+            branch = None
+        out.append({"path": os.path.normpath(path), "branch": branch})
+    return out
+
+
+def tabs_at(runner, preset, worktree):
+    """그 워크트리에 걸린 탭들(orphaned 는 빼고) — [{"handle", "title"}]. 프리셋에 attached 가 없으면 볼 길이 없어 []."""
+    how = preset.get("attached")
+    if not how:
+        return []
+    out = []
+    for row in _rows(runner, how, "터미널"):
+        place = row.get(how["worktree"])
+        if row.get(how["orphaned"]) or not isinstance(place, str) or os.path.normpath(place) != worktree:
+            continue
+        title = row.get(how.get("title") or "")
+        out.append({"handle": row.get(how["handle"]), "title": title if isinstance(title, str) else None})
+    return out
 
 
 def tty_of(runner, preset, handle):

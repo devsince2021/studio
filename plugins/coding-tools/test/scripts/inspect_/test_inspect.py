@@ -204,10 +204,32 @@ class InspectTest(unittest.TestCase):
         self.commit("f1 done: 끝", {F + "/retro.md": "- R2 → doc.md\n"})
         got, checks = self.run_inspect()
         self.assertTrue(got["ok"], json.dumps(got, ensure_ascii=False))
-        self.commit("f1 fix: 지적 #3 고침", {"a.py": "a4"})
+        self.commit("f1 run: 지적 #3 고침", {"a.py": "a4"})
         self.commit("f1 done: 끝", {F + "/retro.md": "- R2 → doc.md\n"})
         _, checks = self.run_inspect()
-        self.assertIn("할 일에 없는 번호의 커밋이 있다: fix #3", checks[3]["problems"])
+        self.assertIn("할 일에 없는 번호의 커밋이 있다: run #3", checks[3]["problems"])
+
+    def test_free_text_number_outside_todo_steps_is_not_a_todo(self):
+        """할 일 번호는 규칙에서 todo 인 단계(test·run)의 제목에서만 읽는다. 다른 단계(req·plan·review·fix·done …) 제목의
+        자유글에 든 '#N' 은 할 일 번호가 아니다 — '할 일에 없는 번호' 로 끝 확인(셋째 검사)을 막지 않는다."""
+        steps = [
+            ("f1 req: 요구 — 앞선 흐름 #57 뒤를 잇는다", {F + "/requirements.md": "# r\n\n## 요구\n\n- R1. 하나\n- R2. 둘\n"}),
+            ("f1 plan: 설계 #9 반영", {F + "/plan.md": PLAN}),
+            ("f1 plan-review-ask: 맡김 #8", None),
+            ("f1 plan-review: 통과 #7", {F + "/plan-review.md": "## 지적\n\n- 없음\n"}),
+            ("f1 test: #1 시험", {"test_a.py": "t"}),
+            ("f1 run: #1 구현", {"a.py": "a"}),
+            ("f1 run: #2 문서", {"doc.md": "d"}),
+            ("f1 review: 지적 #4 하나", {F + "/review.md": "x", F + "/reviewers/behavior.md": "x",
+                                       F + "/reviewers/docs.md": "x"}),
+            ("f1 fix: 지적 #4 고침", {"a.py": "a2"}),
+            ("f1 done: 끝 #5", {F + "/retro.md": "- R2 → doc.md\n"}),
+        ]
+        for title, files in steps:
+            self.commit(title, files)
+        got, checks = self.run_inspect()
+        self.assertEqual(checks[3]["problems"], [])
+        self.assertTrue(got["ok"], json.dumps(got, ensure_ascii=False))
 
     def test_unchecked_todo_and_missing_run(self):
         self.good(skip=("run",))

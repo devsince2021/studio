@@ -22,13 +22,16 @@ def own_req(worktree, sha, folder, at=None):
 
 def commits(worktree, flow, folder, rules=None, rev="HEAD", since=None, at=None):
     """(커밋 [{sha,title,step,todos,time}] 오래된 것부터 — 제 req 를 못 찾으면 None, git 실패 글 또는 None).
-    rules(규칙 파일의 title·todo)를 주면 제목을 그 꼴로 읽어 단계·할 일 번호를 채우고, 안 주면 제목이 '<흐름> req:' 로
+    rules(규칙 파일의 title·todo·steps)를 주면 제목을 그 꼴로 읽어 단계·할 일 번호(todo 인 단계만)를 채우고, 안 주면 제목이 '<흐름> req:' 로
     시작하는 것만 req 로 본다(단계 칸은 req 만, todos 는 빈 목록). since 를 주면 since..rev 에서만 찾는다."""
     done = git(worktree, "log", "--format=%H%x1f%s%x1f%ct%x1e", ("%s..%s" % (since, rev)) if since else rev, at=at)
     if done.returncode != 0:
         return None, done.stderr.strip()
     title = re.compile(rules["title"]) if rules else None
     todo = re.compile(rules["todo"]) if rules else None
+    # 할 일 번호는 규칙에서 todo 인 단계(test·run — 제목 머리 '<흐름> <단계>: #N …')에서만 읽는다. 다른 단계 제목의 자유글에
+    # 든 '#N'(req 요구사항 제목의 앞선 흐름 번호 등)은 할 일 번호가 아니다 — 읽으면 끝 확인이 '할 일에 없는 번호' 로 막는다.
+    todo_steps = set(s["name"] for s in rules.get("steps", []) if s.get("todo")) if rules else set()
     out = []
     for record in done.stdout.split("\x1e"):
         record = record.strip("\n")
@@ -38,7 +41,7 @@ def commits(worktree, flow, folder, rules=None, rev="HEAD", since=None, at=None)
         if title:
             m = title.match(subject)
             step = m.group("step") if m and m.group("flow") == flow else None
-            todos = [int(n) for n in todo.findall(m.group("rest"))] if m and step else []
+            todos = [int(n) for n in todo.findall(m.group("rest"))] if m and step in todo_steps else []
         else:
             step = "req" if subject.startswith("%s req:" % flow) else None
             todos = []

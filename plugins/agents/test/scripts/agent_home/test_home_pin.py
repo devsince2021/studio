@@ -446,3 +446,97 @@ class FillProjectSettingsTest(RepoBase):
         self.assertTrue(any("lazy@market" in n and "켜지지 않았다" in n for n in got["notices"]), got["notices"])
         self.assertTrue(any("다시 띄운 뒤" in n for n in got["notices"]), got["notices"])  # one@kit-x 는 켜졌다
         self.assertEqual(self.fill("--studio-local", "--check")["plugins"], ["lazy@market"])  # 다음에도 빠짐으로 보인다
+
+
+class FillStateTest(RepoBase):
+    """fill·claude-json 이 홈 .claude.json 에 프리셋 .claude.json 칸의 빠진 꼭대기 열쇠만 더한다 — 있는 열쇠는 값이 달라도
+    덮지 않고, 파일이 없으면 프리셋 그대로, 더할 것이 없거나 check 면 쓰지 않는다. 열쇠 목록은 프리셋에서만 읽는다."""
+
+    run_ok = PinTest.run_ok
+    WANT = {"hasCompletedOnboarding": True, "seenOnce": True}
+
+    def setUp(self):
+        RepoBase.setUp(self)
+        with open(self.claude, "w") as f:
+            f.write(WRITING_CLAUDE)
+        with open(self.config_file) as f:
+            conf = json.load(f)
+        conf[".claude.json"] = dict(self.WANT)
+        with open(self.config_file, "w") as f:
+            json.dump(conf, f)
+        self.hand = os.path.join(self.top, "hand-home")
+        os.makedirs(self.hand)
+        self.path = os.path.join(self.hand, ".claude.json")
+
+    def put(self, value, mode=0o640):
+        with open(self.path, "w") as f:
+            f.write(value if isinstance(value, str) else json.dumps(value))
+        os.chmod(self.path, mode)
+
+    def fill(self, *extra):
+        return self.run_ok("fill", "--folder", self.root, "--exec-prefix", LOCAL, "--home", self.hand, *extra)
+
+    def leftovers(self):
+        return sorted(n for n in os.listdir(self.hand) if n.startswith(".claude.json."))
+
+    def test_fill_adds_only_the_missing_top_keys_and_keeps_the_rest(self):
+        self.put({"hasCompletedOnboarding": False, "projects": {"/x": {"hasTrustDialogAccepted": True}}, "n": 3})
+        got = self.fill()
+        self.assertEqual(got["claude_json"], {"path": self.path, "created": False, "added": ["seenOnce"]})
+        self.assertEqual(self.read_json(self.path), {"hasCompletedOnboarding": False, "seenOnce": True, "n": 3,
+                                                     "projects": {"/x": {"hasTrustDialogAccepted": True}}})
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o640)  # 권한 그대로
+        self.assertEqual(self.leftovers(), [])  # 백업·임시 파일을 남기지 않는다
+
+    def test_nothing_to_add_writes_nothing(self):
+        self.put({"hasCompletedOnboarding": False, "seenOnce": "kept"})
+        before = os.stat(self.path)
+        time.sleep(0.02)
+        got = self.fill()
+        self.assertEqual((got["claude_json"]["added"], got["claude_json"]["created"]), ([], False))
+        after = os.stat(self.path)
+        self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+        self.assertEqual(self.read_json(self.path), {"hasCompletedOnboarding": False, "seenOnce": "kept"})
+
+    def test_missing_file_gets_the_preset_as_it_is(self):
+        got = self.fill()
+        self.assertEqual((got["claude_json"]["created"], got["claude_json"]["added"]),
+                         (True, ["hasCompletedOnboarding", "seenOnce"]))
+        self.assertEqual(self.read_json(self.path), self.WANT)
+
+    def test_check_writes_nothing(self):
+        self.put({"hasCompletedOnboarding": True})
+        before = open(self.path).read()
+        got = self.fill("--check")
+        self.assertEqual(got["claude_json"]["added"], ["seenOnce"])
+        self.assertEqual(open(self.path).read(), before)
+        os.remove(self.path)
+        got = self.run_ok("claude-json", "--folder", self.root, "--exec-prefix", LOCAL, "--home", self.hand, "--check")
+        self.assertEqual((got["created"], got["check"]), (True, True))
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_claude_json_command_alone_and_through_another_machine(self):
+        self.put({"other": 1})
+        got = self.run_ok("claude-json", "--folder", self.root, "--exec-prefix", OTHER, "--home", self.hand)
+        self.assertEqual((got["created"], got["added"], got["check"]), (False, ["hasCompletedOnboarding", "seenOnce"], False))
+        self.assertEqual(self.read_json(self.path), dict(self.WANT, other=1))
+        self.assertFalse(os.path.exists(os.path.join(self.hand, "settings.json")))  # 설정·플러그인은 건드리지 않는다
+        done = self.home_cmd("claude-json", "--folder", self.root, "--exec-prefix", LOCAL, "--home", self.hand + "-none")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("홈이 없다", done.stderr)
+
+    def test_a_broken_file_is_told_and_the_rest_of_fill_goes_on(self):
+        self.put("[1]")
+        got = self.fill()
+        self.assertEqual(open(self.path).read(), "[1]")
+        self.assertTrue(any(".claude.json" in n and "JSON 객체가 아니다" in n for n in got["notices"]), got["notices"])
+        self.assertTrue(os.path.isfile(os.path.join(self.hand, "settings.json")))  # 설정 채우기는 그대로 갔다
+        done = self.home_cmd("claude-json", "--folder", self.root, "--exec-prefix", LOCAL, "--home", self.hand)
+        self.assertEqual(done.returncode, 2)
+
+    def test_a_large_file_goes_through_standard_input(self):
+        big = {"history": ["x" * 1000] * 400, "hasCompletedOnboarding": True}  # 명령 인자로는 넘기 어려운 크기
+        self.put(big)
+        got = self.fill()
+        self.assertEqual(got["claude_json"]["added"], ["seenOnce"])
+        self.assertEqual(self.read_json(self.path), dict(big, seenOnce=True))

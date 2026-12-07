@@ -1,0 +1,47 @@
+{
+  "about": "agent 시험의 묶음 표. 묶음 하나 = 시험 파일 test_<묶음>.py 하나(groups 의 열쇠). sources: src/scripts/agent 안 경로 → 그 소스가 바뀌면 돌 묶음(always 의 묶음을 함께). 표에 없는 소스(main.py·libs/flow.py 처럼 모든 명령이 지나는 것)는 묶음 전부. callees: 이 패키지가 부르는 아래 패키지 이름 → 그 패키지가 바뀌면 돌 묶음, 표에 없으면 묶음 전부. 읽는 쪽은 .agents/tools/impact.py, 시험이 표와 파일을 맞춰 본다.",
+  "groups": {
+    "life": "띄우기·내리기 — start·stop·restart·state·info·remove 의 기본 길과 옛 탭",
+    "fail": "실패의 뒤처리 — start 실패 뒤 걷기, remove 가 닫지 못한 때",
+    "rotate": "교대 — rotate 와 교대 직전 인계 한 턴",
+    "work_wait": "내리기 전 살아 있는 일(백그라운드 셸·하위 에이전트)을 기다리기",
+    "watch": "살핌 프로세스와 알림 — 확인 창·쓸 토큰 없음",
+    "anchor": "탭의 닻(--anchor 포함)",
+    "kit": "같은 기기 자식 자리에 물려주기, fill 로 채우기, 영역 울타리(areas)",
+    "far": "다른 기기(--machine) — 띄우기·내리기·fetch·물려주기·옛 탭·살핌·알림",
+    "reach": "reach — 다른 기기 준비(far 의 시험을 물려받아 함께 돈다)",
+    "move": "move --machine·restore",
+    "move_worktree": "move --worktree·--hidden(libs/worktree.py)",
+    "send": "send 의 세션 가리킴 길",
+    "source": "소스·설정 검사 — place 찾기, 조절 값, 경계. 프로세스를 띄우지 않는다",
+    "look": "look·확인 창 살피기",
+    "parent": "부모 기록·send --upward·ask-gate·config(watch 의 WatchTest 를 가져다 쓴다)",
+    "adopt": "adopt — 손 세션 들이기·--root·세팅·플러그인 채우기",
+    "adopted": "들인 에이전트의 삶 — send·restart·rotate·stop·remove·탭·살핌·숨은 자리",
+    "agent_notify": "notify — 사람 알림 한 건"
+  },
+  "always": ["source"],
+  "sources": {
+    "commands/adopt.py": ["adopt", "adopted"],
+    "commands/ask_gate.py": ["parent", "adopt"],
+    "commands/config.py": ["parent", "adopted", "rotate", "work_wait"],
+    "commands/discard.py": ["fail", "watch"],
+    "commands/fetch.py": ["far", "reach"],
+    "commands/fill.py": ["adopt", "far", "kit", "reach"],
+    "commands/look.py": ["look"],
+    "commands/move.py": ["move", "move_worktree", "adopted"],
+    "commands/notify.py": ["agent_notify"],
+    "commands/parent.py": ["parent"],
+    "commands/reach.py": ["reach"],
+    "commands/remove.py": ["life", "fail", "move", "watch", "adopt", "adopted"],
+    "commands/restore.py": ["move", "parent"],
+    "commands/rotate.py": ["rotate", "life", "anchor", "fail", "watch", "work_wait", "look", "adopted"],
+    "commands/send.py": ["send", "life", "parent", "adopt", "adopted"],
+    "libs/area.py": ["kit", "adopt", "parent"],
+    "libs/carry.py": ["move", "move_worktree", "adopted", "parent", "rotate", "work_wait"],
+    "libs/worktree.py": ["move_worktree", "adopted"]
+  },
+  "callees": {
+    "notify": ["agent_notify"]
+  }
+}

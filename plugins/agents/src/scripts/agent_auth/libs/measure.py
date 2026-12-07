@@ -18,13 +18,23 @@ import os
 import time
 
 _API = os.path.join(os.path.dirname(os.path.abspath(__file__)), "measure_api.py")
-try:
-    from agent_auth.libs import measure_api
-except ImportError as e:
-    # 파일이 없는 판이거나 패키지 밖에서 이 파일만 불렀을 때만 None — 파일 안의 import 오류는 그대로 드러낸다
-    if os.path.exists(_API) and getattr(e, "name", None) not in ("agent_auth", "agent_auth.libs"):
-        raise
-    measure_api = None
+_UNLOADED = object()
+measure_api = _UNLOADED  # 재는 부분 — 처음 잴 때 불러온다(무거운 네트워크 모듈을 재지 않는 명령마다 불러오지 않게)
+
+
+def _api():
+    global measure_api
+    if measure_api is _UNLOADED:
+        try:
+            from agent_auth.libs import measure_api as loaded
+        except ImportError as e:
+            # 파일이 없는 판이거나 패키지 밖에서 이 파일만 불렀을 때만 None — 파일 안의 import 오류는 그대로 드러낸다
+            if os.path.exists(_API) and getattr(e, "name", None) not in ("agent_auth", "agent_auth.libs"):
+                raise
+            loaded = None
+        measure_api = loaded
+    return measure_api
+
 
 FAKE_ENV = "AGENTS_AGENT_AUTH_USAGE_FILE"
 NO_API = "이 판에는 사용률 재기가 없다"
@@ -66,9 +76,10 @@ def measure(name, token):
         if not found or "error" in found:
             return _empty(UNMEASURED)
         return _fake(found)
-    if measure_api is None:
+    api = _api()
+    if api is None:
         return dict(_empty(UNMEASURED), reason=NO_API)
     try:
-        return measure_api.measure(token)
+        return api.measure(token)
     except Exception:  # noqa: BLE001  네트워크·시간 초과 등
         return _empty(UNMEASURED)

@@ -4,7 +4,8 @@
 결과 JSON 의 moved 가 거짓이면 종료 1(failed_at·reason·undone·kept). 쉬길 기다리는 동안 이 명령은 돌아오지 않는다.
 
 move <이름> --worktree — 같은 기기에서 작업 자리를 Orca 가 관리하는 워크트리로 옮긴다(사이드바에 실제 작업 가지가 보이게).
-쉴 때 내리고, Orca 워크트리를 만들어 작업 가지를 넘기고, 함께 옮길 자리·홈의 대화를 복사하고 지문을 견주고, 새 자리를 등록 기록에
+같은 이름의 터미널이 관리하는 워크트리가 이미 있으면 아무것도 하기 전에 멈춘다(종료 2 — 그 워크트리의 자리·가지·걸린 탭·고치다 만 파일을
+표준 출력 JSON 의 conflict 와 오류 글에). 쉴 때 내리고, Orca 워크트리를 만들어 작업 가지를 넘기고, 함께 옮길 자리·홈의 대화를 복사하고 지문을 견주고, 새 자리를 등록 기록에
 적고, 같은 대화로 이어 띄워 본 뒤에야 옛 홈을 백업 자리로 옮기고 옛 작업 경로를 치운다. 커밋 안 된 변경이 있으면 옮기지 않는다.
 실패하면 가지를 옛 자리로 되돌리고 Orca 워크트리를 걷고 옛 자리에서 다시 띄운다. 가지 없는(떼어 둔) 작업 자리는 같은 커밋에 떼어 둔 채로.
 
@@ -34,7 +35,12 @@ def main(args):
             raise Stop("--worktree 는 같은 기기 안에서만 — --machine·--from 과 함께 주지 않는다")
         if opts.hidden:
             raise Stop("--worktree 와 --hidden 은 방향이 반대다 — 하나만 준다")
-        got = worktree.move_in(opts.name)
+        try:
+            got = worktree.move_in(opts.name)
+        except worktree.Taken as taken:  # 겹친 워크트리의 정보를 JSON 으로도 — 글은 입구가 표준 오류에(종료 2)
+            sys.stdout.write(json.dumps({"name": opts.name, "moved": False, "conflict": taken.data},
+                                        ensure_ascii=False, indent=2) + "\n")
+            raise
     elif opts.hidden:
         if opts.machine or opts.source:
             raise Stop("--hidden 은 같은 기기 안에서만 — --machine·--from 과 함께 주지 않는다")

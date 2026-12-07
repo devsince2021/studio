@@ -17,6 +17,8 @@
 탭을 걸 자리(닻)는 여기서 고른다(Agent.anchor) — 후보를 차례로 worker-thread `anchor` 에 묻기만 한다(보이는지 판정은 터미널 프리셋 몫):
 ⓪ --anchor 로 준 자리, 없으면 에이전트 기록의 닻(agent-home `anchor` — start·restart --anchor 가 남긴다, '' 면 지운다). 준 자리가
 보이지 않으면 아무것도 하기 전에 멈추고, 기록된 닻이 보이지 않으면 알리고 아래로. 이어 띄울 때는 다음이 옛 탭의 워크트리.
+그다음 부모 닻 — 부모 기록이 같은 기기의 플러그인 에이전트(kind agent)면 그 부모의 기록된 닻, 그다음 부모 작업 경로(터미널이 관리하는
+워크트리일 때 보인다). 부모의 기록된 닻이 보이지 않으면 알리고 아래로(자식 기록에는 남기지 않는다 — 매번 부모에게서 구한다).
 ① 부른 기기이면 이 프로세스의 cwd(가 든 git 작업 경로의 꼭대기) ② 그 기기의 본 저장소 자리(workspace show 의 root).
 둘 다 아니면 아무것도 만들기 전에 멈춘다. 다른 기기(--machine)면 ① 은 건너뛴다(cwd 는 그 기기에 없다).
 
@@ -44,7 +46,7 @@ import subprocess
 import time
 import uuid
 
-from agent.libs import adopt, carry, down, handoff, look, packages, parent, rest, up, upward, work
+from agent.libs import adopt, area, carry, down, handoff, look, packages, parent, rest, up, upward, work
 from libs import settings, tuning
 from libs.errors import Stop
 
@@ -154,9 +156,12 @@ class Agent(object):
         self.stopped_tty = {}  # 이번에 Claude 만 내린 세션 id → 그 Claude 가 돌던 tty(worker-thread stop 의 tty) — 이어 띄울 때 옛 탭을 볼 길
         self._kit = None  # agent-home marketplace show(한 번만 묻는다)
         self.wanted = None  # 이번에 --anchor 로 준 닻(want_anchor) — None 은 안 줌, "" 는 기록 지우기
+        self.parent_row = False  # 부모 기록(False 는 아직 안 읽음 — 새로 만들 때는 start 가 적기 전의 값을 넣는다)
+        self._ups = None  # 부모 닻 후보(_parent_anchors — 한 번만 구한다)
         self.refresh(machine)
 
     def refresh(self, machine=None):
+        self._shown = None  # 홈 보기(home show)를 다시 쓸 때의 표지와 그 결과
         seen = packages.ok("workspace", ["show", self.name] + (["--machine", machine] if machine else []))
         if not seen.get("exec"):
             raise Stop("그 기기(%s)로 명령을 돌릴 길이 없다" % seen.get("machine"))
@@ -176,8 +181,16 @@ class Agent(object):
     # 아래 패키지 부르기 ------------------------------------------------------
 
     def home(self, *args):
-        return packages.ok("agent-home", list(args) + ["--folder", self.folder, "--exec-prefix", self.prefix]
-                           + adopt.pin(self, args))
+        argv = list(args) + ["--folder", self.folder, "--exec-prefix", self.prefix] + adopt.pin(self, args)
+        if list(args) != ["show"]:
+            return packages.ok("agent-home", argv)
+        # 홈 보기는 한 명령 안에서 여러 번 묻는다 — 그 사이 바꾸는 부르기가 없었으면 앞서 읽은 것을 다시 쓴다
+        mark = packages.changes()
+        if mark is not None and self._shown and self._shown[0] == (mark, argv):
+            return dict(self._shown[1])
+        got = packages.ok("agent-home", argv)
+        self._shown = (packages.changes(), argv), got
+        return dict(got)
 
     def thread(self, *args, **kw):
         return packages.ok("worker-thread", list(args) + ["--exec-prefix", self.prefix], kw.get("stdin"))
@@ -322,10 +335,44 @@ class Agent(object):
             self.notes.append(note)
         return None
 
+    def _parent_anchors(self):
+        """부모 닻 후보 — 부모 기록이 같은 기기의 플러그인 에이전트(kind agent)면 [부모의 기록된 닻(있으면), 부모 작업 경로]
+        (부모 작업 경로는 터미널이 관리하는 워크트리일 때만 보인다 — 숨은 작업 경로면 조용히 지나간다). (후보, 부모 이름, 부모의
+        기록된 닻). 손 세션 부모·다른 기기의 부모·부모 없음은 빈 후보. 못 읽으면 notes 에 한 줄 남기고 빈 후보."""
+        if self._ups is not None:
+            return self._ups
+        self._ups = ([], None, None)
+        try:
+            row = self.parent_row
+            if row is False:
+                row = parent.get(self) if self.exists and self.home("show")["exists"] else None
+            if row and row.get("kind") == "agent" and row.get("machine") == self.machine:
+                above = Agent(row["name"], row["machine"])
+                pin = above.recorded_anchor()
+                self._ups = (([pin] if pin else []) + [above.folder], row["name"], pin)
+        except Stop as stop:
+            note = "부모 닻을 읽지 못해 기존 규칙으로 탭 자리를 골랐다 — %s" % " ".join(str(stop).split())[:300]
+            if note not in self.notes:
+                self.notes.append(note)
+        return self._ups
+
+    def _tell_parent_pin(self, got, name, pin):
+        """부모의 기록된 닻이 보이지 않아 그 뒤 차례로 골랐으면 notes 에 한 줄."""
+        rows = got["checked"]
+        at = next((i for i, row in enumerate(rows) if os.path.normpath(row["path"]) == os.path.normpath(pin)), None)
+        chosen = next((i for i, row in enumerate(rows) if row["visible"]), None)
+        if at is None or rows[at]["visible"] or (chosen is not None and chosen < at):
+            return
+        why = "터미널에 안 보임" if rows[at]["top"] else "git 작업 경로가 아님"
+        note = "부모 %s 의 닻 %s 을 쓸 수 없어(%s) 다음 차례로 탭 자리를 골랐다" % (name, pin, why)
+        if note not in self.notes:
+            self.notes.append(note)
+
     def anchor(self, terminal=None, handle=None):
         """탭을 걸 자리. 프리셋이 닻을 쓰지 않으면(tmux) None. 고를 곳이 없으면 멈춘다(아무것도 만들기 전에 부른다).
         ⓪ 준 닻·기록된 닻이 보이면 그 자리(_pinned). 아니면 handle(이어 띄울 때 옛 탭의 손잡이)이면 그 탭이 걸린 워크트리가
-        먼저(worker-thread anchor --handle).
+        먼저(worker-thread anchor --handle). 그다음 부모 닻(_parent_anchors — 자식이 부모의 탭 자리 아래에 뜨게), 그다음 ① cwd ② 본
+        저장소. 들인 에이전트(옮긴 에이전트 포함)는 제 저장소 자리(root — 들인 자리)가 부모 닻보다 먼저.
         고르기 전에 그 기기의 본 저장소에서 탭을 열 수 있게 준비한다(worker-thread prepare — 같은 기기든 다른 기기든 같은 길,
         이번에 준비했으면 notes 에 한 줄)."""
         key = (terminal or "", handle or "")
@@ -350,6 +397,8 @@ class Agent(object):
             paths.append(self.root)
         if self.adopted:
             paths.reverse()  # 들인 에이전트는 그 저장소 아래가 먼저
+        ups, up_name, up_pin = self._parent_anchors()
+        paths = paths[:1] + ups + paths[1:] if self.adopted else ups + paths
         args = ["anchor"]
         for path in paths:
             args += ["--path", path]
@@ -361,6 +410,8 @@ class Agent(object):
         if not got["needed"]:
             self.anchors[key] = None
             return None
+        if up_pin:
+            self._tell_parent_pin(got, up_name, up_pin)
         if not got["anchor"]:
             seen = "; ".join("%s(%s)" % (row["path"], "Orca 에 안 보임" if row["top"] else "git 작업 경로가 아님")
                              for row in got["checked"]) or "후보 없음"
@@ -564,9 +615,12 @@ def start(name, branch=None, base=None, machine=None, token=None, terminal=None,
     anchor(--anchor): 이번 닻 — 보이지 않으면 만들기 전에 멈추고, 띄우기 전에 에이전트 기록에 남긴다("" 면 지운다)."""
     model = launch_model(model)  # 무엇을 만들기 전에 — fable 이면 여기서 멈춘다
     env = check_env(env)  # 무엇을 만들기 전에 — 받지 않는 이름이면 여기서 멈춘다
+    fence = area.of(name) or {}  # 무엇을 만들기 전에 — 영역 칸의 꼴이 틀리면 여기서 멈춘다
     agent = Agent(name, machine)
     fresh = not agent.exists or not agent.home("show")["exists"]
     row = parent.decide(parent_name) if fresh else None  # 무엇을 만들기 전에 — 부른 쪽을 모르면 여기서 멈춘다
+    if fresh:
+        agent.parent_row = row  # 기록은 홈을 연 뒤에 쓴다 — 닻(부모 닻)은 적을 값으로 고른다
     news = agent.news()[1] if tell else None
     agent.want_anchor(anchor)
     agent.anchor(terminal or (None if new else agent.kept_terminal()))  # 탭을 걸 곳이 없으면 만들기 전에 멈춘다
@@ -605,6 +659,7 @@ def start(name, branch=None, base=None, machine=None, token=None, terminal=None,
         agent.keep_anchor()
         if env:  # 에이전트 기록(홈)에 남긴다 — 다시 띄울 때(restart·rotate·살핌)도 launch 가 읽어 넣는다
             agent.home("env", "put", *[x for pair in env for x in ("--pair", pair)])
+        fenced = area.fence(agent, notices, fence)  # 영역 울타리 — 띄우기 전에 홈 settings 에(세팅에서 빠졌으면 우리 칸을 걷는다)
         previous = None if new else agent.latest()
         sid = previous or str(uuid.uuid4())
         got = up.launch(agent, sid, bool(previous), model, token, terminal, prompt, old_tty=old_tty)
@@ -613,6 +668,7 @@ def start(name, branch=None, base=None, machine=None, token=None, terminal=None,
         raise Stop("%s%s" % (stop, ("\n치움: " + "; ".join(notes)) if notes else ""))
     notices.extend(t for t in agent.notes if t not in notices)  # 띄우며 알릴 것(옛 탭을 닫지 않은 까닭 등)
     got["made"] = made
+    got["fence"] = fenced
     got["parent"] = written or parent.peek(agent, notices)
     got["watch"] = up.attach(agent, notices)
     adopt.tell_missing(agent, notices)  # 들인 홈에 플러그인 묶음이 빠졌으면 알리기만(채우지 않는다)
@@ -778,12 +834,17 @@ def wait_and_stop(job):
     what = then or "stop"
     handed, wait, worked = None, 0, None
     try:
-        agent.mark(sid, "stopping", os.getpid(), what, look.TARGET % job["token"] if job.get("token") else None)
+        target = look.TARGET % job["token"] if job.get("token") else None
+        agent.mark(sid, "stopping", os.getpid(), what, target)
         claude = rest.until_rest(agent, sid, asked)
         if claude and then == "rotate":
             handed, wait, claude = handoff.before_turn(agent, sid, claude, asked)
         if claude:  # 살아 있는 일(하위 에이전트·백그라운드 셸)이 끝날 때까지 — 상한을 넘기면 그대로 내리고 죽인 일을 알린다
-            worked, claude = work.until_done(agent, sid, claude, asked)
+            # 미루는 동안 표시의 note 를 그 단계 한 줄로 갈아 적는다(같은 pid — 원래 note 인 대상 토큰은 뒤에 붙여 둔다)
+            relabel = lambda line: agent.mark(sid, "stopping", os.getpid(), what,  # noqa: E731
+                                              "%s, %s" % (line, target) if target else line)
+            worked, claude = work.until_done(agent, sid, claude, asked, relabel,
+                                             work.CANCEL_HINT if then == "rotate" else work.FORCE_HINT)
         if claude is None:  # 취소(--cancel, 막혀 rotate 가 걷음)
             agent.unmark(sid)
             agent.result(sid, what, "cancelled", "취소됨(--cancel)", handed)
@@ -971,13 +1032,17 @@ def rotate(name, machine=None, attach=True, tell=None):
     attach: 손으로 부른 것 — 살핌 프로세스를 지금 코드로 다시 붙인다(up.renew). 살핌 프로세스가 스스로 부를 때는 끈다
     (자기를 내리게 된다). nudged: 옮긴 뒤 글을 보냈는가.
     tell: 마지막 기다림이 실패했으면 결과 notices 에 한 번 알린다(안 주면 attach 와 같다 — rotate --all 은 끈다)."""
-    agent = Agent(name, machine)
+    return rotate_agent(Agent(name, machine), attach, tell)
+
+
+def rotate_agent(agent, attach=True, tell=None, seen=None):
+    """rotate 와 같되 이미 읽은 자리(Agent)로 — 그 자리를 방금 본 쪽(rotate --all·살핌)이 다시 읽지 않게. seen: 방금 본 상태."""
     news = agent.news()[1] if (attach if tell is None else tell) else None
-    return agent.told(news, _rotate(agent, attach))
+    return agent.told(news, _rotate(agent, attach, seen))
 
 
-def _rotate(agent, attach):
-    seen = agent.state()
+def _rotate(agent, attach, seen=None):
+    seen = seen or agent.state()
     if seen["claude"]["state"] == "absent":
         raise Stop("돌고 있지 않다(상태 %s)" % seen["state"])
     notices = []
@@ -1067,9 +1132,11 @@ def rotate_all(machine=None, skip=None):
             agent = Agent(name, listed["machine"])
             if not agent.exists or not agent.home("show")["exists"]:
                 continue
-            if agent.state()["claude"]["state"] == "absent":
+            seen = agent.state()
+            if seen["claude"]["state"] == "absent":
                 continue
-            rows.append(_rotated(name, rotate(name, listed["machine"], tell=False)))
+            # 방금 본 자리·상태를 그대로 넘긴다(rotate(name) 은 자리와 상태를 처음부터 다시 읽는다)
+            rows.append(_rotated(name, rotate_agent(agent, tell=False, seen=seen)))
         except Waiting as busy:
             rows.append(_row(name, "waiting", busy.out, _one_line(busy)))
         except Stop as stop_:

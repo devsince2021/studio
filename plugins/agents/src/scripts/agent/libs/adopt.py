@@ -37,7 +37,7 @@ import datetime
 import os
 import subprocess
 
-from agent.libs import down, packages, parent, settings, up
+from agent.libs import area, down, packages, parent, settings, up
 from libs import settings as studio
 from libs.errors import Stop
 
@@ -308,6 +308,7 @@ def adopt(name, folder, home, session_id=None, model=None, env=None, restart=Fal
 
 
 def _adopt(flow, name, folder, home, session_id, model, env, restart, cwd, parent_name, root):
+    fence = area.of(name) or {}  # 무엇을 바꾸기 전에 — 영역 칸의 꼴이 틀리면 여기서 멈춘다
     row = None
     if not root:
         try:
@@ -356,6 +357,7 @@ def _adopt(flow, name, folder, home, session_id, model, env, restart, cwd, paren
         raise Stop(FILL_GIT % stop)
     filled = fill(agent)
     notices.extend(filled.get("notices") or [])
+    fenced = area.fence(agent, notices, fence)
     if env:
         agent.home("env", "put", *[x for pair in env for x in ("--pair", pair)])
     written = parent.put(agent, row, parent.BY_ADOPT) if row else {"parent": None, "replaced": None}
@@ -369,7 +371,7 @@ def _adopt(flow, name, folder, home, session_id, model, env, restart, cwd, paren
     out = {"name": name, "machine": agent.machine, "folder": folder, "cwd": entry["cwd"] or folder, "home": home,
            "branch": agent.branch,
            "session_id": sid, "state": seen["state"], "registered": {"file": path, "at": "%s.%s" % (WHERE, name)},
-           "settings": filled, "parent": written["parent"], "watch": dict(flow.NO_WATCH), "restarted": None,
+           "settings": filled, "fence": fenced, "parent": written["parent"], "watch": dict(flow.NO_WATCH), "restarted": None,
            "notices": notices}
     if restart:
         try:
@@ -406,9 +408,12 @@ def refill(name):
         raise Stop("%s 의 홈이 없다 — fill 은 있는 에이전트의 홈에만(새 홈은 agent start)" % name)
     if not agent.local:
         raise Stop("%s 는 다른 기기(%s)의 에이전트다 — fill 은 이 기기의 홈에만(이 기기의 모음으로 견준다)" % (name, agent.machine))
+    fence = area.of(name) or {}  # 쓰기 전에 — 영역 칸의 꼴이 틀리면 여기서 멈춘다
     filled = fill(agent)
-    return {"name": name, "machine": agent.machine, "home": filled["home"], "settings": filled,
-            "notices": list(filled.get("notices") or [])}
+    notices = list(filled.get("notices") or [])
+    fenced = area.fence(agent, notices, fence)
+    return {"name": name, "machine": agent.machine, "home": filled["home"], "settings": filled, "fence": fenced,
+            "notices": notices}
 
 
 def tell_missing(agent, notices):

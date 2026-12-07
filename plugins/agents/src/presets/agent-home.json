@@ -7,7 +7,8 @@
     "superpowers@claude-plugins-official"
   ],
   ".claude.json": {
-    "hasCompletedOnboarding": true
+    "hasCompletedOnboarding": true,
+    "hasSeenAutoDefaultNudge": true
   },
   "settings.json": {
     "skipDangerousModePermissionPrompt": true,

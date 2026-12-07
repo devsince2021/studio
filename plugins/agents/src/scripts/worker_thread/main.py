@@ -24,19 +24,30 @@ SCRIPTS = os.path.dirname(HERE)  # src/scripts — 플러그인 공용 libs 와 
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.path.realpath(HERE)]
 sys.path.insert(0, SCRIPTS)
 
-from worker_thread.commands import anchor, close, prepare, resume, send, start, stop, worktree  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
-COMMANDS = {
-    "prepare": prepare.main,
-    "anchor": anchor.main,
-    "start": start.main,
-    "resume": resume.main,
-    "send": send.main,
-    "stop": stop.main,
-    "close": close.main,
-    "worktree": worktree.main,
-}
+COMMANDS = ("prepare", "anchor", "start", "resume", "send", "stop", "close", "worktree")
+
+
+def command(name):
+    """그 명령의 main — 부를 명령 하나만 불러온다(입구를 부를 때마다 모든 명령을 불러오지 않게)."""
+    if name == "prepare":
+        from worker_thread.commands import prepare as module
+    elif name == "anchor":
+        from worker_thread.commands import anchor as module
+    elif name == "start":
+        from worker_thread.commands import start as module
+    elif name == "resume":
+        from worker_thread.commands import resume as module
+    elif name == "send":
+        from worker_thread.commands import send as module
+    elif name == "stop":
+        from worker_thread.commands import stop as module
+    elif name == "close":
+        from worker_thread.commands import close as module
+    elif name == "worktree":
+        from worker_thread.commands import worktree as module
+    return module.main
 
 
 def main(argv):
@@ -44,7 +55,7 @@ def main(argv):
         sys.stderr.write("쓰는 법: main.py {prepare,anchor,start,resume,send,stop,close,worktree} …\n")
         return 2
     try:
-        return COMMANDS[argv[0]](argv[1:])
+        return command(argv[0])(argv[1:])
     except Stop as stop_:
         sys.stderr.write("worker-thread: %s\n" % stop_)
         return 2
