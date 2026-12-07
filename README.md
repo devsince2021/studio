@@ -2,7 +2,7 @@
 
 studio is a collection of Claude Code plugins for running a small team of Claude agents on your own machines. Each plugin covers one concern — where work happens, the agents that do it, the state of each task, the coding workflow they follow, and the instructions they have been given — and each one is a separate install.
 
-The plugins are opinionated: they were built for one way of working and are not meant to be general frameworks. They are Claude Code only. All code is plain Python 3 (standard library only) and shell, called from skills and hooks.
+The plugins are opinionated: they were built for one way of working and are not meant to be general frameworks. They are Claude Code only — the `codex` plugin lets a Claude parent talk to Codex child sessions, but the plugin itself runs in the Claude session. All code is plain Python 3 (standard library only) and shell, called from skills and hooks.
 
 ## Plugins
 
@@ -14,6 +14,7 @@ The plugins are opinionated: they were built for one way of working and are not 
 | `coding-tools` | The `coding-job` workflow: a long-lived lead and one-off worker sessions go through design, review, test-first implementation, code review and merge, with hooks enforcing the order. | [README](plugins/coding-tools/README.md) |
 | `runbook` | Ways of working that tie `tasks` and `coding-tools` together, e.g. open a coding flow from a task and keep the task status in step with the flow. | [README](plugins/runbook/README.md) |
 | `duties` | Writes down each instruction an agent receives as a duty and, through end-of-turn hooks, keeps the agent on it until it is done (with evidence). | [README](plugins/duties/README.md) |
+| `codex` | Lets a Claude parent keep Codex sessions as children: accept a child's request to be registered, type messages into its Orca tab, list children with a rough working/idle state, and resume a Codex conversation. | [README](plugins/codex/README.md) |
 
 The plugin READMEs are currently written in Korean.
 
@@ -23,6 +24,7 @@ The plugin READMEs are currently written in Korean.
 - `python3` 3.9 or later.
 - `git`.
 - For `agents`: a terminal it can open tabs in — Orca (the default preset) or tmux.
+- For `codex`: Orca and the Codex CLI.
 
 ## Install
 
@@ -43,7 +45,7 @@ From your shell:
 
 ```sh
 claude plugin marketplace add devsince2021/studio
-for p in place agents tasks coding-tools runbook duties; do
+for p in place agents tasks coding-tools runbook duties codex; do
   claude plugin install "$p@studio"
 done
 ```
@@ -71,7 +73,7 @@ No switch turns the launch flags off. To limit the risk:
 - Run agents and gigs only in their own homes, and only on machines and repositories you trust. `agent adopt` refuses your default home (`~/.claude`). It also refuses the home of the session that calls it (`CLAUDE_CONFIG_DIR`) unless you pass `--root`.
 - `agent fill` adds only keys that are missing and never overwrites a key that is already there. If you set `permissions.defaultMode` to another value, or set `permissions.disableBypassPermissionsMode`, in an agent home's `settings.json`, `fill` leaves it as it is and reports it under `notices`. You can do the same for `crossSessionInbound`. With bypass mode disabled, launched sessions stop at permission prompts and wait for an answer, so they no longer run unattended.
 - Use `permissions.deny` in a home's `settings.json` to block tools or commands that a session must never run.
-- If you do not want unattended sessions at all, do not install `agents` or `coding-tools`. The other plugins (`place`, `tasks`, `duties`) do not launch sessions.
+- If you do not want unattended sessions at all, do not install `agents` or `coding-tools`. The other plugins (`place`, `tasks`, `duties`) do not launch sessions. `codex` types into the Orca tab of a Codex session you registered, and `codex resume` can open a tab that runs `codex resume <id>`; the Codex session keeps whatever approval settings you gave it.
 
 ### Dependency: superpowers
 
@@ -109,6 +111,7 @@ Each plugin numbers the ideas it owns. The short version:
 | `coding-tools` (C) | C1 flow (`coding-job`) · C2 reviews · C3 final check · C4 merge · C5 guard rails · C6 gig — a one-off worker session, not an agent |
 | `runbook` (R) | R1 open a flow from a task · R2 keep the task in step with the flow |
 | `duties` (D) | D1 duty — one instruction received, from open to done with evidence |
+| `codex` (X) | X1 child — a Codex session registered under a Claude parent (Orca tab, Codex session id, folder) |
 
 ## Tests
 

@@ -19,7 +19,7 @@ PACKAGE_DIR = os.path.join(SCRIPTS, "worker_thread")
 ENTRY = os.path.join(PACKAGE_DIR, "main.py")
 sys.path.insert(0, SCRIPTS)
 from libs import tuning  # noqa: E402
-from worker_thread.libs.thread import LAUNCHER_VERSION  # noqa: E402
+from worker_thread.libs.thread import LAUNCHER_VERSION, TERMINATE  # noqa: E402
 
 # 시험은 플러그인의 .env.test(짧은 기다림)를 환경 변수로 넣는다 — 운영 값(.env.production)을 이긴다.
 os.environ.update(tuning.parse(os.path.join(SRC, ".env.test")))
@@ -747,6 +747,20 @@ class StopTest(Base):
         done = self.wt("stop", "--pid", str(pid), "--exec-prefix", self.prefix())
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(json.loads(done.stdout)["process"], "already-gone")
+
+    def test_stop_kill_ends_a_process_deaf_to_sigterm(self):
+        # SIGTERM 을 듣지 않는 프로세스: 기본은 기다림이 다하면 멈추고(살려 둔다), --kill 이면 SIGKILL 로 끝낸다(killed)
+        pid = self.orphan("{ trap '' TERM; while :; do sleep 0.1; done; }")
+        self.addCleanup(self.kill_quietly, pid, 9)
+        done = self.wt("stop", "--pid", str(pid), "--exec-prefix", self.prefix())
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("끝나지 않았다", done.stderr)
+        self.assertTrue(self.alive(pid))
+        done = self.wt("stop", "--pid", str(pid), "--kill", "--exec-prefix", self.prefix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["process"], "killed")
+        self.assertFalse(self.alive(pid))
+        self.assertEqual(self.wt("stop", "--kill", "--exec-prefix", self.prefix()).returncode, 2)  # --kill 은 --pid 와 함께만
 
     def test_stop_bad_pid(self):
         done = self.wt("stop", "--pid", "1", "--exec-prefix", self.prefix())
@@ -1707,10 +1721,21 @@ class SourceTest(unittest.TestCase):
                                                      "worktree"}),
                                  ["close", "handle", "open", "tool"])
 
-    def test_no_force_kill(self):
+    def test_force_kill_only_when_asked(self):
+        # 강제로 죽이는 길은 stop --kill(TERMINATE 의 넷째 인자 kill) 하나뿐 — 다른 자리에는 없다
         pattern = re.compile(r"SIGKILL|KILL\b|kill -9|-9\b|--force")
         for name, text in self.sources():
+            if name == os.path.join("libs", "thread.py"):
+                # 그 길의 자리 — 기본은 꺼짐(kill=False), 넷째 인자로만 켠다
+                self.assertIn("def stop(runner, pid, close_tab=None, kill=False):", text)
+                self.assertIn('"kill" if kill else "soft"', text)
+                continue
+            if name == os.path.join("commands", "stop.py"):
+                continue  # --kill 인자의 도움말
             self.assertIsNone(pattern.search(text), name)
+        guarded = TERMINATE.split('[ "$hard" = kill ] || { echo alive; exit 0; }')
+        self.assertEqual(len(guarded), 2)
+        self.assertNotIn("KILL", guarded[0])
 
     def test_no_other_package_and_no_registry(self):
         pattern = re.compile(r"plugins/place|PLACE_ROOT|machines|workspace|agent-home|agent-auth|tokens\.json|[\"']main\.py[\"']|"

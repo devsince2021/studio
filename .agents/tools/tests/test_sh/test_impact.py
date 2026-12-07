@@ -280,7 +280,7 @@ class ImpactRunTest(unittest.TestCase):
             self.write("plugins/demo/src/scripts/%s/__init__.py" % pkg, "")
             self.write("plugins/demo/test/scripts/%s/test_%s.py" % (pkg, pkg),
                        "import unittest\n\n\nclass T(unittest.TestCase):\n    def test_ok(self):\n        pass\n")
-        for i in range(10):  # 공통 검사의 스킬 수(SKILL_COUNT=10)를 맞춘다
+        for i in range(11):  # 공통 검사의 스킬 수(SKILL_COUNT=11)를 맞춘다
             self.write("plugins/demo/src/skills/s%d/SKILL.md" % i, "# s\n")
         self.git("add", "-A")
         self.git("commit", "-qm", "base")

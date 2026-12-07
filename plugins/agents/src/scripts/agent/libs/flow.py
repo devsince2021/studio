@@ -63,6 +63,13 @@ NUDGE_FAILED = "옮긴 뒤 이어 가라는 글을 보내지 못했다(%s) — �
 BASE_NOT_SENT = ("바탕 가지 %s 를 %s 기기에 맞추지 못했다(%s) — 그 기기에서 remove·discard 는 그 기기의 바탕으로 합쳐졌는지 "
                  "가린다")
 LEFT_DOWN = "닫지 못해 내려간 채 남김(Claude·탭·살핌 내림, 작업 경로·홈은 그대로)"
+# 내렸다 다시 띄우기(restart·rotate)의 실패 — 조용히 끝나지 않게(2026-12-07 교대에서 옛 Claude 가 내려간 채 40분 남은 것).
+# 부모에게는 늘 바로, 사람(Discord — notify)에게는 다시 띄우기까지 실패했을 때만(내리기만 실패면 옛 세션이 아직 떠 있을 수 있다).
+KILLED_OLD = "옛 Claude 가 SIGTERM 에 끝나지 않아 강제로 끝냈다(worker-thread stop --kill)"
+STOP_FAILED = "%s: 다시 띄우려고(%s) 옛 세션을 내리지 못했다 — %s. 지금 상태 %s(agent state %s 로 보고 필요하면 agent restart %s)"
+RELAUNCH_FAILED = "%s: 세션을 내렸지만 다시 띄우지 못했다(%s) — %s. 지금 상태 %s — agent restart %s 로 다시 띄워라"
+RELAUNCH_TITLE = "%s 다시 띄우기 실패(%s)"
+RELAUNCH_BODY = "세션을 내렸지만 다시 띄우지 못했다 — %s. 지금 상태 %s. 부모 %s 에도 알렸다."
 LAST_FAILED = "마지막 기다림(%s)이 실패했다(%s) — %s"
 NOTHING_TO_PREPARE = "준비할 것 없음(지금 기기)"
 CARRY_NONE = "함께 옮길 자리 없음(세팅 %s 없음)" % carry.WHERE
@@ -154,6 +161,7 @@ class Agent(object):
         self.nudged = False  # 이번 follow 가 옮긴 뒤 글을 보냈는가
         self.notes = []  # 이번 follow 가 멈추지 않고 이어 간 것 중 알릴 것
         self.stopped_tty = {}  # 이번에 Claude 만 내린 세션 id → 그 Claude 가 돌던 tty(worker-thread stop 의 tty) — 이어 띄울 때 옛 탭을 볼 길
+        self.stopped_how = {}  # 이번에 Claude 만 내린 세션 id → 끝낸 꼴(worker-thread stop 의 process — ended·killed·already-gone)
         self._kit = None  # agent-home marketplace show(한 번만 묻는다)
         self.wanted = None  # 이번에 --anchor 로 준 닻(want_anchor) — None 은 안 줌, "" 는 기록 지우기
         self.parent_row = False  # 부모 기록(False 는 아직 안 읽음 — 새로 만들 때는 start 가 적기 전의 값을 넣는다)
@@ -589,9 +597,9 @@ def _say(agent, text):
             time.sleep(tuning.seconds(rest.CHECK))
 
 
-def _killed(agent, what, rows, relaunched, tell_parent=True):
-    """세션을 내리며 살아 있던 일(rows)을 죽였을 때 — 부모에게 한 줄(parent.deliver, tell_parent), 다시 띄웠으면 그 세션에도 한 줄.
-    못 보내도 멈추지 않고 agent.notes 에 한 줄씩."""
+def _killed(agent, what, rows, again, relaunched, tell_parent=True):
+    """세션을 내리며 살아 있던 일(rows)을 죽였을 때 — 부모에게 한 줄(parent.deliver, tell_parent), 다시 띄웠으면 그 세션에도
+    다시 걸 재료(again — 셸마다 자르지 않은 명령·자리·출력 파일, work.running). 못 보내도 멈추지 않고 agent.notes 에 한 줄씩."""
     listed = work.shown(rows)
     if tell_parent:
         try:
@@ -601,9 +609,39 @@ def _killed(agent, what, rows, relaunched, tell_parent=True):
         except Stop as stop:
             agent.notes.append("부모에게 죽인 일을 알리지 못했다 — %s" % _one_line(stop))
     if relaunched:
-        sent, why = _say(agent, work.TELL_SESSION % (what, listed))
+        sent, why = _say(agent, work.TELL_SESSION % (what, "\n".join(again or rows)))
         if not sent:
             agent.notes.append("다시 뜬 세션에 죽인 일을 알리지 못했다 — %s" % why)
+
+
+def _relaunch_failed(agent, sid, what, launching, stop):
+    """내렸다 다시 띄우기(restart·rotate)가 실패했을 때 — 부모에게 바로 한 줄(parent.deliver), launching(내린 뒤 다시 띄우다 실패)이면
+    사람에게도 Discord 알림 한 건(notify send — 열쇠는 그 세션·시각이라 실패마다 한 건). 못 보내도 멈추지 않는다 — 까닭은 돌려준다
+    ([<못 보낸 까닭>…], 결과 기록 detail 에 붙인다)."""
+    why = _one_line(stop)
+    try:
+        now = agent.state(sid)["state"]
+    except Stop as error:
+        now = "모름(%s)" % _one_line(error)
+    missed = []
+    to = None
+    try:
+        to = parent.get(agent)
+        if to is not None:
+            text = (RELAUNCH_FAILED % (agent.name, what, why, now, agent.name) if launching
+                    else STOP_FAILED % (agent.name, what, why, now, agent.name, agent.name))
+            parent.deliver(to, text, look.ALERT_FROM)
+    except Stop as error:
+        missed.append("부모에게 알리지 못했다 — %s" % _one_line(error))
+    if launching:
+        name = re.sub(r"[^a-z0-9._-]", "-", agent.name.lower())[:40]
+        key = "agent-relaunch.%s.%s.%d" % (name, sid[:8], int(time.time()))
+        try:
+            packages.ok("notify", ["send", "--key", key, "--from", agent.name, "--title", RELAUNCH_TITLE % (agent.name, what),
+                                   "--body", RELAUNCH_BODY % (why, now, to["name"] if to else "없음")])
+        except Stop as error:
+            missed.append("사람에게 알리지 못했다(notify) — %s" % _one_line(error))
+    return missed
 
 
 # 명령 ------------------------------------------------------------------------
@@ -789,25 +827,35 @@ def _refuse_busy(seen, force):
 def _now(agent, sid, then, token_name):
     """바로 내리기(--force)·막혀 바로 옮기기의 몸통 — 조합: [다시 띄우는 중 표지] → 내리기(down) → 뒤 일(follow) → 결과 기록."""
     relaunch = then in ("restart", "rotate")
-    rows, _ = work.running(agent, sid)  # 바로 내리면 함께 죽을 일 — 내린 뒤 알린다
+    rows, _, again = work.running(agent, sid)  # 바로 내리면 함께 죽을 일 — 내린 뒤 알린다(다시 뜬 세션에는 다시 걸 재료)
     if relaunch:
         # 내리기 전에 '다시 띄우는 중'(starting) 표시 — 내린 뒤 launch 가 표시를 걸기까지 빈 틈이 있으면 살핌 프로세스가 그 사이
         # 두 번 잇따라 absent 를 보고 끝난다(그 에이전트는 토큰 교체·확인 창 알림을 조용히 잃는다). 겹친 stop 도 "띄우는 중"으로 막힌다.
         agent.mark(sid, "starting", os.getpid())
+    launching = False
     try:
-        closed = down.stop_now(agent, sid, close_tab=then is None)  # stop 만 탭을 닫는다 — restart·rotate 는 같은 탭, remove 는 discard 가
+        # stop 만 탭을 닫는다 — restart·rotate 는 같은 탭(SIGTERM 에 안 끝나면 강제로 — worker-thread stop --kill), remove 는 discard 가
+        closed = down.stop_now(agent, sid, close_tab=then is None, kill=relaunch)
+        launching = True
         detail = follow(agent, sid, then, token_name, closed)
-    except Stop:
+    except Stop as stop:
         if relaunch:
             try:
                 agent.unmark(sid)
             except Stop:
                 pass
+            if then == "rotate":  # 막혀 바로 옮긴 rotate 는 사람이 부르지 않았을 수 있다 — 손 restart --force 는 부른 쪽이 오류로 본다
+                missed = _relaunch_failed(agent, sid, then, launching, stop)
+                if missed:
+                    raise Stop("%s — %s" % (stop, " / ".join(missed)))
         raise
+    if agent.stopped_how.get(sid) == "killed":
+        agent.notes.append(KILLED_OLD)
+        detail = "%s — %s" % (detail, KILLED_OLD)
     if rows:
         agent.notes.insert(0, work.FORCED % work.shown(rows))
         # 막혀 바로 옮긴 rotate(사람이 부르지 않았을 수 있다)는 부모에게도 — 손 --force 는 부른 쪽이 notices 로 본다
-        _killed(agent, then or "stop", rows, relaunch, tell_parent=then == "rotate")
+        _killed(agent, then or "stop", rows, again, relaunch, tell_parent=then == "rotate")
         detail = "%s — %s" % (detail, agent.notes[0])
     if then != "remove":
         agent.unmark(sid)
@@ -832,7 +880,8 @@ def wait_and_stop(job):
     agent = Agent(job["name"], job["machine"])
     sid, then = job["sid"], job.get("then")
     what = then or "stop"
-    handed, wait, worked = None, 0, None
+    relaunch = then in ("restart", "rotate")
+    handed, wait, worked, stopping, launching = None, 0, None, False, False
     try:
         target = look.TARGET % job["token"] if job.get("token") else None
         agent.mark(sid, "stopping", os.getpid(), what, target)
@@ -850,29 +899,41 @@ def wait_and_stop(job):
             agent.result(sid, what, "cancelled", "취소됨(--cancel)", handed)
             return
         signal.signal(signal.SIGTERM, _ignore)  # 내리기 시작한 뒤에는 취소하지 않는다
+        stopping = True
         closed = None
         if claude != "absent" or then is None:  # 스스로 끝났어도 stop 이면 띄움 스크립트·탭은 닫는다
-            closed = down.stop_now(agent, sid, close_tab=then is None)
+            # 다시 띄울 길이면 SIGTERM 에 안 끝나는 옛 Claude 를 강제로(worker-thread stop --kill) — 내려간 채 남기지 않는다
+            closed = down.stop_now(agent, sid, close_tab=then is None, kill=relaunch)
+        launching = True
         detail = follow(agent, sid, then, job.get("token"), closed)
+        if agent.stopped_how.get(sid) == "killed":
+            detail = "%s — %s" % (detail, KILLED_OLD)
         if handed is not None:
             detail = "%s — %s" % (detail, handoff.line(handed, wait))
         if work.line(worked):
             detail = "%s — %s" % (detail, work.line(worked))
         if worked and worked["left"]:
             before = len(agent.notes)
-            _killed(agent, what, worked["left"], then in ("restart", "rotate"))
+            _killed(agent, what, worked["left"], worked.get("again"), relaunch)
             if agent.notes[before:]:
                 detail = "%s — %s" % (detail, " / ".join(agent.notes[before:]))
         if then != "remove":
             agent.unmark(sid)
             agent.result(sid, what, "done", detail, handed)
     except Stop as stop:
+        detail = stop if handed is None else "%s — %s" % (stop, handoff.line(handed, wait))
         try:
             agent.unmark(sid)
-            agent.result(sid, what, "failed", stop if handed is None else "%s — %s" % (stop, handoff.line(handed, wait)),
-                         handed)
         except Stop:
             pass  # 홈이 없으면 적을 곳이 없다(remove 가 홈까지 치운 뒤 등)
+        if relaunch and stopping:  # 내렸다 다시 띄우는 길의 실패 — 조용히 끝나지 않게 부모(와 사람)에게 바로
+            missed = _relaunch_failed(agent, sid, what, launching, stop)
+            if missed:
+                detail = "%s — %s" % (detail, " / ".join(missed))
+        try:
+            agent.result(sid, what, "failed", detail, handed)
+        except Stop:
+            pass
 
 
 def discard(agent):

@@ -26,7 +26,9 @@ EXAMPLE = {"paths": {"lock_script": "~/<홈 기준 경로>/run-lock.sh"},
                       "message": "<막을 때 보일 글>"},
                      {"name": "glob-dotdot", "glob-dotdot": {}, "message": "<막을 때 보일 글>"},
                      {"name": "settings-deny", "settings-deny": {"kinds": ["Read", "Edit", "Write"]},
-                      "message": "<막을 때 보일 글>"}]}
+                      "message": "<막을 때 보일 글>"},
+                     {"name": "<막을 mcp 도구>", "tool-deny": {"names": ["mcp__<서버 이름>__*"]},
+                      "message": "<막을 때 보일 글 — 까닭과 대신 쓸 길>"}]}
 
 
 def _dump(value):

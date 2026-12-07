@@ -1,5 +1,5 @@
 {
-  "description": "agents 훅 둘 — (1) 질문 창 가르기(PreToolUse, matcher AskUserQuestion). 이 플러그인을 켠 홈의 모든 세션에 걸린다(홈마다 사본을 넣지 않는다 — 정본은 여기 한 자리). 물을 곳은 부모다: 그 홈에 부모 기록(hierarchy)이 있으면 막고 부모에게 묻는 길(agent send <부모> '<글>' --upward)을 Claude 에게 돌려준다. 부모 기록이 없으면(나무의 꼭대기 — 부모 없는 손 세션) 지나간다. 기록을 못 읽으면 막는다. 다른 도구·권한 확인 창·세션 사이 글에는 걸리지 않는다. 판정은 src/scripts/agent/commands/ask_gate.py(agent 가 홈의 기록 자리를 agent-home 에게, 부모 기록을 hierarchy 에게 묻는다). (2) 명령 규칙(PreToolUse, matcher Bash — 이 플러그인을 켠 모든 세션, 스위치 없음): 프로젝트 <저장소 꼭대기>/.agents/guard/rules.json 과 스튜디오 세팅 agents.command-rules 의 rules·paths 를 합친 규칙(deny·wrap·protect)에 걸리는 명령을 막는다(src/scripts/command_rules/main.py pre-tool). 규칙이 하나도 없으면 파일 몇 개를 보기만 하고 바로 지나가고, 설정이 깨졌으면 막지 않고 한 줄 알린다. 자기 오류로는 막지 않는다.",
+  "description": "agents 훅 셋 — (1) 질문 창 가르기(PreToolUse, matcher AskUserQuestion). 이 플러그인을 켠 홈의 모든 세션에 걸린다(홈마다 사본을 넣지 않는다 — 정본은 여기 한 자리). 물을 곳은 부모다: 그 홈에 부모 기록(hierarchy)이 있으면 막고 부모에게 묻는 길(agent send <부모> '<글>' --upward)을 Claude 에게 돌려준다. 부모 기록이 없으면(나무의 꼭대기 — 부모 없는 손 세션) 지나간다. 기록을 못 읽으면 막는다. 다른 도구·권한 확인 창·세션 사이 글에는 걸리지 않는다. 판정은 src/scripts/agent/commands/ask_gate.py(agent 가 홈의 기록 자리를 agent-home 에게, 부모 기록을 hierarchy 에게 묻는다). (2) 명령 규칙(PreToolUse, matcher Bash — 이 플러그인을 켠 모든 세션, 스위치 없음): 프로젝트 <저장소 꼭대기>/.agents/guard/rules.json 과 스튜디오 세팅 agents.command-rules 의 rules·paths 를 합친 규칙(deny·wrap·protect·glob-dotdot·settings-deny)에 걸리는 명령을 막는다(src/scripts/command_rules/main.py pre-tool). 규칙이 하나도 없으면 파일 몇 개를 보기만 하고 바로 지나가고, 설정이 깨졌으면 막지 않고 한 줄 알린다. 자기 오류로는 막지 않는다. (3) 도구 막기(PreToolUse, matcher mcp__.* — 같은 pre-tool, 같은 규칙 자리): 규칙 종류 tool-deny 의 도구 이름 glob 에 맞는 mcp 도구 부름을 permissionDecision deny 와 까닭(규칙의 message)으로 막는다. 규칙 없음·설정 깨짐·자기 오류는 (2)와 같이 지나간다. mcp 아닌 도구에는 돌지 않는다.",
   "hooks": {
     "PreToolUse": [
       {
@@ -13,6 +13,15 @@
       },
       {
         "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/src/scripts/command_rules/main.py\" pre-tool"
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*",
         "hooks": [
           {
             "type": "command",

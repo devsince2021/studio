@@ -159,6 +159,90 @@ class WorkWaitTest(Base):
         self.assertTrue(wait_for(lambda: "[agent → boss]" in self.inbox() and "long test" in self.inbox()))
         self.assertTrue(wait_for(lambda: "[agent → a1]" in self.inbox() and "다시 돌려라" in self.inbox()))
 
+    def test_past_the_cap_the_relaunched_session_gets_how_to_run_it_again(self):
+        # 다시 뜬 세션에는 죽은 일을 다시 걸 재료를 준다 — 잘리지 않은 명령 줄 전체·그 셸의 자리(cwd)·출력 파일 자리
+        self.set_agent({"work_wait_seconds": 1})
+        whole = "long test " + " ".join("part%02d" % i for i in range(40)) + " the-end"
+        self.set_lines("work_cmd", whole)
+        sid = self.started()["session_id"]
+        self.work_on()
+        self.ok("restart", "a1")
+        self.assertTrue(wait_for(lambda: (self.result(sid) or {}).get("what") == "restart", 30))
+        self.assertEqual(self.result(sid)["outcome"], "done", self.result(sid))
+        told = lambda: [r["message"]["content"] for r in self.inbox_rows()  # noqa: E731
+                        if "살아 있던 일이 죽었다" in r["message"]["content"]]
+        self.assertTrue(wait_for(lambda: told(), 30))
+        said = told()[0]
+        self.assertIn(whole, said)
+        self.assertIn(os.path.realpath(self.folder), said)
+        self.assertIn(os.path.realpath(os.path.join(self.bin, "tasks", "w1.output")), said)
+
+    def test_a_claude_deaf_to_sigterm_is_killed_and_relaunched(self):
+        # SIGTERM 을 듣지 않고 버티는 옛 Claude — 기다림이 다하면 SIGKILL 로 끝내고 다시 띄운다(내려간 채 두지 않는다)
+        sid = self.started()["session_id"]
+        self.set_lines("term_ignore", "1")
+        self.ok("restart", "a1")
+        self.assertTrue(wait_for(lambda: (self.result(sid) or {}).get("what") == "restart", 60))
+        last = self.result(sid)
+        self.assertEqual(last["outcome"], "done", last)
+        self.assertTrue(os.path.exists(os.path.join(self.bin, "term.ignored")))
+        self.assertEqual(len(self.runs()), 2)
+        self.assertTrue(wait_for(lambda: self.state() != "absent", 30))
+
+    def test_relaunch_failure_tells_the_parent_and_the_person(self):
+        # 내린 뒤 다시 띄우지 못하면 조용히 끝나지 않는다 — 부모에게 바로, 사람에게는 Discord 알림 한 건
+        calls = self.fake_discord()
+        self.hand_session("boss")
+        sid = self.started()["session_id"]
+        self.set_busy()
+        self.ok("restart", "a1")
+        tokens = json.loads(json.dumps(self.parts["tokens"]))
+        for entry in tokens.values():
+            entry["policy"]["enabled"] = False
+        self.write("tokens", tokens)  # 쉬기를 기다리는 사이 쓸 토큰이 없어졌다 — 다시 띄우기가 실패한다
+        self.set_status("idle")
+        self.assertTrue(wait_for(lambda: (self.result(sid) or {}).get("what") == "restart", 30))
+        self.assertEqual(self.result(sid)["outcome"], "failed", self.result(sid))
+        self.assertTrue(wait_for(lambda: "[agent → boss]" in self.inbox() and "다시 띄우지 못했다" in self.inbox(), 30))
+        self.assertTrue(wait_for(lambda: len(calls) == 1, 30), calls)
+        self.assertIn("a1", calls[0]["body"]["content"])
+
+    def fake_discord(self):
+        """사람 알림(notify)의 가짜 Discord(AGENTS_NOTIFY_FAKE_BASE 의 로컬 HTTP 서버)와 웹훅 파일 — 받은 글 목록."""
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):
+                size = int(self.headers.get("Content-Length") or 0)
+                calls.append({"path": self.path, "body": json.loads(self.rfile.read(size).decode("utf-8"))})
+                reply = json.dumps({"id": "9", "channel_id": "8"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.daemon = True
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        hook = os.path.join(self.top, "discord-webhook")
+        with open(hook, "w") as f:
+            f.write("https://discord.com/api/webhooks/123/fake_TOKEN\n")
+        os.chmod(hook, 0o600)
+        self.SETTINGS = dict(self.SETTINGS, notify=("agents", "notify"))
+        self.write("notify", {"webhook_file": hook})
+        self.env.update(AGENTS_NOTIFY_FAKE_BASE="http://127.0.0.1:%d" % server.server_address[1],
+                        AGENTS_NOTIFY_STATE_DIR=os.path.join(self.top, "notify-state"))
+        return calls
+
     def test_without_work_it_stops_right_away(self):
         sid = self.started()["session_id"]
         got = self.ok("restart", "a1")

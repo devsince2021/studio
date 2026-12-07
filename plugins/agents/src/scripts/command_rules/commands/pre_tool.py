@@ -1,4 +1,9 @@
-"""pre-tool — 명령 규칙 훅(모든 세션의 PreToolUse Bash — 이 플러그인의 src/hooks/hooks.json 이 matcher Bash 로 건다, 스위치 없음).
+"""pre-tool — 명령 규칙 훅(모든 세션의 PreToolUse Bash·mcp 도구 — 이 플러그인의 src/hooks/hooks.json 이 matcher Bash 와 mcp__.* 로
+건다, 스위치 없음).
+
+도구 이름(tool_name)이 Bash 가 아니면 도구 막기(tool-deny 규칙, cmdrules.judge_tool)만 본다 — 막으면 종료 0과 PreToolUse JSON
+(hookSpecificOutput.permissionDecision "deny" + permissionDecisionReason — Claude 에게 까닭이 보인다). 규칙 없음·설정 깨짐·자기 오류는
+Bash 와 같이 지나간다(설정 문제는 stderr 한 줄과 세션마다 한 번의 추가 맥락).
 
 내장 판정 하나(rm-bare-var — rm 대상의 맨 변수, cmdrules.bare_rm)는 설정 없이 늘 건다. 표준 입력으로 훅 JSON 을 받는다. 막으면 종료 2와 이유 한 줄(stderr — Claude 에게 돌아간다). 규칙이 하나도 없으면 파일 몇 개를 보기만
 하고 바로 지나간다. 설정이 깨졌으면 막지 않고 한 줄 알린다(그 규칙·파일만 빼고 나머지는 건다) — stderr 한 줄(매번)과 세션마다 한 번의
@@ -19,6 +24,9 @@ def main(args):
                          % (TAG, " ".join(args)))
     try:
         data = json.loads(sys.stdin.read() or "{}")
+        tool = data.get("tool_name") if isinstance(data, dict) else None
+        if isinstance(tool, str) and tool and tool != "Bash":
+            return _tool(data, tool)
         tool_input = data.get("tool_input") if isinstance(data, dict) else None
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
         if not isinstance(command, str) or not command.strip():
@@ -36,6 +44,28 @@ def main(args):
     if reason:
         sys.stderr.write("%s %s\n" % (TAG, reason))
         return 2
+    if problems:
+        _notice_once(data.get("session_id"), problems)
+    return 0
+
+
+def _tool(data, tool):
+    """Bash 가 아닌 도구 부름 — tool-deny 규칙에 맞으면 PreToolUse deny JSON(종료 0). 자기 오류로는 막지 않는다."""
+    try:
+        cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else os.getcwd()
+        from command_rules.libs import cmdrules
+        rules, problems = cmdrules.active(cwd)
+        if problems:
+            sys.stderr.write("%s 명령 규칙 설정에 문제가 있어 그 부분은 걸지 않는다(config check): %s\n" % (TAG, "; ".join(problems)))
+        reason = cmdrules.judge_tool(tool, rules) if rules else None
+    except Exception as error:  # noqa: BLE001 — 자기 오류로는 막지 않는다
+        sys.stderr.write("%s 판정하지 못해 지나간다: %s: %s\n" % (TAG, type(error).__name__, error))
+        return 0
+    if reason:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                            "permissionDecisionReason": "%s %s" % (TAG, reason)}},
+                                    ensure_ascii=False) + "\n")
+        return 0
     if problems:
         _notice_once(data.get("session_id"), problems)
     return 0

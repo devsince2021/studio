@@ -7,8 +7,8 @@ libs/sessions.py 의 WORK — 직계 자식 셸의 스냅숏 표지, 끝 표지 
 
 칸(골라서): work_wait_seconds — 살아 있는 일을 기다리는 상한(초, 양의 숫자). 없으면 조절 값 AGENTS_AGENT_WORK_WAIT_SECONDS(운영 1800 —
 약 23분짜리 시험에도 여유. 그 사이 옛 토큰이 막히면 막혀 바로 옮기는 길이 따로 바로 옮긴다).
-결과 꼴: {"waited_seconds": 수, "left": [<일 한 줄>…](상한을 넘겨 죽인 것 — 비면 끝난 뒤 내림), "unknown": "<못 잰 까닭>" 또는 null,
-"cap": 그때의 상한 초}.
+결과 꼴: {"waited_seconds": 수, "left": [<일 한 줄>…](상한을 넘겨 죽인 것 — 비면 끝난 뒤 내림), "again": [<다시 걸 재료 한 줄>…](left 와
+같은 일 — 셸은 자르지 않은 명령·자리·출력 파일), "unknown": "<못 잰 까닭>" 또는 null, "cap": 그때의 상한 초}.
 """
 import time
 
@@ -28,7 +28,10 @@ LATE = "살아 있는 일이 상한(%g초) 안에 안 끝나 죽이고 내렸다
 WAITED = "살아 있는 일이 끝난 뒤 내림(%g초)"
 UNKNOWN = "살아 있는 일을 재지 못해 미루지 않았다(%s)"
 TELL_PARENT = "%s: 세션을 내리며(%s) 살아 있던 일을 죽였다 — %s"
-TELL_SESSION = "세션을 내리며(%s) 살아 있던 일이 죽었다: %s — 필요하면 다시 돌려라."
+# 다시 뜬 세션에는 다시 걸 재료(again 줄, 한 줄에 일 하나)를 준다 — 잘린 명령·pid 만으로는 다시 걸 수 없다(2026-12-07 교대).
+TELL_SESSION = "세션을 내리며(%s) 살아 있던 일이 죽었다 — 필요하면 그 자리에서 다시 돌려라(지난 출력은 출력 파일에 남아 있다):\n%s"
+AGAIN_SHELL = "- 셸(옛 pid %s) — 명령: %s / 자리: %s / 출력: %s"
+AGAIN_AGENT = "- 하위 에이전트 %s: %s"
 # 미루는 동안 stopping 표시의 note 에 갈아 적는 단계 한 줄(state·info 의 pending.why 가 이것을 그대로 보인다 — look.pending_why).
 # 앞머리 PHASE 로 이 단계 표시인지 가린다. 일 목록은 짧게(개수와 첫 일), 바뀌면(개수·첫 일) 다시 적는다.
 PHASE = "살아 있는 일이 끝나길 기다림"
@@ -57,14 +60,19 @@ def limit():
 
 
 def running(agent, sid):
-    """(살아 있는 일 [<한 줄>…], 못 잰 까닭 또는 None). 한 줄 = 셸은 "셸 pid <pid>: <명령>", 하위 에이전트는 "하위 에이전트 <id>: <설명>"."""
+    """(살아 있는 일 [<한 줄>…], 못 잰 까닭 또는 None, 다시 걸 재료 [<한 줄>…]). 한 줄 = 셸은 "셸 pid <pid>: <명령>", 하위 에이전트는
+    "하위 에이전트 <id>: <설명>". 재료 줄(AGAIN_SHELL·AGAIN_AGENT)은 같은 차례 — 셸은 자르지 않은 명령·자리·출력 파일(모르면 -)."""
     try:
         got = agent.home("work", "--id", sid)
     except Stop as stop:
-        return [], packages.one_line(stop)
-    rows = ["셸 pid %s: %s" % (row.get("pid"), row.get("command")) for row in got.get("shells") or []]
-    rows += ["하위 에이전트 %s: %s" % (row.get("id"), row.get("description") or "-") for row in got.get("agents") or []]
-    return rows, None
+        return [], packages.one_line(stop), []
+    shells, agents = got.get("shells") or [], got.get("agents") or []
+    rows = ["셸 pid %s: %s" % (row.get("pid"), row.get("command")) for row in shells]
+    rows += ["하위 에이전트 %s: %s" % (row.get("id"), row.get("description") or "-") for row in agents]
+    again = [AGAIN_SHELL % (row.get("pid"), row.get("full") or row.get("command"), row.get("cwd") or "-",
+                            row.get("output") or "-") for row in shells]
+    again += [AGAIN_AGENT % (row.get("id"), row.get("description") or "-") for row in agents]
+    return rows, None, again
 
 
 def shown(rows):
@@ -73,7 +81,7 @@ def shown(rows):
 
 def notice(agent, sid, hint):
     """기다림을 거는 명령의 결과 notices 에 실을 한 줄(hint — FORCE_HINT·CANCEL_HINT 를 덧붙인다), 없으면 None."""
-    rows, _ = running(agent, sid)
+    rows, _, _ = running(agent, sid)
     return "%s. %s" % (HELD % (shown(rows), limit()), hint) if rows else None
 
 
@@ -100,7 +108,7 @@ def until_done(agent, sid, claude, cancelled, relabel=None, hint=FORCE_HINT):
     cap = limit()
     if claude == "absent":
         return _result(0, [], None, cap), claude
-    rows, unknown = running(agent, sid)
+    rows, unknown, again = running(agent, sid)
     waited = bool(rows)
     shown_brief = None
     while rows and time.time() - began < cap:
@@ -113,16 +121,16 @@ def until_done(agent, sid, claude, cancelled, relabel=None, hint=FORCE_HINT):
         time.sleep(tuning.seconds(rest.POLL))
         claude = rest.until_rest(agent, sid, cancelled)
         if claude is None:
-            return _result(time.time() - began, rows, None, cap), None
+            return _result(time.time() - began, rows, None, cap, again), None
         if claude == "absent":
-            rows = []
+            rows, again = [], []
             break
-        rows, unknown = running(agent, sid)
-    return _result(time.time() - began if waited else 0, rows, unknown, cap), claude
+        rows, unknown, again = running(agent, sid)
+    return _result(time.time() - began if waited else 0, rows, unknown, cap, again), claude
 
 
-def _result(waited, left, unknown, cap):
-    return {"waited_seconds": round(waited, 1), "left": list(left), "unknown": unknown, "cap": cap}
+def _result(waited, left, unknown, cap, again=()):
+    return {"waited_seconds": round(waited, 1), "left": list(left), "again": list(again), "unknown": unknown, "cap": cap}
 
 
 def line(got):

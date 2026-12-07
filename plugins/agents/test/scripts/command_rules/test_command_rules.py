@@ -1603,6 +1603,140 @@ class NewKindsHookTest(HookTest):
                          [("build-lock", "wrap"), ("glob-dotdot", "glob-dotdot"), ("settings-deny", "settings-deny")])
 
 
+ARTIFACT_MSG = "아티팩트 금지 — 시각 자료는 로컬 HTML 파일로 만들어 브라우저에서 연다"
+
+
+def tool_rule(**extra):
+    rule = {"name": "no-artifacts", "tool-deny": {"names": ["mcp__claude-artifacts__*"]}, "message": ARTIFACT_MSG}
+    rule.update(extra)
+    return rule
+
+
+class ToolDenyTest(Env):
+    """도구 막기 `tool-deny` — mcp 도구 이름을 glob 으로 맞대 막는다(Bash 판정과 따로)."""
+
+    def test_judge_tool(self):
+        rules, problems = cmdrules.merge([tool_rule()], [], {})
+        self.assertEqual(problems, [])
+        self.assertEqual(rules[0]["kind"], "tool-deny")
+        for name in ("mcp__claude-artifacts__publish_version", "mcp__claude-artifacts__read_artifact",
+                     "mcp__claude-artifacts__guide"):
+            with self.subTest(name=name):
+                why = cmdrules.judge_tool(name, rules)
+                self.assertIn("명령 규칙 no-artifacts:", why)
+                self.assertIn(name, why)
+                self.assertIn(ARTIFACT_MSG, why)
+        for name in ("mcp__easel__chart", "mcp__claude-artifactsX__guide", "Bash", "", None):
+            with self.subTest(name=name):
+                self.assertIsNone(cmdrules.judge_tool(name, rules))
+        self.assertIsNone(cmdrules.judge_tool("mcp__claude-artifacts__guide", []))
+
+    def test_bash_judge_skips_tool_rules(self):
+        """Bash 판정은 도구 규칙을 보지 않는다 — 같은 목록에 섞여 있어도(읽지 못한 명령도)."""
+        rules, _ = cmdrules.merge([tool_rule()], [], {})
+        self.assertIsNone(self.r("echo mcp__claude-artifacts__guide", rules))
+        self.assertIsNone(self.r("echo 'mcp__claude-artifacts__guide", rules))
+        self.assertTrue(self.r(SEND, self.rules + rules))
+
+    def test_bad_forms_are_dropped(self):
+        bad = [{"name": "no-names", "tool-deny": {}, "message": "m"},
+               {"name": "empty", "tool-deny": {"names": []}, "message": "m"},
+               {"name": "not-mcp", "tool-deny": {"names": ["Read"]}, "message": "m"},
+               {"name": "spaced", "tool-deny": {"names": ["mcp__a b"]}, "message": "m"},
+               {"name": "not-list", "tool-deny": {"names": "mcp__x__*"}, "message": "m"},
+               tool_rule(name="typo", remote=True, **{"tool-deny": {"names": ["mcp__x__*"], "extra": 1}})]
+        rules, problems = cmdrules.merge(bad, [], {})
+        self.assertEqual([r["name"] for r in rules], ["typo"])
+        text = " ".join(problems)
+        for word in ("no-names", "empty", "not-mcp", "spaced", "not-list", "tool-deny.extra", "remote"):
+            self.assertIn(word, text)
+
+    def test_scope(self):
+        rules, _ = cmdrules.merge([tool_rule(agents=["marketer"])], [], {})
+        self.assertFalse(cmdrules.applies(rules[0], {"STUDIO_AGENT": "other"}))
+        self.assertTrue(cmdrules.applies(rules[0], {"STUDIO_AGENT": "marketer"}))
+
+
+class ToolDenyHookTest(HookTest):
+    """도구 막기의 훅 전체 — mcp 도구 이름으로 부르면 PreToolUse JSON(permissionDecision deny + 까닭), 종료 0."""
+
+    def tool(self, name, session=None, cwd=None):
+        payload = {"tool_name": name, "tool_input": {"title": "x", "content": "<!DOCTYPE html>"}, "cwd": cwd or self.repo}
+        if session:
+            payload["session_id"] = session
+        return subprocess.run([sys.executable, ENTRY, "pre-tool"], input=json.dumps(payload), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=cwd or self.repo)
+
+    def denied(self, done):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "deny"))
+        return out["permissionDecisionReason"]
+
+    def test_machine_rule_denies_with_reason(self):
+        self.machine({"rules": [tool_rule()]})
+        why = self.denied(self.tool("mcp__claude-artifacts__publish_version"))
+        self.assertIn("%s 명령 규칙 no-artifacts:" % TAG, why)
+        self.assertIn(ARTIFACT_MSG, why)
+        done = self.tool("mcp__easel__chart")
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+        self.assertEqual(self.hook("ls").returncode, 0)  # Bash 는 그대로
+
+    def test_project_rule_denies(self):
+        self.project({"rules": [tool_rule()]})
+        self.assertIn(ARTIFACT_MSG, self.denied(self.tool("mcp__claude-artifacts__guide")))
+        code, report = self.check()
+        self.assertEqual(code, 0, report)
+        self.assertEqual([(r["name"], r["kind"]) for r in report["active"]], [("no-artifacts", "tool-deny")])
+
+    def test_no_rules_passes_quietly(self):
+        for cwd in (self.repo, self.tmp):
+            done = self.tool("mcp__claude-artifacts__publish_version", cwd=cwd)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_broken_config_does_not_block(self):
+        self.project("{ not json")
+        done = self.tool("mcp__claude-artifacts__publish_version", session="t1")
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("JSON 이 아니다", done.stderr)
+        out = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertNotIn("permissionDecision", out)
+        self.assertIn("JSON 이 아니다", out["additionalContext"])
+        with open(self.settings, "w") as f:
+            f.write("{")
+        self.env["STUDIO_SETTINGS"] = self.settings
+        done = self.tool("mcp__claude-artifacts__publish_version", session="t2")
+        self.assertEqual(done.returncode, 0)
+        self.assertNotIn("permissionDecision", done.stdout)
+        self.project({"rules": [tool_rule(**{"tool-deny": {"names": ["Read"]}})]})  # 꼴이 틀린 규칙 — 빼고 알림
+        done = self.tool("mcp__claude-artifacts__publish_version", session="t3")
+        self.assertEqual(done.returncode, 0)
+        self.assertNotIn("permissionDecision", done.stdout)
+        self.assertIn("mcp__", done.stderr)
+
+    def test_scoped_to_agents(self):
+        self.machine({"rules": [tool_rule(agents=["marketer"])]})
+        self.env.pop("STUDIO_AGENT", None)  # 이 세션의 이름이 새지 않게
+        done = self.tool("mcp__claude-artifacts__publish_version")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+        self.env["STUDIO_AGENT"] = "marketer"
+        self.denied(self.tool("mcp__claude-artifacts__publish_version"))
+
+
+class ReadmeToolDenyTest(Env):
+    """command_rules README "예 — 도구 막기" 의 규칙이 꼴에 맞고 그대로 막는다."""
+
+    def test_readme_tool_example(self):
+        with open(os.path.join(PACKAGE_DIR, "README.md"), encoding="utf-8") as f:
+            text = f.read()
+        part = text.split("### 예 — 도구 막기", 1)[1]
+        block = part.split("```json\n", 1)[1].split("```", 1)[0]
+        rules, problems = cmdrules.merge(json.loads(block)["agents"]["command-rules"]["rules"], [], {})
+        self.assertEqual(problems, [])
+        self.assertTrue(cmdrules.judge_tool("mcp__claude-artifacts__publish_version", rules))
+        self.assertIsNone(cmdrules.judge_tool("mcp__easel__chart", rules))
+
+
 class ReadmeExampleTest(Env):
     """command_rules README "예 — 규칙 셋" 의 규칙 파일이 꼴에 맞고 시험의 예시와 같은 판정을 낸다(문서가 어긋나지 않게)."""
 
@@ -1670,6 +1804,20 @@ class SourceTest(unittest.TestCase):
                               stderr=subprocess.PIPE, universal_newlines=True,
                               env=dict(os.environ, CLAUDE_PLUGIN_ROOT=PLUGIN_DIR, STUDIO_SETTINGS="/nonexistent"))
         self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_hooks_json_tools(self):
+        """agents hooks.json 이 mcp 도구(matcher mcp__.*) 앞에도 같은 pre-tool 을 건다 — 도구 막기(tool-deny). 다른 도구에는 걸지 않는다."""
+        import re
+        with open(os.path.join(PLUGIN_DIR, "src", "hooks", "hooks.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        rows = [r for r in data["hooks"]["PreToolUse"] if r["matcher"] == "mcp__.*"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([h["command"] for h in rows[0]["hooks"]],
+                         ['python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/command_rules/main.py" pre-tool'])
+        for name in ("mcp__claude-artifacts__publish_version", "mcp__easel__chart"):
+            self.assertTrue(re.fullmatch(rows[0]["matcher"], name))
+        for name in ("Read", "Bash", "AskUserQuestion", "Agent"):
+            self.assertFalse(re.search(rows[0]["matcher"], name))
 
 
 if __name__ == "__main__":

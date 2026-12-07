@@ -1,7 +1,8 @@
-"""stop [--pid <pid>] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>]] --exec-prefix <JSON 배열>
+"""stop [--pid <pid> [--kill]] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>]] --exec-prefix <JSON 배열>
 — Claude 에 SIGTERM 을 보내 곱게 끝낸다. 기본은 탭과 띄움 스크립트를 남긴다(띄움 스크립트는 다음 토큰을 기다린다).
 --close-tab 이면 그 뒤 띄움 스크립트도 끝내고 탭까지 닫는다 — 닫지 못한 것은 멈추지 않고 notices 로 알린다
-(그때는 --pid 를 빼도 된다 — Claude 가 이미 없을 때)."""
+(그때는 --pid 를 빼도 된다 — Claude 가 이미 없을 때).
+--kill 이면 SIGTERM 기다림이 다해도 멈추지 않고 직계 자식에 SIGTERM·Claude 에 SIGKILL 을 보내고 다시 기다린다(process "killed")."""
 import argparse
 import json
 import sys
@@ -13,6 +14,8 @@ from libs.errors import Stop
 def main(args):
     parser = argparse.ArgumentParser(prog="main.py stop")
     parser.add_argument("--pid", type=int, help="끝낼 Claude 의 pid(--close-tab 이면 빼도 된다)")
+    parser.add_argument("--kill", action="store_true",
+                        help="SIGTERM 기다림이 다하면 직계 자식에 SIGTERM·Claude 에 SIGKILL 뒤 다시 기다린다(내렸다 다시 띄우는 길)")
     parser.add_argument("--close-tab", action="store_true",
                         help="Claude 가 끝난 뒤 띄움 스크립트도 끝내고 탭까지 닫는다(못 닫으면 notices 로 알림)")
     parser.add_argument("--home", help="Claude 홈(--close-tab 일 때 꼭, 띄울 때 준 값)")
@@ -29,6 +32,8 @@ def main(args):
         tab = {"home": opts.home, "session_id": opts.session_id, "terminal": opts.terminal, "handle": opts.handle}
     elif opts.home or opts.session_id or opts.terminal or opts.handle:
         raise Stop("--home·--session-id·--terminal·--handle 은 --close-tab 과 함께만 쓴다")
-    result = thread.stop(runner.Runner(runner.parse(opts.exec_prefix)), opts.pid, tab)
+    if opts.kill and opts.pid is None:
+        raise Stop("--kill 은 --pid 와 함께만 쓴다")
+    result = thread.stop(runner.Runner(runner.parse(opts.exec_prefix)), opts.pid, tab, opts.kill)
     sys.stdout.write(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     return 0

@@ -15,10 +15,12 @@ from libs.errors import Stop
 STOP_WAIT = "AGENTS_AGENT_STOP_WAIT_SECONDS"  # 내리라고 한 뒤 absent 로 확인돼야 하는 시간
 
 
-def stop_now(agent, sid, close_tab=False):
+def stop_now(agent, sid, close_tab=False, kill=False):
     """Claude 에 SIGTERM, 그 뒤 STOP_WAIT 안에 absent 확인. close_tab 이 아니면(restart·rotate·remove) 탭과 띄움
     스크립트는 남긴다. close_tab 이면(stop) Claude 가 끝난 뒤 띄움 스크립트도 끝내고 기록된 탭까지 닫는다 —
-    닫지 못한 것은 멈추지 않고 알린다. 돌려줌: 탭 정리 결과 {"tab", "notices"}(close_tab 이 아니면 None)."""
+    닫지 못한 것은 멈추지 않고 알린다. 돌려줌: 탭 정리 결과 {"tab", "notices"}(close_tab 이 아니면 None).
+    kill(내렸다 다시 띄우는 restart·rotate): SIGTERM 기다림이 다해도 멈추지 않고 강제로 끝낸다(worker-thread stop --kill) —
+    SIGTERM 을 듣지 않는 옛 Claude 가 내려간 채 남아 새 세션이 뜨지 않던 것(2026-12-07). 끝낸 꼴은 agent.stopped_how[sid]."""
     meta = agent.home("meta", "--id", sid)
     closed = None
     if close_tab:
@@ -30,8 +32,9 @@ def stop_now(agent, sid, close_tab=False):
         got = agent.thread(*args)
         closed = {"tab": got["tab"], "notices": got["notices"]}
     elif meta["running"]:
-        got = agent.thread("stop", "--pid", str(meta["pid"]))
-        agent.stopped_tty[sid] = got.get("tty")  # 이어 띄울 때 옛 탭(띄움 스크립트가 없는 탭 — 들인 손 탭 등)을 볼 길
+        got = agent.thread("stop", "--pid", str(meta["pid"]), *(["--kill"] if kill else []))
+        agent.stopped_tty[sid] = got.get("tty")
+        agent.stopped_how[sid] = got.get("process")  # 이어 띄울 때 옛 탭(띄움 스크립트가 없는 탭 — 들인 손 탭 등)을 볼 길
     down, seen = rest.until_state(agent, sid, lambda s: s["claude"]["state"] == "absent", tuning.seconds(STOP_WAIT))
     if not down:
         raise Stop("내리라고 한 뒤 %g초 안에 absent 가 되지 않았다(마지막 상태 %s)"

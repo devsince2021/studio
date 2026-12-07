@@ -80,7 +80,7 @@ python3 plugins/coding-tools/src/scripts/guard/main.py <명령> …
 - **조건**: 긱 작업 경로에 리베이스가 진행 중이고(`rebase-merge`·`rebase-apply`), 리베이스하는 브랜치가 긱 브랜치이고, **표지** `<긱 작업 경로의 git 자리>/<rebase_marker>`(`tools-rebase.json` — 흐름이 부딪힌 리베이스를 넘길 때 쓴다)의 `onto`가 진행 중인 리베이스의 `onto`와 같을 때(`flowrules.flow_rebase`). 표지 자리는 리드 작업 경로의 `.git` 안이라 긱이 쓰지 못한다(작업 경로 밖·`.git` 쓰기 막음). 표지 없이 진행 중인 리베이스·표지가 다른 리베이스의 것·진행 중이 아님이면 예외가 없다.
 - **여는 git**: `git rebase --continue`·`git rebase --abort`(정확히 그 한 인자), `git checkout --ours|--theirs -- <파일>…`(`--`가 꼭 있고 그 뒤에 옵션이 없을 때). `git add`·`status`·`diff`·`restore --source … -- <파일>`은 원래 막히지 않는다. 다른 작업 경로를 가리키는 `-C`·`cd`는 그대로 막는다(기준 자리 판정은 예외 뒤에도 돈다).
 - **그대로 막는 것**: `git rebase --skip`(커밋이 사라진다), 새 리베이스(`git rebase <브랜치>`·`-i`), 브랜치 옮기는 `checkout`·`switch`, 그 밖 `git_blocked`. 리뷰 긱에는 예외가 없다.
-- **리베이스 중 커밋**: `--continue`가 다시 쓰는 커밋은 `git commit`이 아니라 판정하지 않는다(원래 커밋 제목이 그대로 옮겨진다). 끝난 뒤의 기록 커밋 `<흐름> rebase: …`는 곁 단계 — 관문 `rebase-done`: 표지가 있고, 리베이스가 끝났고(진행 중 아님), 표지의 `onto`가 HEAD의 조상이고(되돌렸으면 안 됨), `onto` 뒤에 `rebase` 기록이 아직 없을 때 한 번.
+- **리베이스 중 커밋**: `--continue`가 다시 쓰는 커밋은 `git commit`이 아니라 판정하지 않는다(원래 커밋 제목이 그대로 옮겨진다). 끝난 뒤의 기록 커밋 `<흐름> rebase: …`는 곁 단계 — 관문 `rebase-done`: 표지가 있고, 리베이스가 끝났고(진행 중 아님), 표지의 `onto`가 HEAD의 조상이고(되돌렸으면 안 됨), 이 리베이스가 끝난 뒤에 `rebase` 기록이 아직 없을 때 한 번. '끝난 뒤'는 리베이스가 끝난 머리 — 긱 브랜치 reflog 의 가장 새 `rebase (finish): refs/heads/<긱 브랜치> onto <표지 onto>` 줄의 커밋(`flowrules.rebase_finished`) — 뒤다: 앞 리베이스의 기록 커밋이 이번 리베이스에서 `onto` 위로 다시 얹힌 것(새 sha)은 세지 않는다. 그 줄을 못 찾으면(reflog 없음 등) `onto` 뒤 전부를 본다.
 - **리베이스 중의 역할 가리기**: HEAD가 떨어져 있어도(detached) `rebase-merge|rebase-apply/head-name`의 브랜치로 긱을 가린다 — 리베이스 중에도 긱 울타리가 그대로 걸린다(전에는 브랜치를 못 읽어 긱이 아닌 것으로 지나갔다).
 - **턴 끝**: 작업 긱이 리베이스가 진행 중인 채 턴을 끝내려면 리드에게 알려야 한다(`대기: 리드 …` + `SendMessage`).
 

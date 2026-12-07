@@ -1,6 +1,6 @@
 # agents — 일꾼 (A축)
 
-이름 하나(작업 경로 이름)로 Claude 일꾼을 띄우고, 내리고, 다시 띄우고, 치운다. 에이전트 홈·인증(셋업 토큰 풀)·작업 쓰레드(탭과 Claude 한 번)·위아래(부모 기록 `hierarchy`)·돌리는 틀(살핌 프로세스 `scheduler`)·사람 알림(`notify`)을 `agent`가 엮는다. 모든 세션의 명령 규칙(`command-rules` — Bash 앞 훅)도 이 플러그인이 맡는다. 작업 경로는 아래 축 `place`의 `workspace`를 부른다. Claude 전용이고 일반화하지 않는다.
+이름 하나(작업 경로 이름)로 Claude 일꾼을 띄우고, 내리고, 다시 띄우고, 치운다. 에이전트 홈·인증(셋업 토큰 풀)·작업 쓰레드(탭과 Claude 한 번)·위아래(부모 기록 `hierarchy`)·돌리는 틀(살핌 프로세스 `scheduler`)·사람 알림(`notify`)을 `agent`가 엮는다. 모든 세션의 명령 규칙(`command-rules` — Bash·mcp 도구 앞 훅)도 이 플러그인이 맡는다. 작업 경로는 아래 축 `place`의 `workspace`를 부른다. Claude 전용이고 일반화하지 않는다.
 
 ## 설치
 
@@ -31,7 +31,7 @@
 | `hierarchy` | 에이전트 사이의 위아래 — 지금은 부모 하나. 건네받은 기록 자리(그 홈의 `records`)의 `hierarchy.json` 한 파일을 보고·적고·지움(`parent get·set·remove`) — 홈·세팅·다른 패키지를 모른다 | 없음 — `src/scripts/hierarchy/README.md` |
 | `scheduler` | 돌리는 틀 — 건네받은 명령 줄을 간격마다 실행(`run`)·새 세션으로 떼어 띄우기(`spawn`), 답(`{"end", "lines"}`)으로 계속·끝만 가리고 줄을 로그 파일에 덧붙임. 무엇을 돌리는지 모른다 — 에이전트마다의 살핌 프로세스가 이것 | 없음 — `src/scripts/scheduler/README.md` |
 | `notify` | 사람에게 알림 한 건(Discord 웹훅) — 같은 열쇠는 한 번만, 멘션 막음·`?wait=true`·리다이렉트 거부, 보낸 기록은 그 기기의 `~/.claude/studio/notify/`. 세팅 `agents.notify.webhook_file`(주소 파일의 자리)이 비면 꺼짐. 주소·토큰을 어디에도 싣지 않는다 | 없음 — `src/scripts/notify/README.md` |
-| `command-rules` | 모든 세션의 명령 규칙(Bash 앞 훅 하나) — 프로젝트 규칙 파일과 세팅의 기기 몫을 합쳐 막고, `config`로 칸 안내·검사. 아무도 부르지 않고 불리지 않는다. 셸 풀이는 coding-tools guard 의 사본 | 없음(`README.md`) |
+| `command-rules` | 모든 세션의 명령 규칙(Bash·mcp 도구 앞 훅) — 프로젝트 규칙 파일과 세팅의 기기 몫을 합쳐 막고, `config`로 칸 안내·검사. 아무도 부르지 않고 불리지 않는다. 셸 풀이는 coding-tools guard 의 사본 | 없음(`README.md`) |
 | `agent` (A7·A8) | 위 여섯과 `workspace`를 차례로 불러 꼴을 맞춰 건넴. 기다림 스크립트(`src/scripts/agent/libs/waiter.py`)를 떼어 띄우고, 에이전트마다의 살핌 프로세스를 `scheduler`로 띄워 한 번 보기(`agent look`)를 간격마다 부르게 함 | 있음 |
 
 ## 훅
@@ -42,6 +42,7 @@
 |---|---|---|
 | PreToolUse(matcher `AskUserQuestion`) | `agent/main.py ask-gate` | 질문 창 가르기 — 지금 Claude 홈에 부모 기록이 있으면 막고 부모에게 묻는 길(`agent send <부모> '<글>' --upward`)을 돌려준다, 없으면(부모 없는 손 세션) 지나간다, 못 읽으면 막는다 |
 | PreToolUse(matcher `Bash`) | `command_rules/main.py pre-tool` | 모든 세션의 명령 규칙 — 프로젝트 규칙 파일 `<저장소 꼭대기>/.agents/guard/rules.json`과 세팅 `agents.command-rules`의 기기 몫을 합쳐 맞는 명령을 막는다(종료 2), 자기 오류·세팅 못 찾음은 지나간다. 스위치 없음. 세부는 `src/scripts/command_rules/README.md` |
+| PreToolUse(matcher `mcp__.*`) | `command_rules/main.py pre-tool` | 도구 막기 — 같은 규칙 자리의 종류 `tool-deny`(도구 이름 glob)에 맞는 mcp 도구 부름을 PreToolUse JSON `permissionDecision: deny`와 까닭(규칙 `message`)으로 막는다(종료 0), 규칙 없음·설정 깨짐·자기 오류는 지나간다. mcp 아닌 도구에는 돌지 않는다 |
 
 ## 의존
 
@@ -54,7 +55,7 @@ agent ──→ workspace(place) ──→ machines, project
    ├────→ scheduler   (살핌 프로세스 — 건네받은 agent look 명령 줄을 간격마다)
    └────→ notify      (사람 알림 — agent notify 가 부를 때만)
 
-command-rules        (혼자 — 모든 세션의 Bash 앞 훅)
+command-rules        (혼자 — 모든 세션의 Bash·mcp 도구 앞 훅)
 ```
 
 - `agent`만 남을 부른다. `agent-home`·`agent-auth`·`worker-thread`·`hierarchy`·`scheduler`·`notify`는 서로와 place를 부르지 않고 건네받은 것만으로 돈다(`scheduler`가 돌리는 명령 줄이 `agent look`이어도 누구 것인지 모른 채 실행할 뿐이다).

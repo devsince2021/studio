@@ -1,8 +1,8 @@
-이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르지 않는다(세팅 검사 `config`는 agents `settings` 스킬이 안내한다).
+이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash·`mcp__.*`)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르지 않는다(세팅 검사 `config`는 agents `settings` 스킬이 안내한다).
 
 # command-rules — 모든 세션의 명령 규칙
 
-**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서, 설정으로 정한 명령을 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
+**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서 설정으로 정한 명령을, mcp 도구 앞에서 설정으로 정한 도구를 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny·tool-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
 
 부르는 꼴:
 
@@ -15,7 +15,11 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 
 막으면 종료 2와 이유 한 줄(`[agents command-rules] 명령 규칙 <name>: …` — stderr, Claude 에게 돌아간다). **자기 오류로는 막지 않는다** — 입력이 깨졌거나 예상 밖 오류면 종료 0과 stderr 한 줄(`판정하지 못해 지나간다`). 인자는 받지 않는다 — 모르는 인자는 stderr 한 줄과 함께 버리고 판정한다. 판을 되돌려 훅 줄이 코드보다 새 판이 되면(모르는 하위 명령) 입구는 **훅 꼴 이름**(`…pre-tool`·`…post-tool`·`…stop`·`…start`)이면 종료 0 과 stderr 한 줄로 지나간다 — 종료 2 면 그 세션의 모든 Bash 가 막힌다. 그 밖 이름은 쓰는 법(종료 2). 되돌릴 때는 훅 줄과 코드의 판을 함께 맞춘다.
 
-**모든 세션**(리드·긱·손 세션 — 플러그인이 켜진 곳이면)의 PreToolUse(Bash) 훅이다. 리드 훅·긱 울타리와 따로 돌고 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다).
+**모든 세션**(리드·긱·손 세션 — 플러그인이 켜진 곳이면)의 PreToolUse(Bash) 훅이다. 리드 훅·긱 울타리와 따로 돌고 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny·tool-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다).
+
+## 훅 `pre-tool` (PreToolUse — mcp 도구, 종류 `tool-deny`)
+
+같은 `pre-tool`을 hooks.json 이 matcher `mcp__.*`로도 건다 — mcp 도구(`mcp__<서버>__<도구>`) 부름마다 돈다. mcp 아닌 도구(Read·Edit·Agent …)에는 돌지 않는다. 훅 입력의 `tool_name`이 `Bash`가 아니면 명령 판정(내장 판정 포함)은 하지 않고 `tool-deny` 규칙만 맞댄다. 맞으면 **종료 0 과 PreToolUse JSON** `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "[agents command-rules] 명령 규칙 <name>: 도구 <도구 이름> 는 막혔다 — <message>"}}`로 막는다 — 까닭이 Claude 에게 보인다. 규칙 자리·합치기·세션 범위(`agents`·`homes`)·설정이 틀릴 때(막지 않고 stderr 한 줄과 세션마다 한 번의 추가 맥락)·자기 오류(지나감)는 Bash 와 같다. 규칙이 없으면 파일 몇 개를 보기만 하고 지나간다.
 
 ### 내장 판정 `rm-bare-var` — 설정 없이 늘 건다
 
@@ -35,7 +39,7 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 
 ### 규칙 꼴
 
-공통 칸: `name`(글, 유일 — 막는 글 머리 `명령 규칙 <name>:`), `message`(막을 때 보일 글), 종류 칸 하나(`deny`·`wrap`·`protect`·`glob-dotdot`·`settings-deny` 가운데 하나만). 골라서 — 세션 범위 `agents`(에이전트 이름 배열 — 세션 환경 `STUDIO_AGENT`)·`homes`(세션 홈 경로 배열 — 절대·`~/…`·`$VAR/…`·`@이름`, 프로젝트 규칙은 저장소 꼭대기 기준 상대 경로도. 세션의 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`)를 실제 경로로 맞대고 글롭 없이 같은 자리만). 둘 다 없으면 모든 세션에, 하나라도 있으면 그 가운데 하나가 맞는 세션에만 건다(`agents`·`homes`를 같이 두면 어느 쪽이든 맞으면). 틀린 값은 그 값만 빼고 알리고, 남는 값이 없으면 그 규칙을 빼고 알린다(모든 세션에 걸리지 않게).
+공통 칸: `name`(글, 유일 — 막는 글 머리 `명령 규칙 <name>:`), `message`(막을 때 보일 글), 종류 칸 하나(`deny`·`wrap`·`protect`·`glob-dotdot`·`settings-deny`·`tool-deny` 가운데 하나만). 골라서 — 세션 범위 `agents`(에이전트 이름 배열 — 세션 환경 `STUDIO_AGENT`)·`homes`(세션 홈 경로 배열 — 절대·`~/…`·`$VAR/…`·`@이름`, 프로젝트 규칙은 저장소 꼭대기 기준 상대 경로도. 세션의 `CLAUDE_CONFIG_DIR`(없으면 `~/.claude`)를 실제 경로로 맞대고 글롭 없이 같은 자리만). 둘 다 없으면 모든 세션에, 하나라도 있으면 그 가운데 하나가 맞는 세션에만 건다(`agents`·`homes`를 같이 두면 어느 쪽이든 맞으면). 틀린 값은 그 값만 빼고 알리고, 남는 값이 없으면 그 규칙을 빼고 알린다(모든 세션에 걸리지 않게).
 
 | 종류 | 칸 | 판정 |
 |---|---|---|
@@ -44,6 +48,7 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 | `protect` | `protect.paths`: 지킬 자리(절대 경로·`~/…`·`$VAR[/…]`·`@이름`)의 배열 | 그 아래를 **바꾸는** 명령을 막는다 — `rm`·`rmdir`·`unlink`·`mv`·`touch`·`mkdir`·`chmod`·`chown`·`chflags`·`truncate`·`tee`·`shred`·`trash`·`srm`, `cp`·`ln`·`install`·`rsync`·`ditto`의 대상, `>`·`>>` 덮어쓰기, `find -delete`·`-exec <바꾸는 명령>`(시작 자리가 그 아래거나, 시작 자리 아래의 그 자리(나 그 조상)를 이름·경로 거르개 `-name`·`-iname`·`-path`·`-ipath`·`-wholename`·`-regex`·`-iregex`가 고를 때 — 거르개가 없거나 부정 `!`·`-not`·갈래 `-o`·`-or`가 있으면 시작 자리 아래 모두, 다른 거르개는 판정하지 않는다. 시작 자리는 같은 셸의 변수(`D=…; find "$D"`)를 풀어 보고, 그래도 모르는 자리(`"$d"`·`$(…)`)는 다른 쓰기 대상처럼 판정하지 않는다), `sed -i`·`perl -i`, 앞 명령이 그 자리를 넘긴 `xargs <바꾸는 명령>`, 그 자리 글(또는 `$VAR` 경로의 이름 — `os.environ["VAR"]`)과 지우기 낱말(remove·rmtree·unlink …)이 함께 든 인터프리터 코드(`python -c`·heredoc). 읽기는 둔다. 경로는 실제 경로로 맞대고(`/tmp`↔`/private/tmp` 같은 링크 꼴), 같은 셸에서 지정한 변수(`B=…; rm $B/x`)·`cd` 뒤 상대 경로·글롭(`/tmp/x-*`)도 본다. `$VAR` 경로는 명령 글의 `$VAR`·`${VAR}` 참조를 늘 막고, 그 환경 값이 있으면 그 자리도 지킨다. ssh 너머도 본다 |
 | `glob-dotdot` | 칸 없음(`{}`) | 글롭 글자(`*`·`?`·`[` — 따옴표·`\` 밖) **뒤에** `..` 마디가 오는 낱말(`ls backend/*/../x`)을 막는다. 셸이 펼친 뒤에야 경로가 정해져 Claude Code 가 확인 창을 띄우는 꼴이다. `..` 이 글롭 앞(`../*`)·마디가 아닌 것(`a*..b`·`{1..3}`)·따옴표 안 글롭·`${…}`·`$((…))` 안·heredoc 본문·주석은 보지 않는다. 명령 풀기 없이 글로 본다 |
 | `settings-deny` | `settings-deny.kinds`(골라서, 기본 셋 다): `Read`·`Edit`·`Write` 가운데 고른 배열. `settings-deny.files`(골라서): 더 읽을 설정 파일(절대·`~/…`·`$VAR/…`·`@이름`, 프로젝트 규칙은 저장소 꼭대기 기준 상대 경로도) | 세션 권한 `permissions.deny`의 `Read(…)`·`Edit(…)`·`Write(…)`가 잡는 경로를 셸로 **읽거나(Read)·바꾸면(Edit·Write)** 막고, 막는 글에 걸린 deny 규칙 원문과 그 설정 파일을 적는다(아래). ssh 너머·디스크 스크립트 파일 본문은 보지 않는다 |
+| `tool-deny` | `tool-deny.names`: 도구 이름 glob(`fnmatch` — `*`·`?`·`[…]`, 대소문자 그대로)의 배열. 모두 `mcp__`로 시작하고 빈칸이 없어야 한다(훅이 mcp 도구에만 돈다 — 그 밖의 이름은 걸리지 않으니 규칙을 빼고 알린다) | **Bash 가 아니라 도구 부름**을 본다 — 도구 이름이 `names`의 하나에 맞으면 PreToolUse deny 로 막는다(위 "mcp 도구"). Bash 판정·읽지 못한 명령의 판정은 이 종류를 보지 않는다. `remote`·`scripts`·`unless`는 쓰지 않는다(알림) |
 
 wrap 종류 `pytest-wide`: 명령 자리의 `pytest`·`py.test`·`python… -m pytest`(경로의 파이썬·`uv|poetry|pipenv|pdm|hatch|rye run` 뒤 포함)가 감싸지 않았고 ① **좁히지 않았으면**(대상 없음·파일 전체·폴더, `-n` 2 이상 — 좁힌 것은 `-k <식>`이 있거나 대상이 모두 `<파일>::<이름>`, 조회 `--version`·`--help`·`--collect-only` 등) 막고, ② 좁혔어도 **병렬**(뒤로 띄운 pytest 가 둘 이상이거나 되풀이 `for|while|until|select` 안에서 뒤로 띄움, `xargs -P <1 아님>`)이면 막는다.
 
@@ -109,6 +114,18 @@ settings-deny 의 자리와 맞대기:
 
 `paths.lock_script`이 없는 기기는 `unit-lock-pytest`·`build-lock`을 걸지 않고 알린다(나머지 여섯은 그대로 — 알림은 stderr 와 세션마다 한 번의 추가 맥락). 기기가 더 막고 싶은 것은 같은 꼴의 규칙을 `agents.command-rules.rules`에 더한다(`unless`는 쓸 수 없다).
 
+### 예 — 도구 막기
+
+claude-artifacts mcp 도구(아티팩트 만들기·올리기·읽기 전부)를 막는 규칙 — 프로젝트 `.agents/guard/rules.json`의 `rules`에 두거나 기기 세팅에 둔다:
+
+```json
+{"agents": {"command-rules": {"rules": [
+  {"name": "no-artifacts", "tool-deny": {"names": ["mcp__claude-artifacts__*"]},
+   "message": "아티팩트 금지 — 시각 자료는 로컬 HTML 파일로 만들어 브라우저에서 연다"}]}}}
+```
+
+`mcp__claude-artifacts__publish_version`은 `[agents command-rules] 명령 규칙 no-artifacts: 도구 mcp__claude-artifacts__publish_version 는 막혔다 — 아티팩트 금지 — …`로 막고, `mcp__easel__chart` 같은 다른 mcp 도구는 둔다.
+
 ### 명령 풀기 (`libs/shell.py`의 wide)
 
 긱 울타리와 같은 풀이에 몇 가지를 더 편다(`parse(…, wide=True)` — 긱 울타리는 쓰지 않는다): 믿지 않는 스크립트의 뒤 인자도 자리마다 명령으로(`sh <감싸는 스크립트> <이름> <명령>` — 믿는 스크립트나 ssh 로 시작하는 자리에서 멈춘다). **훑기는 한 층만**: 훑어 나온 자리는 다시 훑지 않고(같은 셸로 다시 푸는 `eval`·`source` 자리에서도 되살아나지 않는다), 그 자리의 경로 꼴 낱말은 그 훑기에서 처음 만난 **실행 권한 있는 셸 스크립트**(셸 shebang) 파일 하나만 본문을 읽는다(`<감싸개> n ./x.sh`도 `<감싸개> n sh x.sh`처럼 본다 — 실행 권한 없는 인자 파일 `scripts/x.sh`·`a/`는 읽지 않는다, 바이너리·셸 아닌 shebang 은 몫을 쓰지 않고 다음 후보로 넘긴다(`./w.sh ./tool 10 ./x.sh`의 `x.sh`를 읽는다), 셸 머리로 준 `sh x.sh`는 늘 읽는다, 믿는 스크립트의 훑기는 그대로) — 옛 풀이는 `/` 든 인자 n 개에 2^n 이었다(시험은 시간 대신 풀이 호출 수가 낱말 수에 선형인지 잰다). 경로 꼴 `ssh`(`/usr/bin/ssh`)는 스크립트가 아니라 ssh 다. `셸 <스크립트> <인자…>`는 `[스크립트]+인자` 명령도 하나 더 낸다(deny 가 머리를 본다). 스크립트 본문을 읽지 못하면 명령 전체를 읽지 못함으로 올리지 않고 그 명령만 모름으로 둔다. 같은 pytest 를 본 명령과 훑기 양쪽에서 보면 한 번만 센다(`spot`). 그리고 같은 명령 안 heredoc 으로 만든 파일(`cat > f <<E`·`tee f <<E`)을 뒤에서 돌리면 그 본문, 파이프로 셸에 넘긴 heredoc 본문(`cat <<E | sh`·`bash -s`·`zsh -`·`/dev/stdin`), 환경을 다시 정해도 믿는 스크립트는 믿고 셸 안도 본다(정직 신호 — 긱 울타리의 '바꿔치기' 걱정은 여기 몫이 아니다). ssh 너머는 이 모듈이 원격 명령 글(옵션·호스트 뒤)을 다시 풀어 `remote`로 단다. 명령마다 셸 변수(`vars`)·뒤로 띄움(`bg`)·첫 낱말(`lead`)·`xargs -P`·감싼 믿는 스크립트(`wrapped_by`)를 싣는다.
@@ -146,4 +163,4 @@ settings-deny 의 자리와 맞대기:
 
 ## 시험
 
-`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, wrap 이름 목록 꼴(`NameWrapTest`)·glob-dotdot(`GlobDotdotTest`)·settings-deny(임시 세션 홈·프로젝트 설정 — `SettingsDenyTest`)와 그 셋의 훅 전체(`NewKindsHookTest`), 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`).
+`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, wrap 이름 목록 꼴(`NameWrapTest`)·glob-dotdot(`GlobDotdotTest`)·settings-deny(임시 세션 홈·프로젝트 설정 — `SettingsDenyTest`)와 그 셋의 훅 전체(`NewKindsHookTest`), 도구 막기 tool-deny(`ToolDenyTest`)와 그 훅 전체(`ToolDenyHookTest`)·이 README 의 도구 막기 예(`ReadmeToolDenyTest`), 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`).

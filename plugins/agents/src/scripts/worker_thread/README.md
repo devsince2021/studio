@@ -140,11 +140,11 @@ Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 �
 
 결과: `{"sent": true, "socket", "msg_id", "reply"}`(`reply`는 받는 쪽이 돌려준 것, 없으면 null). 전달 확인은 부르는 쪽의 일이다(대화 기록에 `origin.msg_id`로 남는다). 글에 자기 주장 표시(`from-mode` 등)는 넣지 않는다 — 권한 건너뛰기로 뜬 쪽이 붙잡아 두는 것은 받는 쪽 설정(`crossSessionInbound: "accept"`)으로 푼다. 인증 줄(`{"type":"auth",…}`)은 보내지 않는다(맥에서 없어도 받았다).
 
-### `stop [--pid <pid>] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>]] --exec-prefix <JSON 배열>`
+### `stop [--pid <pid> [--kill]] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>]] --exec-prefix <JSON 배열>`
 
-Claude에 SIGTERM을 보내 곱게 끝내고 끝날 때까지(최대 30초) 기다린다. 강제(SIGKILL) 길은 없다. 이미 없으면 그대로 성공. 보내기 전에 그 프로세스의 tty(제어 터미널, OS `ps -o tty=`)를 읽어 결과 `tty`로 낸다(없으면 null) — 부르는 쪽이 이어 띄울 때 옛 탭을 볼 길로 `resume --old-tty`에 건넨다. 글을 쳐 넣어 끝내지 않는다. 일하는 중이면 기다릴지는 부르는 쪽이 정한다.
+Claude에 SIGTERM을 보내 곱게 끝내고 끝날 때까지(최대 30초) 기다린다. 기다림이 다하면 멈춘다 — 다만 `--kill`(부르는 쪽이 청할 때만 — `agent`의 `restart`·`rotate`처럼 내렸다 다시 띄우는 길)이면 그 뒤 직계 자식(백그라운드 셸 등, Claude 가 끝나며 거두던 것)에 SIGTERM, Claude 에 SIGKILL 을 보내고 같은 만큼 더 기다린다(`process: "killed"`, 그래도 살아 있으면 멈춘다) — SIGTERM 을 받고도 30초 안에 끝나지 않은 Claude 가 내려간 채 남아 새 세션이 뜨지 않았다(2026-12-07). 이미 없으면 그대로 성공. 보내기 전에 그 프로세스의 tty(제어 터미널, OS `ps -o tty=`)를 읽어 결과 `tty`로 낸다(없으면 null) — 부르는 쪽이 이어 띄울 때 옛 탭을 볼 길로 `resume --old-tty`에 건넨다. 글을 쳐 넣어 끝내지 않는다. 일하는 중이면 기다릴지는 부르는 쪽이 정한다.
 
-- 기본(`--close-tab` 없음): **Claude에만**. 탭과 띄움 스크립트는 남는다(띄움 스크립트는 다음 토큰을 기다린다 — `agent`의 `restart`·`rotate`가 같은 탭에서 잇는 길). 결과: `{"pid", "process": "ended"|"already-gone", "tty"}`.
+- 기본(`--close-tab` 없음): **Claude에만**. 탭과 띄움 스크립트는 남는다(띄움 스크립트는 다음 토큰을 기다린다 — `agent`의 `restart`·`rotate`가 같은 탭에서 잇는 길). 결과: `{"pid", "process": "ended"|"killed"|"already-gone", "tty"}`.
 - `--close-tab`(`--home`·`--session-id` 꼭): Claude가 끝난 뒤 `close`와 같은 차례로 띄움 스크립트를 끝내고(SIGTERM, 5초 — 기다리던 띄움 스크립트면 그 전에 탭부터) 띄움 자리를 걷고 손잡이의 탭을 셸만 남았을 때 닫는다(위 "옛 탭 닫기") — `agent stop`의 길. 다만 **닫지 못한 것은 멈추지 않고** `notices`로 알린다(종료 코드 0): 탭 닫기 명령이 실패했다(띄움 스크립트는 끝났다) · `--handle`이 없다(닫을 탭의 기록이 없음 — 띄움 스크립트만 끝낸다) · 띄움 스크립트가 5초 안에 끝나지 않았다(탭은 닫지 않는다). 탭이 이미 없으면(`gone`) 알림이 아니다. Claude가 이미 없으면 `--pid`를 빼도 된다. 탭에 다른 것이 돌거나 볼 수 없으면 닫지 않고 알린다(위 "옛 탭 닫기"). tmux는 프리셋의 닫기(`tmux kill-session`, 세션이 남아 있을 때만)로 그 세션을 닫는다. 결과: `{"pid"|null, "process"|null, "tab": {"launcher": "ended"|"absent"|"alive", "terminal", "handle", "closed", "gone"}, "notices": [글…]}`.
 - `--home`·`--session-id`·`--terminal`·`--handle`은 `--close-tab`과 함께만 쓴다(아니면 멈춘다).
 

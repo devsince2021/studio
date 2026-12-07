@@ -424,7 +424,9 @@ def rebase_exception(rules, role, gig, call):
 
 def rebase_record_problem(rules, gig, found):
     """'<흐름> rebase:' 기록 커밋을 긱이 남길 수 있는가 — 흐름이 건 리베이스의 표지가 있고, 리베이스가 끝났고(진행 중 아님),
-    표지의 onto 가 HEAD 의 조상이고, onto 뒤에 rebase 기록이 아직 없을 때 한 번."""
+    표지의 onto 가 HEAD 의 조상이고, 이 리베이스가 끝난 뒤에 rebase 기록이 아직 없을 때 한 번. '끝난 뒤'는 리베이스가 끝난
+    머리(flowrules.rebase_finished — 브랜치 reflog) 뒤 — 앞 리베이스의 기록이 이번에 onto 위로 다시 얹힌 것은 세지 않는다.
+    끝난 머리를 모르면(reflog 없음) 옛 기준대로 onto 뒤 전부를 본다."""
     mark = flowrules.marker(rules, gig["worktree"])
     if mark is None:
         return "흐름이 건 리베이스가 없다 — rebase 기록은 리드가 coding-job rebase 로 올렸을 때(부딪혀 네가 풀었을 때)만 남긴다"
@@ -432,7 +434,10 @@ def rebase_record_problem(rules, gig, found):
         return "리베이스가 아직 진행 중이다 — 충돌을 풀고 git rebase --continue 로 끝까지 간 뒤 rebase 기록을 남긴다"
     if flowrules.git(gig["worktree"], "merge-base", "--is-ancestor", mark["onto"], "HEAD").returncode != 0:
         return "리베이스가 끝나지 않았다(되돌렸다면 기록하지 않고 리드에게 까닭을 알린다)"
-    after = set(flowrules.git(gig["worktree"], "rev-list", "%s..HEAD" % mark["onto"]).stdout.split())
+    since = flowrules.rebase_finished(gig["worktree"], gig["branch"], mark["onto"])
+    if since is None or flowrules.git(gig["worktree"], "merge-base", "--is-ancestor", since, "HEAD").returncode != 0:
+        since = mark["onto"]
+    after = set(flowrules.git(gig["worktree"], "rev-list", "%s..HEAD" % since).stdout.split())
     if any(c["step"] == "rebase" and c["sha"] in after for c in found):
         return "이 리베이스의 rebase 기록은 이미 있다"
     return None

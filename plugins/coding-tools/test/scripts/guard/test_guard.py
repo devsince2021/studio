@@ -1867,6 +1867,32 @@ class FlowRebaseTest(Base):
         # 곁 단계는 사슬을 깨지 않는다 — 기록 뒤에도 review 로 이어 간다
         self.assertAllowed(self.bash(self.commit_cmd("f1 review: 지적")))
 
+    def test_second_rebase_record_after_old_record_replayed(self):
+        """앞 리베이스의 rebase 기록 커밋은 다음 리베이스에서 onto 위로 다시 얹혀(새 sha) onto..HEAD 에 들어온다 — 그것은
+        이번 리베이스의 기록이 아니니 새 기록을 한 번 남길 수 있고, 남긴 뒤에는 다시 막는다."""
+        self.mark()
+        self.finish()
+        self.repo.commit("f1 rebase: %s → %s, 충돌 1파일을 긱이 풂" % (self.before[:7], self.onto[:7]))
+        before = git(self.repo.gig, "rev-parse", "HEAD")
+        self.repo.write(self.repo.lead, "calc.py", "lead2\n")
+        git(self.repo.lead, "add", "-A")
+        git(self.repo.lead, "commit", "-qm", "lead calc 2")
+        self.before, self.onto = before, git(self.repo.lead, "rev-parse", "HEAD")
+        done = subprocess.run(["git", "-C", self.repo.gig, "rebase", "main"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertNotEqual(done.returncode, 0)
+        self.mark()
+        self.repo.write(self.repo.gig, "calc.py", "x = 1\nlead2\n")
+        git(self.repo.gig, "add", "calc.py")
+        done = subprocess.run(["git", "-C", self.repo.gig, "rebase", "--continue"], stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=dict(os.environ, GIT_EDITOR="true"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        old = git(self.repo.gig, "log", "--format=%s", "%s..HEAD" % self.onto)
+        self.assertIn("f1 rebase:", old)  # 옛 기록이 onto 뒤로 다시 얹혔다
+        title = "f1 rebase: %s → %s, 충돌 1파일을 긱이 풂" % (self.before[:7], self.onto[:7])
+        self.assertAllowed(self.bash(self.commit_cmd(title)))
+        self.repo.commit(title)
+        self.assertBlocked(self.bash(self.commit_cmd(title)), "rebase")
+
     def test_record_needs_marker(self):
         self.finish()
         self.assertBlocked(self.bash(self.commit_cmd("f1 rebase: a → b")), "rebase")

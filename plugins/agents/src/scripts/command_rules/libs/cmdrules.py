@@ -1,4 +1,5 @@
-"""명령 규칙 — 설정으로 정하는 Bash 명령 막기. 모든 세션의 PreToolUse(Bash) 훅 `pre-tool` 과 `config check` 가 쓴다.
+"""명령 규칙 — 설정으로 정하는 Bash 명령 막기(와 mcp 도구 막기). 모든 세션의 PreToolUse(Bash·mcp__.*) 훅 `pre-tool` 과
+`config check` 가 쓴다.
 
 판정 종류는 코드, 내용은 설정이다(쓰는 프로젝트의 낱말은 코드에 없다). 예외 하나 — 내장 판정 rm-bare-var(bare_rm: rm 대상의 맨
 변수를 설정 없이 늘 막고 "${VAR:?}" 고친 꼴을 보인다, 내용이 프로젝트마다 다르지 않다).
@@ -21,6 +22,9 @@
 - protect: `paths` 아래를 바꾸는 명령(지우기·옮기기·만들기·권한·`>` 덮어쓰기·cp/ln 대상·find -delete/-exec — 시작 자리나 이름·경로
   거르개가 고른 것·xargs 로 받은 대상·인터프리터 코드의 지우기 — 경로 글이나 `$VAR` 이름)을 막는다. 읽기는 둔다. ssh 너머도 본다. 경로는 절대·`~/…`·`$VAR[/…]`(그 환경 값이 있으면 그 자리도,
   명령 글의 `$VAR`·`${VAR}` 참조는 늘)·`@이름`.
+- tool-deny: Bash 가 아니라 도구 이름을 본다 — `names`(도구 이름 glob 목록, 모두 `mcp__`로 시작 — 훅 matcher 가 `mcp__.*`라 그 밖의
+  도구에는 훅이 돌지 않는다)의 하나에 맞는 도구 부름을 PreToolUse deny(까닭 = message)로 막는다(judge_tool). Bash 판정(judge)은
+  이 종류를 보지 않는다.
 
 규칙 칸 `agents`(이름 목록)·`homes`(세션 홈 자리 목록)를 두면 그 세션에만 건다 — 훅 프로세스 환경의 STUDIO_AGENT(agents 가 띄운
 세션의 에이전트 이름)가 `agents`의 하나이거나, 세션 홈(CLAUDE_CONFIG_DIR, 없으면 ~/.claude — 실제 경로)이 `homes`의 하나일 때. 둘 다
@@ -44,7 +48,9 @@ import shlex
 import warnings
 
 PROJECT_FILE = os.path.join(".agents", "guard", "rules.json")
-KINDS = ("deny", "wrap", "protect", "glob-dotdot", "settings-deny")
+KINDS = ("deny", "wrap", "protect", "glob-dotdot", "settings-deny", "tool-deny")
+TOOL_KINDS = ("tool-deny",)  # 도구 이름을 보는 종류 — Bash 판정(judge)에서 뺀다
+TOOL_PREFIX = "mcp__"  # 도구 막기가 받는 이름 꼴의 머리 — hooks.json 의 matcher mcp__.* 와 같다
 WRAP_KINDS = ("pytest-wide",)
 RULE_KEYS = {"name", "message", "remote", "scripts", "unless", "agents", "homes"} | set(KINDS)
 SUB = re.compile(r"^[^\s\-][^\s]*$")
@@ -59,7 +65,7 @@ class Rule(dict):
     """합친 규칙 하나 — name·kind·message·source(project|machine)·remote·scripts(deny 만 뜻 — 그 밖은 늘 True)·unless[(KEY, VAL)]·
     agents(집합 또는 None)·homes[실제 경로](또는 None) /
     deny: names(집합)·sub(집합 또는 None)·args(정규식 또는 None) / wrap: wrap_kind(이름 목록 꼴이면 None)·names·except(집합)·with(실제 경로) /
-    protect: paths[실제 경로]·vars[이름] / settings-deny: tools(집합)·files[실제 경로]."""
+    protect: paths[실제 경로]·vars[이름] / settings-deny: tools(집합)·files[실제 경로] / tool-deny: patterns[도구 이름 glob]."""
 
 
 # ── 읽기 ──────────────────────────────────────────────────────────────
@@ -320,6 +326,15 @@ def check(raw, source, paths, environ, taken=(), top=None):
                 rule["files"].append(path)
         for key in sorted(set(body) - {"kinds", "files"}):
             problems.append("%s: settings-deny.%s 은 모르는 칸이다(무시)" % (where, key))
+    elif kind == "tool-deny":
+        names = body.get("names")
+        if not isinstance(names, list) or not names or not all(
+                isinstance(n, str) and n.startswith(TOOL_PREFIX) and not re.search(r"\s", n) for n in names):
+            return None, problems + ["%s: tool-deny.names 는 도구 이름 glob(빈칸 없이, %s 로 시작 — 훅은 mcp 도구에만 돈다)의 배열이다"
+                                     " — 빼고 건다" % (where, TOOL_PREFIX)]
+        rule["patterns"] = list(names)
+        for key in sorted(set(body) - {"names"}):
+            problems.append("%s: tool-deny.%s 은 모르는 칸이다(무시)" % (where, key))
     else:
         entries = body.get("paths")
         if not isinstance(entries, list) or not entries or not all(isinstance(p, str) and p for p in entries):
@@ -388,8 +403,19 @@ def active(cwd, environ=None, every=False):
 
 # ── 판정 ──────────────────────────────────────────────────────────────
 
+def judge_tool(tool, rules):
+    """도구 이름 tool 을 막을 까닭 한 줄 또는 None — tool-deny 규칙의 이름 glob(대소문자 그대로)에 맞으면."""
+    if not isinstance(tool, str) or not tool:
+        return None
+    for rule in rules:
+        if rule["kind"] == "tool-deny" and any(fnmatch.fnmatchcase(tool, n) for n in rule["patterns"]):
+            return "명령 규칙 %s: 도구 %s 는 막혔다 — %s" % (rule["name"], tool, rule["message"])
+    return None
+
+
 def judge(command, cwd, rules):
-    """막을 까닭 한 줄 또는 None."""
+    """막을 까닭 한 줄 또는 None. 도구 규칙(tool-deny)은 보지 않는다."""
+    rules = [r for r in rules if r["kind"] not in TOOL_KINDS]
     if not rules:
         return None
     from command_rules.libs import shell

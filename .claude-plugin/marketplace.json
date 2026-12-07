@@ -35,6 +35,11 @@
       "name": "duties",
       "source": "./plugins/duties",
       "category": "productivity"
+    },
+    {
+      "name": "codex",
+      "source": "./plugins/codex",
+      "category": "development"
     }
   ]
 }

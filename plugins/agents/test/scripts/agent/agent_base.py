@@ -266,6 +266,12 @@ def turn():
 reg = os.path.join(home, "sessions", "%d.json" % pid)
 os.makedirs(os.path.dirname(reg), exist_ok=True)
 def bye(*_):
+    stubborn = os.path.join(bindir, "term_ignore")  # 한 번만 SIGTERM 을 듣지 않는다(내려가지 않고 버티는 Claude 흉내 — SIGKILL 로만 끝난다)
+    if os.path.exists(stubborn):
+        os.remove(stubborn)
+        with open(os.path.join(bindir, "term.ignored"), "a") as f:
+            f.write(sid + "\n")
+        return
     if os.path.exists(os.path.join(bindir, "term_snapshot")):  # SIGTERM 을 받은 때 제 세션 기록의 우리 표시(state 칸)를 남긴다
         try:
             with open(os.path.join(home, "records", "%s.json" % sid)) as f:
@@ -329,6 +335,7 @@ began = int(time.time() * 1000)
 seen, since = None, None
 # 백그라운드 셸 흉내 — bin/work_shell 이 있으면 직계 자식으로 셸 스냅숏 표지가 든 셸 하나를 띄우고(진짜 Claude 의 run_in_background 꼴,
 # 실측), bin/work_shell 을 지우면 그 셸이 스스로 끝난다. 띄우면 bin/work.pid 에 pid 를 적는다(있으면 다시 띄우지 않는다).
+# 명령은 bin/work_cmd(없으면 long test), 출력은 진짜처럼 파일 하나(bin/tasks/w1.output — 진짜는 <임시>/tasks/<id>.output, 실측).
 work = [None]
 def keep_work():
     if work[0] is not None and work[0].poll() is not None:
@@ -337,8 +344,12 @@ def keep_work():
     if work[0] is None and only is not None and only in os.getcwd() \
             and not os.path.exists(os.path.join(bindir, "work.pid")):  # 한 번만 — 다시 뜬 Claude 가 또 띄우지 않게
         snap = os.path.join(home, "shell-snapshots", "snapshot-zsh-t.sh")
-        work[0] = subprocess.Popen(["sh", "-c", ": %s; eval 'long test'; while [ -e %s ]; do sleep 0.1; done; :"
-                                    % (snap, os.path.join(bindir, "work_shell"))])
+        tasks = os.path.join(bindir, "tasks")
+        os.makedirs(tasks, exist_ok=True)
+        with open(os.path.join(tasks, "w1.output"), "w") as out:
+            work[0] = subprocess.Popen(["sh", "-c", ": %s; eval '%s' < /dev/null; while [ -e %s ]; do sleep 0.1; done; :"
+                                        % (snap, read("work_cmd", "long test"), os.path.join(bindir, "work_shell"))],
+                                       stdout=out)
         with open(os.path.join(bindir, "work.pid"), "w") as f:
             f.write("%d\n" % work[0].pid)
 while True:

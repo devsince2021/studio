@@ -155,13 +155,26 @@ s.close()
 sys.stdout.write(got.decode("utf-8", "replace"))
 '''
 
-# 프로세스를 곱게 끝낸다(SIGTERM). 끝날 때까지 기다리되, 기다림이 다하면 멈춘다(강제로 죽이지 않는다).
-TERMINATE = r'''pid=$1; tries=$2; step=$3
+# 프로세스를 곱게 끝낸다(SIGTERM). 끝날 때까지 기다리되, 기다림이 다하면 멈춘다 — 넷째 인자가 kill 일 때만(부르는 쪽이 청한 때 —
+# 내렸다 다시 띄우는 길) 그 뒤 직계 자식(백그라운드 셸 등 — Claude 가 끝나며 거두던 것)에 SIGTERM, Claude 에 SIGKILL 을 보내고 같은 만큼
+# 더 기다린다(killed). 까닭: SIGTERM 을 받고도 30초 안에 끝나지 않은 Claude 가 내려간 채 남아 새 세션이 뜨지 않았다(2026-12-07).
+TERMINATE = r'''pid=$1; tries=$2; step=$3; hard=$4
 kill -0 "$pid" 2>/dev/null || { echo gone; exit 0; }
 kill -TERM "$pid" || exit 1
 i=0
 while kill -0 "$pid" 2>/dev/null; do
-  i=$((i+1)); [ "$i" -ge "$tries" ] && { echo alive; exit 0; }
+  i=$((i+1))
+  if [ "$i" -ge "$tries" ]; then
+    [ "$hard" = kill ] || { echo alive; exit 0; }
+    pkill -TERM -P "$pid" 2>/dev/null
+    kill -KILL "$pid" 2>/dev/null
+    j=0
+    while kill -0 "$pid" 2>/dev/null; do
+      j=$((j+1)); [ "$j" -ge "$tries" ] && { echo alive; exit 0; }
+      sleep "$step"
+    done
+    echo killed; exit 0
+  fi
   sleep "$step"
 done
 echo ended'''
@@ -708,8 +721,9 @@ def send(runner, socket_path, text, sender):
     return {"sent": True, "socket": socket_path, "msg_id": msg_id, "reply": out.strip() or None}
 
 
-def stop(runner, pid, close_tab=None):
+def stop(runner, pid, close_tab=None, kill=False):
     """Claude 에 SIGTERM(pid 가 있으면) — 기본은 탭과 띄움 스크립트를 남긴다(띄움 스크립트는 다음 토큰을 기다린다).
+    kill 이면 기다림이 다해도 멈추지 않고 직계 자식에 SIGTERM·Claude 에 SIGKILL 뒤 다시 기다린다(process "killed" — TERMINATE).
     close_tab = {"home", "session_id", "terminal", "handle"} 이면 Claude 가 끝난 뒤 띄움 스크립트도 끝내고 탭까지 닫는다 —
     닫지 못한 것은 멈추지 않고 notices 로 알린다(close_softly). pid 는 close_tab 일 때만 빼도 된다(Claude 가 이미 없음)."""
     if pid is None and close_tab is None:
@@ -718,7 +732,7 @@ def stop(runner, pid, close_tab=None):
     if pid is not None:
         if isinstance(pid, int) and pid > 1:
             result["tty"] = tty_of_pid(runner, pid)  # 내리기 전에 — 그 Claude 가 돌던 탭의 tty(부르는 쪽이 옛 탭을 볼 때 건넨다)
-        result["process"] = _terminate(runner, pid)
+        result["process"] = _terminate(runner, pid, kill)
     if close_tab is None:
         return result
     tab, notices = close_softly(runner, close_tab["home"], close_tab["session_id"], close_tab.get("terminal"),
@@ -727,19 +741,22 @@ def stop(runner, pid, close_tab=None):
     return result
 
 
-def _terminate(runner, pid):
+def _terminate(runner, pid, kill=False):
     if not isinstance(pid, int) or pid <= 1:
         raise Stop("--pid 가 맞지 않다: %r" % pid)
     tries = tuning.tries("AGENTS_WORKER_THREAD_TERMINATE_SECONDS", "AGENTS_WORKER_THREAD_TERMINATE_STEP_SECONDS")
     code, out, err = runner.run(["sh", "-c", TERMINATE, "sh", str(pid), str(tries),
-                                 "%g" % tuning.seconds("AGENTS_WORKER_THREAD_TERMINATE_STEP_SECONDS")])
+                                 "%g" % tuning.seconds("AGENTS_WORKER_THREAD_TERMINATE_STEP_SECONDS"),
+                                 "kill" if kill else "soft"])
     process = out.strip()
-    if code != 0 or process not in ("ended", "gone"):
+    if code != 0 or process not in ("ended", "gone", "killed"):
         if process == "alive":
-            raise Stop("SIGTERM 을 보냈지만 %g초 안에 끝나지 않았다(pid %d)"
-                       % (tuning.seconds("AGENTS_WORKER_THREAD_TERMINATE_SECONDS"), pid))
+            seconds = tuning.seconds("AGENTS_WORKER_THREAD_TERMINATE_SECONDS")
+            if kill:
+                raise Stop("SIGTERM 뒤 %g초, SIGKILL 뒤 %g초 안에도 끝나지 않았다(pid %d)" % (seconds, seconds, pid))
+            raise Stop("SIGTERM 을 보냈지만 %g초 안에 끝나지 않았다(pid %d)" % (seconds, pid))
         raise Stop("프로세스를 끝내지 못했다(pid %d): %s" % (pid, err.strip()))
-    return "ended" if process == "ended" else "already-gone"
+    return {"ended": "ended", "killed": "killed"}.get(process, "already-gone")
 
 
 def _top(runner, path):

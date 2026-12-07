@@ -108,6 +108,18 @@ def marker(rules, worktree):
     return data if isinstance(data, dict) and isinstance(data.get("onto"), str) else None
 
 
+def rebase_finished(where, branch_name, onto):
+    """그 브랜치를 onto 위로 올린 리베이스가 끝난 머리(브랜치 reflog 의 가장 새 'rebase (finish): refs/heads/<브랜치> onto
+    <onto>' 줄의 커밋) 또는 None — 그 뒤 커밋만 리베이스가 끝난 뒤에 만든 것이다(앞에 있는 것은 리베이스가 다시 얹은 것)."""
+    tail = "(finish): refs/heads/%s onto %s" % (branch_name, onto)
+    done = git(where, "reflog", "show", "--format=%H %gs", "refs/heads/" + branch_name, "--")
+    for line in done.stdout.splitlines() if done.returncode == 0 else []:
+        sha, _, subject = line.partition(" ")
+        if subject.endswith(tail):
+            return sha
+    return None
+
+
 def flow_rebase(rules, gig):
     """흐름이 건 리베이스가 지금 이 긱 작업 경로에서 진행 중인가 — 진행 중이고, 리베이스하는 브랜치가 긱 브랜치이고, 표지의
     onto 가 진행 중인 리베이스의 onto 와 같을 때만 표지를 돌려준다."""

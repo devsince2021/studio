@@ -1,7 +1,7 @@
 {
   "name": "duties",
   "description": "맡은 일(duty) — 받은 지시를 duty 로 적고(열림·진행·대기·끝, 끝은 근거 필수) 끝까지 지키게 한다. 원본은 Claude 홈 안 duty 파일, 에이전트는 duty 명령으로만 고친다. 턴 끝 훅이 기록 관문·랄프 루프·오래된 대기를 막고, 헛돌면 부모에게 알리고, 통과할 때 네 줄(지시·진행 중·남은 지시·대기)을 보여 준다. 세션 시작·맥락 줄임 뒤 열린 duty 를 다시 넣는다. 다른 플러그인을 부르지 않는다. 스킬: duty.",
-  "version": "0.9.15",
+  "version": "0.9.19",
   "skills": "./src/skills",
   "hooks": "./src/hooks/hooks.json",
   "author": {

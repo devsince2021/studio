@@ -243,9 +243,21 @@ def open_tool(folder, runner, session_id):
 #  ② 하위 에이전트는 같은 프로세스 안에서 돈다 — 프로세스로는 못 본다. 띄울 때 <홈>/projects/<열쇠>/<세션>/subagents/
 #     agent-<id>.meta.json 을 쓰고 끝나면 "finished": true 를 더한다. 옛 프로세스에서 죽은 것은 끝내 붙지 않으므로, 그 프로세스가
 #     뜬 뒤(등록의 startedAt) 쓰인 것만 센다.
-# 출력: @@SHELL <pid> <명령 줄> 줄들, 하위 에이전트마다 @@AGENT <파일 이름>, 내용, @@END.
+#  ③ 셸의 자리(cwd)와 출력 파일(표준 출력 — 진짜는 <임시>/tasks/<id>.output)은 lsof(macOS)나 /proc(리눅스)로 읽는다 — 죽인 일을 다시
+#     걸 재료(flow 가 다시 뜬 세션에 넘긴다). 못 읽으면 빈다.
+# 출력: @@SHELL <pid> <명령 줄>, @@CWD <pid> <자리>, @@OUT <pid> <출력 자리> 줄들, 하위 에이전트마다 @@AGENT <파일 이름>, 내용, @@END.
 WORK = r'''pid=$2; since=$4
-ps -A -o pid= -o ppid= -o args= 2>/dev/null | awk -v p="$pid" '$2 == p && index($0, "shell-snapshots/snapshot-") { c = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print "@@SHELL " c " " $0 }'
+shells=$(ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null | awk -v p="$pid" '$2 == p && index($0, "shell-snapshots/snapshot-") { c = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print "@@SHELL " c " " $0 }')
+[ -n "$shells" ] && printf '%s\n' "$shells"
+for c in $(printf '%s\n' "$shells" | awk '{ print $2 }'); do
+  if [ -d "/proc/$c" ]; then
+    w=$(readlink "/proc/$c/cwd" 2>/dev/null) && printf '@@CWD %s %s\n' "$c" "$w"
+    o=$(readlink "/proc/$c/fd/1" 2>/dev/null) && printf '@@OUT %s %s\n' "$c" "$o"
+  else
+    l=$(command -v lsof 2>/dev/null || echo /usr/sbin/lsof)
+    "$l" -a -p "$c" -d cwd,1 -Fn 2>/dev/null | awk -v c="$c" '/^f/ { f = substr($0, 2) } /^n/ { if (f == "cwd") print "@@CWD " c " " substr($0, 2); else if (f == "1") print "@@OUT " c " " substr($0, 2) }'
+  fi
+done
 for f in "$1"/projects/*/"$3"/subagents/*.meta.json; do
   [ -f "$f" ] || continue
   grep -q '"finished"[[:space:]]*:[[:space:]]*true' "$f" && continue
@@ -258,15 +270,28 @@ exit 0'''
 SHOWN = 120  # 명령 줄을 보일 길이
 
 
-def _shown(line):
-    """백그라운드 셸의 명령 줄 → 사람이 알아볼 몫(Claude 가 감싼 eval '<명령>' 의 안쪽), SHOWN 자까지."""
+def _inner(line):
+    """백그라운드 셸의 명령 줄 → 사람이 돌린 명령(Claude 가 감싼 eval '<명령>' 의 안쪽), 자르지 않는다."""
     inner = re.search(r"eval '(.*)' < /dev/null", line) or re.search(r"eval '(.*?)'", line)
-    text = (inner.group(1).replace("'\\''", "'") if inner else line).strip()
+    return (inner.group(1).replace("'\\''", "'") if inner else line).strip()
+
+
+def _shown(line):
+    """백그라운드 셸의 명령 줄 → 사람이 알아볼 몫(_inner), SHOWN 자까지."""
+    text = _inner(line)
     return text if len(text) <= SHOWN else text[:SHOWN - 1] + "…"
 
 
+def _file(path):
+    """출력 자리로 칠 것 — 절대 경로이고 장치(/dev/…)가 아닌 것만(파이프·소켓·/dev/null 은 None)."""
+    path = (path or "").strip()
+    return path if path.startswith("/") and not path.startswith("/dev/") else None
+
+
 def work(folder, runner, session_id):
-    """그 세션 안에서 아직 도는 일: {"home", "id", "running", "shells": [{"pid", "command"}], "agents": [{"id", "description"}]}.
+    """그 세션 안에서 아직 도는 일: {"home", "id", "running", "shells": [{"pid", "command", "full", "cwd", "output"}],
+    "agents": [{"id", "description"}]}. command 는 SHOWN 자로 줄인 것, full 은 자르지 않은 명령, cwd·output 은 그 셸의 자리와
+    출력 파일(못 읽으면 None).
     살아 있지 않으면 running false 와 빈 목록(내려도 죽을 것이 없다). 읽기만 한다."""
     home, entry = live(folder, runner, session_id)
     session_id = check_id(session_id)
@@ -276,10 +301,18 @@ def work(folder, runner, session_id):
     started = entry.get("startedAt")
     since = int(started / 1000) if isinstance(started, (int, float)) and not isinstance(started, bool) else 0
     text = runner.ok(["sh", "-c", WORK, "sh", home, str(entry.get("pid")), session_id, str(since)])
+    where = {}
+    for line in text.splitlines():
+        for tag, key in (("@@CWD ", "cwd"), ("@@OUT ", "output")):
+            if line.startswith(tag):
+                pid, _, path = line[len(tag):].partition(" ")
+                where.setdefault(pid, {})[key] = path.strip() or None
     for line in text.splitlines():
         if line.startswith("@@SHELL "):
             pid, _, command = line[len("@@SHELL "):].partition(" ")
-            out["shells"].append({"pid": int(pid) if pid.isdigit() else pid, "command": _shown(command)})
+            seen = where.get(pid, {})
+            out["shells"].append({"pid": int(pid) if pid.isdigit() else pid, "command": _shown(command),
+                                  "full": _inner(command), "cwd": seen.get("cwd"), "output": _file(seen.get("output"))})
     for block in text.split("@@AGENT ")[1:]:
         name, _, rest = block.partition("\n")
         body, _, _ = rest.partition("\n@@END")

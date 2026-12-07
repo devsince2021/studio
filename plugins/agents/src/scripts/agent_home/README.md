@@ -108,12 +108,12 @@ python3 plugins/agents/src/scripts/agent_home/main.py <명령> --folder <작업 
 
 그 세션의 Claude 안에서 **아직 도는 일** — 백그라운드 셸과 하위 에이전트. 읽기만 한다(그 기기에서 — `--exec-prefix`). 세션을 내리면 이 일들이 함께 죽어, 내리는 쪽(`agent`)이 내리기 전에 묻는다. 실측(Claude Code 2.1.336, macOS):
 
-- **셸**: 등록(`<홈>/sessions/*.json`, `meta`와 같은 살았는지 판정)의 pid 의 **직계 자식** 가운데 명령 줄에 `<홈>/shell-snapshots/snapshot-`가 든 것 — Claude 는 백그라운드 셸을 `<셸> -c 'source <스냅숏> … eval '<명령>' …'` 꼴로 띄운다(하위 에이전트가 띄운 것도 같은 프로세스의 자식이다). 다른 직계 자식(`caffeinate`·MCP 서버)에는 이 표지가 없다. 결과의 `command`는 `eval '…'` 안쪽(못 찾으면 명령 줄)의 앞 120자.
+- **셸**: 등록(`<홈>/sessions/*.json`, `meta`와 같은 살았는지 판정)의 pid 의 **직계 자식** 가운데 명령 줄에 `<홈>/shell-snapshots/snapshot-`가 든 것 — Claude 는 백그라운드 셸을 `<셸> -c 'source <스냅숏> … eval '<명령>' …'` 꼴로 띄운다(하위 에이전트가 띄운 것도 같은 프로세스의 자식이다). 다른 직계 자식(`caffeinate`·MCP 서버)에는 이 표지가 없다. 결과의 `command`는 `eval '…'` 안쪽(못 찾으면 명령 줄)의 앞 120자, `full`은 자르지 않은 그것(`ps -ww`). `cwd`·`output`은 그 셸의 자리와 표준 출력 파일(진짜는 `<임시>/tasks/<id>.output`) — macOS 는 `lsof -a -p <pid> -d cwd,1 -Fn`, 리눅스는 `/proc/<pid>/cwd`·`fd/1`. 못 읽거나 출력이 파일이 아니면(파이프·`/dev/…`) `null`. 내리는 쪽이 죽인 일을 다시 걸 재료로 다시 뜬 세션에 넘긴다.
 - **하위 에이전트**: `<홈>/projects/*/<세션 id>/subagents/agent-<id>.meta.json` 가운데 `"finished": true`가 없고 고친 시각이 등록의 `startedAt` 이후인 것 — 하위 에이전트는 같은 프로세스 안에서 돌아 프로세스로는 못 본다. 끝나면 Claude 가 그 칸을 더한다. 옛 프로세스에서 끝나지 못하고 죽은 것은 끝내 칸이 붙지 않아 시각으로 거른다. `description`은 그 파일의 `description`.
 - **버린 안**: 임시 폴더의 `tasks/*.output`(끝난 것도 남는다), 대화 기록의 작업 알림 좇기(시작·끝 짝 맞추기가 길다), 자손 프로세스로 하위 에이전트 찾기(같은 프로세스).
 - **한계**: 오래 사는 셸(조건 기다림 등)도 센다. 떼어 낸 일(`nohup … &` — 부모가 1)은 세지 않는다. 표지는 잰 판 기준이고 리눅스는 확인하지 못했다(`ps -A -o pid= -o ppid= -o args=`·`stat -c %Y`, 안 되면 `stat -f %m`).
 
-결과: `{"home", "id", "running": 그 세션이 떠 있는가, "shells": [{"pid", "command"}…], "agents": [{"id", "description"}…]}`. 떠 있지 않으면 `running: false`에 두 목록 모두 빈다(내려도 죽을 것이 없다). `--id`는 UUID 꼴만.
+결과: `{"home", "id", "running": 그 세션이 떠 있는가, "shells": [{"pid", "command", "full", "cwd", "output"}…], "agents": [{"id", "description"}…]}`. 떠 있지 않으면 `running: false`에 두 목록 모두 빈다(내려도 죽을 것이 없다). `--id`는 UUID 꼴만.
 
 ### `fill [--cwd <띄우는 자리>] [--studio-local] [--check]` (있는 홈에 설정·플러그인의 빠진 것만)
 
