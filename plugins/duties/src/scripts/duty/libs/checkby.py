@@ -5,14 +5,17 @@
 
 - 확인 시각 꼴: `<N>`·`<N>m`(분)·`<N>h`(시간)·`<N>s`(초)·`HH:MM`(이 기기 시각 — 이미 지났으면 다음 날). 지금부터 MAX_MINUTES 안.
   저장은 UTC ISO(wait.check_by).
-- 자기 일인지: --who 에 SELF_WORDS 의 낱말이 들면 자기 일로 보고 --check-by 가 없으면 거절한다. --check-by 를 주면 상대가 무엇이든
-  확인 시각이 걸린다. (턴 끝 훅은 입력의 background_tasks 로도 본다 — libs/turnend.)
+- 확인 시각은 모든 대기에 꼭(duties.wait). 자기 일인지(--who 에 SELF_WORDS 의 낱말)는 거절 글을 가르는 데만 쓴다 — 그 일을 직접 보라고.
+- 자기 자신 가리킴(names_self): 글머리가 SELF_NAMES 의 낱말이나 이 세션의 에이전트 이름(STUDIO_AGENT·저장 열쇠 이름)이고 바로 뒤가
+  끝·빈칸·괄호·문장 부호(한글·이름 꼴 글자 영문·숫자·`.`·`_`·`-`가 아님 — `저장소`도, 이름이 `billing` 일 때 `billing-lead`도 아니다). --who 가 자기 자신을 가리키는데 자기 일 낱말이 없으면(`저`,
+  `저(4차 이어 돌리기)`) 거절한다 — 기다릴 것은 그 일(시험·검사 …)이고 --check-by 와 함께, 아니면 남(명령 입력 검사 — 턴 끝 훅은 보지
+  않는다). 기다림 꼴 due 의 counterpart 도 자기 자신을 이 경계로 뺀다.
 - 깨우기: 세션 환경에 축 사이 약속 STUDIO_SEND·STUDIO_AGENT 가 있으면 떼어 띄운 깨움 프로세스(main.py wake)가 확인 시각까지 자다가,
   그 duty 가 아직 같은 확인 시각으로 대기면 `<STUDIO_SEND> <STUDIO_AGENT> <글> --from <STUDIO_AGENT>` 로 그 세션 자신에게 한 줄 보낸다
   (세션이 쉬는 중이어도 새 턴이 열린다 — 교대 뒤면 같은 이름의 새 세션에). 자는 동안 DUTIES_DUTY_WAKE_POLL_MS 마다 저장을 다시 보고,
   그 duty 가 끝났거나 다른 확인 시각으로 바뀌었거나 저장이 없어졌으면 보내지 않고 끝난다. 결과는 <기록 뿌리>/wake.log 에 한 줄.
-  깨울 길이 없으면(이름 없는 세션 등) wait.wake 가 null — 턴 끝 훅이 한 번 막아 하네스 타이머(Bash run_in_background 의 sleep)를
-  걸게 한다.
+  깨울 길이 없으면(이름 없는 세션 등) wait.wake 가 null — 명령 출력의 notice 가 하네스 타이머(Bash run_in_background 의 sleep)를
+  권한다(턴 끝 훅은 막지 않는다).
 """
 import datetime
 import json
@@ -31,6 +34,8 @@ MAX_MINUTES = 24 * 60
 SEND_SECONDS = 30
 # 자기 일로 보는 --who 낱말(소문자로 견준다)
 SELF_WORDS = ("시험", "검사", "셸", "빌드", "실행", "백그라운드", "test", "check", "shell", "build", "job", "run")
+# 자기 자신을 가리키는 낱말(글머리에서, 뒤가 한글·영문·숫자가 아닐 때만)
+SELF_NAMES = ("저", "나", "제가", "내가", "저는", "나는", "자기", "본인", "self", "me", "myself")
 _SPAN = re.compile(r"^\s*(\d+)\s*([smh]?)\s*$")
 _CLOCK = re.compile(r"^\s*(\d{1,2}):(\d{2})\s*$")
 POLL_KEY = "DUTIES_DUTY_WAKE_POLL_MS"
@@ -39,6 +44,24 @@ POLL_KEY = "DUTIES_DUTY_WAKE_POLL_MS"
 def is_self(who):
     text = (who or "").lower()
     return any(word in text for word in SELF_WORDS)
+
+
+def own_names(key, environ):
+    """이 세션의 에이전트 이름들 — 저장 열쇠 이름(에이전트 열쇠일 때)과 STUDIO_AGENT."""
+    names = [key[1]] if key and key[0] == "agents" else []
+    agent = (environ.get(store.AGENT_ENV) or "").strip()
+    return names + [agent] if agent and agent not in names else names
+
+
+def names_self(text, own=()):
+    """글머리가 자기 자신(SELF_NAMES·에이전트 이름)을 가리키나 — `저(…)`·`나 — …`는 예, `저장소`는 아니오."""
+    words = "|".join(re.escape(w) for w in sorted(set(SELF_NAMES) | {n for n in own if n}, key=len, reverse=True))
+    return bool(re.match(r"^(?:%s)(?![가-힣%s])" % (words, store.NAME_CHARS), (text or "").strip(), re.IGNORECASE))
+
+
+def bare_self(who, own=()):
+    """--who 가 자기 자신만 가리키고 자기 일 낱말이 없나(거절할 꼴)."""
+    return names_self(who, own) and not is_self(who)
 
 
 def parse(text, now=None):
@@ -69,15 +92,6 @@ def iso(at):
 def local_hm(text):
     at = store.parse_time(text)
     return at.astimezone().strftime("%H:%M") if at else "?"
-
-
-def overdue(duty, now=None):
-    """대기 duty 의 확인 시각이 지났나."""
-    if duty.get("state") != "waiting":
-        return False
-    at = store.parse_time((duty.get("wait") or {}).get("check_by"))
-    now = now or datetime.datetime.now(datetime.timezone.utc)
-    return bool(at and at <= now)
 
 
 def entry():

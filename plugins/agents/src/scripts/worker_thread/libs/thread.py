@@ -54,6 +54,11 @@ LAUNCH_DIR = "worker-thread"  # <홈>/worker-thread/<세션 id>/
 # - 기다리는 동안 자기 자리의 launch.sh 가 없어지면(자리 폴더가 통째로 지워짐 — 시험 임시 폴더 등) 스스로 끝난다.
 #   토큰 파일은 영영 오지 않으므로 그대로 두면 끝없이 돈다. Claude 가 도는 동안 지워졌으면 Claude 가 끝난 뒤
 #   기다림으로 돌아와 같은 길로 끝난다.
+# - 한 자리에 띄움 스크립트는 하나 — 주인은 이번 놓기의 표(nonce): 놓을 때 owner 파일에 적고 탭의 한 줄에 인자로 준다
+#   (sh launch.sh <표>). 시작할 때·기다리는 고리마다·토큰을 본 뒤 owner 가 제 표가 아니면 끝난다 — 멎은 터미널(Orca)에 연 탭이
+#   늦게 깨어나 옛 표로 돌면, 그사이 다시 놓고 다른 터미널(detached)로 연 띄움 스크립트가 이긴다(늦게 뜬 쪽이 pid 를 빼앗지
+#   못한다 — 같은 세션 id 로 Claude 둘이 되지 않게). 같은 표로 둘이 돌면(같은 한 줄을 두 번) pid 파일의 산 것이 이기고 늦은 쪽이
+#   끝난다. 기다리는 동안 pid 파일이 제 것이 아니게 되어도 끝난다.
 LAUNCHER = r'''# worker-thread 띄움 스크립트 — 토큰이 오면 Claude 를 띄우고, 끝나면 다음 토큰을 기다린다.
 dir=%(dir)s
 folder=%(folder)s
@@ -61,7 +66,17 @@ home=%(home)s
 name=%(name)s
 sid=%(sid)s
 mode=%(mode)s
+own=$1
 trap ':' INT
+mine() { [ -n "$own" ] && [ "$(cat "$dir/owner" 2>/dev/null)" = "$own" ]; }
+mine || { echo "[worker-thread] 이 띄움 스크립트는 이번 주인이 아니다(다시 놓였다) — 끝낸다"; exit 0; }
+old=$(cat "$dir/pid" 2>/dev/null)
+case "$old" in
+  ""|*[!0123456789]*) ;;
+  *) if [ "$old" != "$$" ] && ps -o command= -p "$old" 2>/dev/null | grep -qF "$dir/launch.sh $own"; then
+       echo "[worker-thread] 같은 자리의 띄움 스크립트(pid $old)가 이미 돈다 — 끝낸다"; exit 0
+     fi;;
+esac
 echo $$ > "$dir/pid"
 t=$(tty 2>/dev/null) && echo "$t" > "$dir/tty" || rm -f "$dir/tty"
 cd "$folder" || { rm -f "$dir/token" "$dir/prompt" "$dir/model" "$dir/env" "$dir/pid" "$dir/phase"; echo "[worker-thread] 폴더로 갈 수 없다: $folder"; exit 1; }
@@ -69,8 +84,10 @@ while :; do
   echo waiting > "$dir/phase"
   while [ ! -f "$dir/token" ]; do
     [ -f "$dir/launch.sh" ] || { echo "[worker-thread] 띄움 자리가 없어졌다 — 끝낸다: $dir"; exit 0; }
+    mine && [ "$(cat "$dir/pid" 2>/dev/null)" = "$$" ] || { echo "[worker-thread] 다른 띄움 스크립트가 이 자리를 맡았다 — 끝낸다"; exit 0; }
     sleep %(poll)s
   done
+  mine && [ "$(cat "$dir/pid" 2>/dev/null)" = "$$" ] || { echo "[worker-thread] 다른 띄움 스크립트가 이 자리를 맡았다 — 끝낸다"; exit 0; }
   echo running > "$dir/phase"
   model=$(cat "$dir/model" 2>/dev/null); rm -f "$dir/model"
   if [ -z "$model" ]; then
@@ -95,9 +112,10 @@ done
 # 띄움 스크립트의 판: 틀 글(값을 박기 전)의 해시 — 틀을 고치면 바뀐다(살핌 간격처럼 박아 넣는 값은 들지 않는다).
 LAUNCHER_VERSION = hashlib.sha256(LAUNCHER.encode("utf-8")).hexdigest()[:12]
 
-# 띄움 자리를 만들고(0700) 표준 입력의 띄움 스크립트를 놓고 그 판($2)을 적는다. 죽은 띄움 스크립트가 남긴 pid·phase 는 지운다.
+# 띄움 자리를 만들고(0700) 이번 주인 표($3)를 적고 표준 입력의 띄움 스크립트를 놓고 그 판($2)을 적는다. 죽은 띄움 스크립트가
+# 남긴 pid·phase 는 지운다. 주인 표를 먼저 — 옛 표로 늦게 뜬 띄움 스크립트가 새 스크립트를 보는 때엔 이미 주인이 아니게.
 INSTALL = ('umask 077; mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/pid" "$1/phase" && '
-           'cat > "$1/launch.sh" && printf "%s\\n" "$2" > "$1/version"')
+           'printf "%s\\n" "$3" > "$1/owner" && cat > "$1/launch.sh" && printf "%s\\n" "$2" > "$1/version"')
 # 놓여 있는 띄움 스크립트의 판(없으면 빈 줄).
 VERSION = 'cat "$1/version" 2>/dev/null; exit 0'
 # 표준 입력의 값을 같은 자리의 임시 파일(0600)에 쓰고 이름 바꾸기로 놓는다. $2 는 놓을 이름.
@@ -130,7 +148,7 @@ while alive "$pid"; do
 done
 echo ended'''
 # 띄움 자리 걷기(우리가 둔 파일만 지우고 빈 폴더만 걷는다).
-CLEAR = ('cd "$1" 2>/dev/null || exit 0; rm -f launch.sh version pid phase tty token prompt model env .token.* .prompt.* .model.* .env.*; '
+CLEAR = ('cd "$1" 2>/dev/null || exit 0; rm -f launch.sh version owner pid phase tty token prompt model env .token.* .prompt.* .model.* .env.*; '
          'cd / && rmdir "$1" 2>/dev/null; rmdir "$(dirname "$1")" 2>/dev/null; exit 0')
 WITHDRAW = 'rm -f "$1/token" "$1/prompt" "$1/model" "$1/env" "$1"/.token.* "$1"/.prompt.* "$1"/.model.* "$1"/.env.*'
 
@@ -246,9 +264,9 @@ def launcher_script(launch, folder, home, name, session_id, mode):
     return LAUNCHER % quoted
 
 
-def tab_command(launch):
-    """터미널 안에서 돌 한 줄 — 띄움 스크립트를 sh 로 돌린다(토큰은 글자로 담지 않는다)."""
-    return line(["sh", os.path.join(launch, "launch.sh")])
+def tab_command(launch, nonce):
+    """터미널 안에서 돌 한 줄 — 띄움 스크립트를 이번 주인 표(nonce)와 함께 sh 로 돌린다(토큰은 글자로 담지 않는다)."""
+    return line(["sh", os.path.join(launch, "launch.sh"), nonce])
 
 
 def probe(runner, launch):
@@ -277,9 +295,12 @@ class Launch(object):
         self.name = name
         self.session_id = _session_id(session_id)
         self.dir = launch_dir(self.home, self.session_id)
+        self.nonce = None
 
     def install(self, mode):
-        code, _, err = self.runner.run(["sh", "-c", INSTALL, "sh", self.dir, LAUNCHER_VERSION],
+        """띄움 스크립트를 놓는다 — 놓을 때마다 새 주인 표(nonce). 그 뒤 open_tab 의 한 줄이 그 표를 준다."""
+        self.nonce = uuid.uuid4().hex
+        code, _, err = self.runner.run(["sh", "-c", INSTALL, "sh", self.dir, LAUNCHER_VERSION, self.nonce],
                                        stdin=launcher_script(self.dir, self.folder, self.home, self.name,
                                                              self.session_id, mode))
         if code != 0:
@@ -317,10 +338,11 @@ class Launch(object):
 
     def open_tab(self, terminal, preset, anchor):
         argv = presets.fill(preset["open"], folder=self.folder, anchor=anchor or "", title=self.name,
-                            command=tab_command(self.dir))
-        code, out, err = self.runner.run(argv)
+                            command=tab_command(self.dir, self.nonce))
+        code, out, err = presets.run(self.runner, argv)
         if code != 0:
-            raise Stop("%s 로 띄우지 못했다(종료 코드 %d): %s" % (terminal, code, (err.strip() or out.strip())[:500]))
+            kind = presets.Down if presets.is_down(preset, code, out, err) else Stop
+            raise kind("%s 로 띄우지 못했다(종료 코드 %d): %s" % (terminal, code, (err.strip() or out.strip())[:500]))
         return presets.handle_of(preset, out)
 
     def installed_version(self):
@@ -342,8 +364,9 @@ def _check_token(token):
 
 
 def _preset_ready(runner, terminal, anchor):
-    """(이름, 프리셋, 닻). 도구가 없거나, 프리셋이 닻을 쓰는데 닻이 없으면 아무것도 하기 전에 멈춘다."""
-    terminal, preset = presets.get(terminal)
+    """(이름, 프리셋, 닻, 알림) — 탭을 열 프리셋(presets.pick: 죽은 터미널이면 그 fallback, back 이 살았으면 그쪽).
+    도구가 없거나, 프리셋이 닻을 쓰는데 닻이 없으면 아무것도 하기 전에 멈춘다."""
+    terminal, preset, notes = presets.pick(runner, terminal)
     if not presets.has_tool(runner, preset):
         raise Stop("이 기기에는 %s 가 없다(터미널 프리셋 %s 로 띄울 수 없다)" % (preset["tool"], terminal))
     if presets.needs_anchor(preset):
@@ -351,7 +374,9 @@ def _preset_ready(runner, terminal, anchor):
             raise Stop("터미널 프리셋 %s 는 탭을 걸 자리(--anchor)가 있어야 연다 — 부르는 쪽이 anchor 로 고른다"
                        % terminal)
         anchor = _abs("--anchor", anchor)
-    return terminal, preset, anchor
+    else:
+        anchor = None  # 닻을 쓰지 않는 프리셋(넘어간 detached 등)은 닻을 기록하지 않는다
+    return terminal, preset, anchor, notes
 
 
 def _shown(runner, preset, handle):
@@ -392,18 +417,45 @@ def _attached(runner, preset, handle):
 
 
 def _new_tab(launch, terminal, preset, anchor, mode, token, prompt):
-    """띄움 스크립트를 놓고 → 탭을 열고 → 걸렸는지 보고 → 그때 모델·첫 지시·토큰을 놓는다.
-    탭을 연 뒤에 실패하면 이번에 연 탭을 닫고(띄움 스크립트·자리도) 멈춘다."""
+    """띄움 스크립트를 놓고 → 탭을 열고 → 걸렸는지 보고 → 그때 모델·첫 지시·토큰을 놓는다. (이름, 손잡이, 걸린 자리, 닻, 알림) —
+    넘어갔으면 이름은 fallback, 닻은 None.
+    탭을 연 뒤에 실패하면 이번에 연 탭을 닫고(띄움 스크립트·자리도) 멈춘다.
+    열기나 걸림 보기에서 터미널이 멎었으면(presets.Down — 시간 한계·멎음 글) 프리셋의 fallback 으로 다시 연다: 자리를 걷고 다시 놓은
+    뒤 연다. 멎은 터미널의 탭이 늦게 떠도 그 띄움 스크립트는 자리를 맡은 다른 것을 보고 스스로 끝난다(LAUNCHER)."""
     launch.install(mode)
+    notes, handle, worktree, down = [], None, None, None
     try:
         handle = launch.open_tab(terminal, preset, anchor)
+    except presets.Down as error:
+        down = error
     except Stop:
         launch.clear()  # 탭이 읽지 못했으면 남은 띄움 스크립트를 치운다
         raise
     try:
-        worktree = _attached(launch.runner, preset, handle)
+        if down is None:
+            try:
+                worktree = _attached(launch.runner, preset, handle)
+            except presets.Down as error:
+                down = error  # 연 탭이 걸렸는지 볼 수 없다 — 그 탭은 버린다(늦게 깨어나도 띄움 스크립트가 스스로 끝난다)
+        if down is not None:
+            launch.clear()
+            if not presets.can_fall(preset):
+                raise down
+            terminal, preset, notes = presets.fall(launch.runner, terminal, preset, "멎었다(%s)" % str(down)[:200])
+            if handle:
+                notes.append("멎은 터미널에 연 탭(%s)은 닫지 못했을 수 있다 — 남았으면 손으로 닫는다" % handle)
+            anchor, handle = None, None
+            launch.install(mode)
+            try:
+                handle = launch.open_tab(terminal, preset, anchor)
+            except Stop:
+                launch.clear()
+                raise
+            worktree = _attached(launch.runner, preset, handle)
         launch.deliver(token, prompt)
     except Stop as stop_:
+        if handle is None or (down is not None and stop_ is down):
+            raise
         try:
             closed = close(launch.runner, launch.home, launch.session_id, terminal, handle, check=False)  # 이번에 연 탭
             note = ("이번에 연 탭(%s)을 닫았다" % handle if not closed["notices"]
@@ -411,19 +463,19 @@ def _new_tab(launch, terminal, preset, anchor, mode, token, prompt):
         except Stop as failed:
             note = "이번에 연 탭(%s)을 닫지 못했다: %s" % (handle, failed)
         raise Stop("%s — %s" % (stop_, note))
-    return handle, worktree
+    return terminal, handle, worktree, anchor, notes + presets.notice(preset, handle)
 
 
 def start(runner, folder, home, name, prompt, token, terminal, session_id, model, anchor=None, handle=None, env=None):
     """새 탭에 띄움 스크립트를 넣고 새 대화(--session-id)로 띄운다. handle 은 쓰지 않는다(resume 몫)."""
     launch = Launch(runner, folder, home, name, session_id, model, env)
     _check_token(token)
-    terminal, preset, anchor = _preset_ready(runner, terminal, anchor)
+    terminal, preset, anchor, notices = _preset_ready(runner, terminal, anchor)
     phase, pid = probe(runner, launch.dir)
     if phase != "absent":
         raise Stop("이 세션의 띄움 스크립트가 이미 있다(pid %d, %s) — 이어 띄우려면 resume" % (pid, phase))
-    handle, worktree = _new_tab(launch, terminal, preset, anchor, "new", token, prompt)
-    return launch.answer("new", terminal, handle, anchor, worktree)
+    terminal, handle, worktree, anchor, more = _new_tab(launch, terminal, preset, anchor, "new", token, prompt)
+    return launch.answer("new", terminal, handle, anchor, worktree, notices=notices + more)
 
 
 def resume(runner, folder, home, name, prompt, token, terminal, session_id, model, anchor=None, handle=None, env=None,
@@ -435,23 +487,37 @@ def resume(runner, folder, home, name, prompt, token, terminal, session_id, mode
     띄움 스크립트만 끝내고 새 탭). 결과의 replaced_reason: hidden(안 보임)·anchor(옛 탭이 준 닻이 아닌 워크트리에 걸림)·launcher(띄움 스크립트 판 다름).
     바꿔 끼울 때와 띄움 스크립트가 없어 새 탭을 열 때, 옛 탭(handle)은 **새 탭이 뜬 것을 확인한 뒤에** 셸만 남았을 때만 닫는다
     (_close_checked — 결과 old_tab·notices). 새 탭이 못 뜨면 옛 탭은 그대로다. old_tty: 부르는 쪽이 방금 내린 Claude 의 tty —
-    띄움 스크립트가 적은 tty 가 없을 때 옛 탭을 볼 길로 쓰고, 기록된 손잡이가 없으면 그 tty 로 옛 탭을 알리기만 한다."""
+    띄움 스크립트가 적은 tty 가 없을 때 옛 탭을 볼 길로 쓰고, 기록된 손잡이가 없으면 그 tty 로 옛 탭을 알리기만 한다.
+    터미널이 멎었으면(presets.alive 거짓 — fallback 이 있는 프리셋) 기다리던 탭도 다시 쓰지 않고 바꿔 끼운다(replaced_reason down) —
+    멎은 터미널이 pty 를 비워 주지 않으면 그 안에서 이어 띄운 Claude 가 출력에 막혀 멈춘다. 옛 탭이 걸렸는지 볼 목록을 읽지 못하면
+    (터미널이 멎음) 판정하지 않는다. 옛 탭은 기록된 프리셋(terminal)으로 닫고, 새 탭은 고른 프리셋(pick)으로 연다."""
     launch = Launch(runner, folder, home, name, session_id, model, env)
     _check_token(token)
     phase, pid = probe(runner, launch.dir)
     replaced = reason = old = None
     notices = []
+    recorded = terminal  # 옛 탭을 닫을 프리셋
     if phase == "waiting":
-        _, preset = presets.get(terminal)
-        seen = _shown(runner, preset, handle) if handle and preset.get("attached") else None
-        if seen is not None and not seen[0]:
+        kept, preset = presets.get(terminal, runner)
+        seen = None
+        if presets.can_fall(preset) and not presets.alive(runner, kept, preset):
+            reason = "down"  # 기다리던 탭의 터미널이 멎었다 — 그 탭에서 잇지 않는다
+        elif handle and preset.get("attached"):
+            try:
+                seen = _shown(runner, preset, handle)
+            except Stop:
+                seen = None  # 터미널 목록을 읽지 못했다 — 판정하지 않고 다시 쓴다
+        if reason:
+            pass
+        elif seen is not None and not seen[0]:
             reason = "hidden"  # 옛 탭이 보이는 자리에 걸리지 않았다
         elif seen is not None and anchor and os.path.normpath(seen[1]) != _abs("--anchor", anchor):
             reason = "anchor"  # 옛 탭이 이번 닻이 아닌 (보이는) 워크트리에 걸렸다 — 닻 아래 새 탭으로 옮긴다
         elif launch.installed_version() != LAUNCHER_VERSION:
             reason = "launcher"  # 기다리던 띄움 스크립트가 옛 판(또는 판 표시 없음)
         if reason:
-            terminal, preset, anchor = _preset_ready(runner, terminal, anchor)  # 닻이 없으면 닫기 전에 멈춘다
+            terminal, preset, anchor, more = _preset_ready(runner, terminal, anchor)  # 닻이 없으면 닫기 전에 멈춘다
+            notices += more
             # 같은 세션의 띄움 자리를 새 탭이 다시 쓰므로 옛 띄움 스크립트는 먼저 끝내고 자리를 걷는다 — 탭은 새 탭이 뜬 뒤에
             tty = _launcher_tty(runner, launch.dir)
             ended, why = _end_launcher(runner, launch.dir)
@@ -472,13 +538,16 @@ def resume(runner, folder, home, name, prompt, token, terminal, session_id, mode
         return launch.answer("reused", None, None)
     if phase != "absent":
         raise Stop("띄움 스크립트(pid %d)가 아직 Claude 를 돌리는 중이다(%s) — 내린 뒤 이어 띄운다" % (pid, phase))
-    terminal, preset, anchor = _preset_ready(runner, terminal, anchor)
+    if not reason:
+        terminal, preset, anchor, more = _preset_ready(runner, terminal, anchor)
+        notices += more
     if not reason and handle:  # 띄움 스크립트가 없는데 기록된 옛 탭이 있다 — 그 tty 는 새 띄움 스크립트가 덮기 전에 읽는다
         old = (handle, _launcher_tty(runner, launch.dir) or old_tty, False)
-    new, worktree = _new_tab(launch, terminal, preset, anchor, "resume", token, prompt)
+    terminal, new, worktree, anchor, more = _new_tab(launch, terminal, preset, anchor, "resume", token, prompt)
+    notices += more
     old_tab = None
     if old and old[0] != new:
-        old_tab, more = _close_checked(runner, terminal, old[0], old[1], old[2])
+        old_tab, more = _close_checked(runner, recorded, old[0], old[1], old[2])
         notices += more
     elif not handle and old_tty:
         notices.append(UNRECORDED % old_tty)
@@ -569,7 +638,7 @@ def _close_checked(runner, terminal, handle, tty=None, waited=False, check=True)
     """기록에 있는 탭 하나를 닫는다 — 닫기 전에 셸만 남았는지 본다(_quiet, check=False 면 보지 않음: 이번에 연 탭).
     도는 것이 있거나 볼 수 없으면 닫지 않고, 닫기 명령이 실패하거나 탭까지 닫았다는 답(프리셋 closed)이 없어도 멈추지 않는다 —
     까닭은 알림으로. (탭 결과 {terminal, handle, closed, gone, kept: None|busy|unknown|unconfirmed}, 알림 목록)."""
-    terminal, preset = presets.get(terminal)
+    terminal, preset = presets.get(terminal, runner)
     tab = {"terminal": terminal, "handle": handle, "closed": False, "gone": False, "kept": None}
     if check:
         verdict, detail = _quiet(runner, preset, handle, tty, waited)
@@ -611,8 +680,10 @@ def _end_launcher(runner, launch):
 def _close_tab(runner, terminal, handle):
     """프리셋의 close 로 탭을 닫는다: (이름, 닫음, 이미 없음, 실패 까닭 또는 None, 답 없음 — 종료 0 이지만 프리셋의 closed 답이
     없으면 그 출력, 아니면 None)."""
-    terminal, preset = presets.get(terminal)
-    code, out, err = runner.run(presets.fill(preset["close"], handle=handle))
+    terminal, preset = presets.get(terminal, runner)
+    if presets.can_fall(preset) and not presets.alive(runner, terminal, preset):
+        return terminal, False, False, "터미널 %s 가 멎어 닫기를 묻지 않았다 — 탭이 남았으면 터미널이 돌아온 뒤 손으로 닫는다" % terminal, None
+    code, out, err = presets.run(runner, presets.fill(preset["close"], handle=handle))
     if code == 0:
         if not presets.tab_closed(preset, out):
             return terminal, False, False, None, (out.strip() or err.strip())[:300]
@@ -778,28 +849,43 @@ def _main_root(runner, path):
 
 def prepare(runner, path, terminal):
     """그 저장소에서 탭을 열 수 있게 준비한다(프리셋의 prepare — orca 면 저장소 등록). {terminal, root, prepared, notices} —
-    prepared 는 none(준비 단계 없는 프리셋)·present(이미 됨)·registered(이번에 함). 못 하면 멈춘다(탭을 열기 전에)."""
+    prepared 는 none(준비 단계 없는 프리셋)·present(이미 됨)·registered(이번에 함). 못 하면 멈춘다(탭을 열기 전에).
+    프리셋은 탭을 열 차례처럼 고른다(presets.pick). 준비 명령에서 터미널이 멎으면(Down) fallback 으로 넘어가 준비 없이 돌려준다."""
     path = _abs("--path", path)
-    terminal, preset = presets.get(terminal)
+    terminal, preset, notes = presets.pick(runner, terminal)
+    try:
+        return _prepare(runner, path, terminal, preset, notes)
+    except presets.Down as down:
+        if not presets.can_fall(preset):
+            raise
+        terminal, preset, more = presets.fall(runner, terminal, preset, "멎었다(%s)" % str(down)[:200])
+        return _prepare(runner, path, terminal, preset, notes + more)
+
+
+def _prepare(runner, path, terminal, preset, notes):
     steps = preset.get("prepare")
     if not steps:
-        return {"terminal": terminal, "root": None, "prepared": "none", "notices": []}
+        return {"terminal": terminal, "root": None, "prepared": "none", "notices": notes}
     if not presets.has_tool(runner, preset):
         raise Stop("이 기기에는 %s 가 없다(터미널 프리셋 %s 로 띄울 수 없다)" % (preset["tool"], terminal))
     root = _main_root(runner, path)
     if root is None:
         raise Stop("탭을 열 수 있게 준비하지 못했다 — git 작업 경로가 아니다: %s" % path)
-    code, _, _ = runner.run(presets.fill(steps["check"], root=root))
+    code, out, err = presets.run(runner, presets.fill(steps["check"], root=root))
+    if presets.is_down(preset, code, out, err):
+        raise presets.Down((err.strip() or out.strip())[:300])
     if code == 0:
-        return {"terminal": terminal, "root": root, "prepared": "present", "notices": []}
+        return {"terminal": terminal, "root": root, "prepared": "present", "notices": notes}
     for argv in steps.get("register") or []:
-        code, out, err = runner.run(presets.fill(argv, root=root))
+        code, out, err = presets.run(runner, presets.fill(argv, root=root))
+        if presets.is_down(preset, code, out, err):
+            raise presets.Down((err.strip() or out.strip())[:300])
         if code != 0:
             raise Stop("탭을 열 수 있게 준비하지 못했다(%s, %s, 종료 코드 %d): %s"
                        % (terminal, root, code, (err.strip() or out.strip())[:500]))
     text = steps.get("notice")
     return {"terminal": terminal, "root": root, "prepared": "registered",
-            "notices": [presets.fill([text], root=root)[0]] if text else []}
+            "notices": notes + ([presets.fill([text], root=root)[0]] if text else [])}
 
 
 def anchor(runner, paths, terminal, handle=None):
@@ -807,11 +893,25 @@ def anchor(runner, paths, terminal, handle=None):
     handle(이어 띄울 때 옛 탭의 손잡이)을 주면 그 탭이 걸린 자리를 맨 앞 후보로 — 교대·다시 띄움이 새 탭을 열어도 옛 탭이
     있던 워크트리를 잇는다(부르는 자리가 살핌 프로세스면 cwd 가 Orca 에 안 보이는 작업 경로라 본 저장소로 갔다).
     그 탭이 목록에 없거나 orphaned 거나 보이지 않는 자리면 후보 차례 그대로.
-    프리셋이 닻을 쓰지 않으면(tmux) 고를 것이 없다 — 첫 후보를 그대로 돌려준다."""
+    프리셋이 닻을 쓰지 않으면(tmux) 고를 것이 없다 — 첫 후보를 그대로 돌려준다.
+    프리셋은 탭을 열 차례처럼 고른다(presets.pick). 목록을 읽다 터미널이 멎으면(Down) fallback 으로 넘어간다 — 결과 fallback 참·
+    notices(넘어간 까닭)."""
     paths = [_abs("--path", p) for p in paths]
-    terminal, preset = presets.get(terminal)
+    asked = terminal
+    terminal, preset, notes = presets.pick(runner, terminal)
+    try:
+        return _anchor(runner, paths, terminal, preset, handle, notes, terminal != presets.get(asked)[0])
+    except presets.Down as down:
+        if not presets.can_fall(preset):
+            raise
+        terminal, preset, more = presets.fall(runner, terminal, preset, "멎었다(%s)" % str(down)[:200])
+        return _anchor(runner, paths, terminal, preset, handle, notes + more, True)
+
+
+def _anchor(runner, paths, terminal, preset, handle, notes, fell):
     if not presets.needs_anchor(preset):
-        return {"terminal": terminal, "needed": False, "anchor": paths[0] if paths else None, "checked": []}
+        return {"terminal": terminal, "needed": False, "anchor": paths[0] if paths else None, "checked": [],
+                "fallback": fell, "notices": notes}
     if not presets.has_tool(runner, preset):
         raise Stop("이 기기에는 %s 가 없다(터미널 프리셋 %s 로 띄울 수 없다)" % (preset["tool"], terminal))
     if handle:
@@ -826,7 +926,7 @@ def anchor(runner, paths, terminal, handle=None):
         checked.append({"path": path, "top": top, "visible": seen})
         if seen and found is None:
             found = top
-    return {"terminal": terminal, "needed": True, "anchor": found, "checked": checked}
+    return {"terminal": terminal, "needed": True, "anchor": found, "checked": checked, "fallback": fell, "notices": notes}
 
 
 WORKTREE_NAME = re.compile(r"^[A-Za-z\d][\w.\-]*$", re.ASCII)

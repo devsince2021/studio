@@ -49,8 +49,19 @@ cd <작업 경로> && CLAUDE_CONFIG_DIR=<리드 홈> [CLAUDE_CODE_OAUTH_TOKEN="$
 기본 `orca`(`orca terminal create --worktree path:<작업 경로> --title <이름> --command <한 줄> --json`, 닫기 `orca terminal close --terminal <손잡이> --tab`), 고를 수 있는 `tmux`(분리 세션).
 
 - `orca` 프리셋은 **저장소가 Orca에 등록돼 있어야** 탭을 연다 — `path:` 선택자는 등록된 저장소의 작업 경로만 찾는다(등록 안 된 저장소면 `selector_not_found`). 그래서 `launch`는 탭을 열기 전에 프리셋의 `prepare`를 돈다(`ready`와 같은 판정): 등록돼 있으면 아무것도 안 하고(있는 등록의 설정은 바꾸지 않는다), 없으면 등록하고 **새로 등록할 때만** 바깥 작업 경로 숨김(`hide` — 아래 줄의 까닭)을 넣은 뒤 결과 `notices`에 "Orca에 저장소를 등록했다(<자리>, 바깥 작업 경로 숨김)". 등록이 실패하면 탭을 열기 전에 멈춘다. 다른 기기의 긱도 같은 길이다(이 패키지는 긱이 있는 기기에서 돈다). `orca repo show`가 없는 저장소에 종료 0이 아닌 값을 내는지는 진짜 Orca로 확인 못 함(`repo set --repo path:`가 사람 손으로 된 것만 봄).
-- **긱 탭은 사이드바에 걸리지 않는 것이 의도한 동작이다.** 긱 탭은 긱 작업 경로(`path:<긱 작업 경로>`)에 붙여 만든다. 긱 작업 경로는 Orca 밖에서 만든 git 작업 경로라, 그 저장소의 바깥 작업 경로 보이기(`externalWorktreeVisibility`)가 `hide`이면 Orca는 탭을 열어 그 자리에 걸지만 사이드바에는 올리지 않는다(같은 꼴의 탭으로 확인한 것 — 긱으로 직접 띄워 보지는 않았다). 리드는 화면을 손잡이로 읽는다(`orca terminal read --terminal <손잡이>`, 손잡이는 `launch` 결과와 리드 쪽 긱 기록 `record.json`에 있다). 저장소의 설정이 바깥 작업 경로 보이기 `show`이면 긱 작업 경로도 사이드바에 보이게 된다(확인 못 함). 에이전트(리드) 탭은 다르다 — agents 플러그인이 띄운 쪽의 Orca 워크트리 아래에 건다.
+- **긱 탭은 사이드바에 걸리지 않는 것이 의도한 동작이다.** 긱 탭은 긱 작업 경로(`path:<긱 작업 경로>`)에 붙여 만든다. 긱 작업 경로는 Orca 밖에서 만든 git 작업 경로라, 그 저장소의 바깥 작업 경로 보이기(`externalWorktreeVisibility`)가 `hide`이면 Orca는 탭을 열어 그 자리에 걸지만 사이드바에는 올리지 않는다(같은 꼴의 탭으로 확인한 것 — 긱으로 직접 띄워 보지는 않았다). 리드는 화면을 손잡이로 읽는다 — 그 프리셋의 `read`로: orca 면 `orca terminal read --terminal <손잡이>`, 분리된 pty(`detached`)면 손잡이가 자리 경로라 `python3 <ptyhost.py> read <손잡이>`(붙어 보기는 `attach`). 손잡이·프리셋은 `launch` 결과와 리드 쪽 긱 기록 `record.json`에 있다. 저장소의 설정이 바깥 작업 경로 보이기 `show`이면 긱 작업 경로도 사이드바에 보이게 된다(확인 못 함). 에이전트(리드) 탭은 다르다 — agents 플러그인이 띄운 쪽의 Orca 워크트리 아래에 건다.
 - 탭을 못 열면 이번에 켠 신뢰 칸과 토큰 임시 파일을 거둔다. 프리셋에 `retry` 글이 있고 실패 출력에 그 글이 있으면(orca의 `selector_not_found` — 막 만든 긱 작업 경로를 Orca가 아직 모름 — 첫 `open`이 이것으로 실패할 수 있다) 조절 값 안에서 다시 시도하고(다른 실패는 다시 시도하지 않는다), 그래도 안 되면 "터미널이 그 작업 경로를 아직 모른다 … 다시 부르면 이어 연다"와 기다린 초·시도 수를 까닭에 적고 멈춘다(`coding-job open`을 다시 부르면 이어 연다). 한계는 5초였다가 다른 기기에서 잇달아 만든 셋째 긱이 그 안에 못 열려 30초로 늘렸다. 미리 볼 읽기 명령(`orca worktree show --worktree path:…`)은 두지 않았다 — 숨김(`hide`) 저장소의 바깥 작업 경로를 그 명령이 찾는지 진짜 Orca로 확인 못 해, 늘 못 찾으면 탭을 영영 못 연다.
+
+## 터미널이 멎거나 없을 때 (`alive`·`fallback`·`detached`)
+
+실행은 터미널에 매이지 않는다 — 탭은 보는 창일 뿐이다. Orca 가 멎어도(`runtime_timeout`·답 없음) 없어도 띄우기·잇기·닫기는 돈다.
+
+- **터미널 명령에 시간 한계** — 열기·닫기·목록·준비·tty 묻기·화면 읽기 하나하나가 `CODING_TOOLS_GIG_TERMINAL_SECONDS`(운영 30초) 안에 끝나야 한다. 넘기면 프로세스 묶음을 끊고 실패로 본다. 긱 탭은 늘 이 기기에서 연다(`--machine`이어도 탭은 긱 작업 경로가 보이는 이 기기에서).
+- **살아 있나 먼저 묻기** — 프리셋의 `alive`(`{check, path, equals, errors, fallback}`)가 있으면 열기 전에 `check`(orca: `orca status --json`의 `result.runtime.reachable`이 참)를 `CODING_TOOLS_GIG_ALIVE_SECONDS`(5초) 안에 묻는다. 도구가 없거나·답이 없거나·`errors`의 글(`runtime_timeout`·`runtime_unavailable`)이 나오면 멎은 것으로 보고 그 기기의 ptyhost 자리(`$STUDIO_PTY_DIR`, 없으면 `~/.cache/studio-pty`)에 표지 `down.<프리셋>`을 남긴다 — 표지가 `CODING_TOOLS_GIG_DOWN_SECONDS`(120초)보다 젊으면 다시 묻지 않고 바로 죽은 것으로 본다(멎은 Orca 를 명령마다 30초씩 기다리지 않게). 여는 도중 멎은 것이 드러나도(시간 한계·실패한 답의 `errors` 글 — 종료 0 인 답은 보지 않는다: 목록에 탭 제목·화면 글이 실려 와 그 글이 보일 수 있다) 같다. 표지는 멎은 것을 새로 알았을 때만 찍는다 — 표지가 젊어 죽은 것으로 본 때 다시 찍으면 띄우기가 이어지는 동안 표지가 늘 새것이라 돌아온 Orca 로 끝내 돌아가지 않는다.
+- **fallback** — 멎은 프리셋은 `fallback` 프리셋(`detached`)으로 연다. `detached`는 플러그인의 `src/scripts/libs/ptyhost.py`(표준 라이브러리만)로 한 줄을 제 pty 에서 돌린다 — 데몬이 된 주인 프로세스가 출력을 늘 빼내(상한 있는 로그) 아무도 보지 않아도 Claude 가 출력에 막히지 않는다. 손잡이는 그 자리 폴더(`<ptyhost 자리>/<12자>`), 닫기는 `close`(남은 것이 끝나면 자리도 걷힌다), 보기는 `python3 <ptyhost.py> attach <손잡이>`(Ctrl-] 로 빠짐) — 결과 `notices`에 그 명령이 한 줄로 실린다(`notice` 글). 자식 환경에서 `CLAUDE*`·`ANTHROPIC_*`·`STUDIO_*`·`ORCA_*`와 터미널 표지(`TMUX`·`TERM_PROGRAM` 등)는 빼고 `TERM`은 `xterm-256color`, 부른 쪽이 무시로 둔 신호(`SIGPIPE` 등)는 기본으로 돌려준다. 자리에는 부팅 표지와 프로세스 시작 시각을 적어, 재부팅 뒤 남은 자리의 pid 가 남의 것이면 죽은 것으로 보고 신호를 보내지 않는다(`prune`으로 걷고, `open`도 열기 전에 오래된 죽은 자리를 걷는다).
+- **돌아가기** — `detached`에는 `back: "orca"`가 있어 `--terminal detached`로 콕 집어 열라고 해도 Orca 가 살아 있으면 Orca 탭으로 연다(의도 — `detached`는 멎은 동안의 대신이지 고르는 터미널이 아니다. 멎었던 동안 연 것만 분리된 채로 남는다).
+- **늦은 탭이 둘째를 띄우지 않게** — 멎은 Orca 가 시간 한계 뒤에 탭을 늦게 열어도 같은 것이 둘 돌지 않는다. 탭에 넣는 한 줄 맨 앞이 한 번 표지 `mkdir <홈>/.gig-once/<띄움 id> 2>/dev/null || exit 0;`다. 여는 명령이 멎어 `detached`로 다시 열 때는 그 표지를 이쪽이 먼저 잡고(`mkdir`) 다시 여는 한 줄은 새 표지로 바꾼다 — 늦게 뜬 Orca 탭은 잡힌 표지를 보고 바로 끝나고, 기록되는 쪽(분리된 pty)이 긱을 띄운다. 표지를 이미 남이 잡았으면 멎은 Orca 탭이 긱을 먼저 띄운 것이라 다시 열지 않고 멈춘다("이미 긱을 띄웠다"). 하루 넘은 표지는 띄울 때 걷는다.
+- **닫기** — 멎은 터미널의 탭은 닫기를 부르지 않고(멎은 명령을 기다리지 않게) `notices`에 "터미널이 응답하지 않아 탭 … 을 닫지 않았다 — 터미널이 돌아오면 손으로 닫는다"로 알린다. 실행(띄움 스크립트·Claude)은 그와 상관없이 끝낸다.
 
 ## 조절 값 (`.env.*`)
 
@@ -58,6 +69,9 @@ cd <작업 경로> && CLAUDE_CONFIG_DIR=<리드 홈> [CLAUDE_CODE_OAUTH_TOKEN="$
 |---|---|---|---|
 | `CODING_TOOLS_GIG_OPEN_RETRY_SECONDS` | 30 | 0.3 | 탭 열기가 `retry` 글로 실패할 때 다시 시도하는 한계 |
 | `CODING_TOOLS_GIG_OPEN_RETRY_STEP_SECONDS` | 1 | 0.1 | 그 간격 |
+| `CODING_TOOLS_GIG_TERMINAL_SECONDS` | 30 | 3 | 터미널 명령 하나의 시간 한계 |
+| `CODING_TOOLS_GIG_ALIVE_SECONDS` | 5 | 1 | 터미널이 살아 있나 묻기 한 번의 한계 |
+| `CODING_TOOLS_GIG_DOWN_SECONDS` | 120 | 60 | 멎음 표지가 살아 있는 동안(다시 묻지 않음) |
 | `CODING_TOOLS_GIG_LOGIN_CHECK_SECONDS` | 6 | 0.5 | 띄운 뒤 화면에 로그인 없음 표지가 뜨는지 보는 시간 |
 | `CODING_TOOLS_GIG_POLL_SECONDS` | 0.5 | 0.05 | 긱이 떴는지(`launch --wait`)·내려갔는지(`stop`)·띄운 뒤 화면을 다시 보는 간격 |
 | `CODING_TOOLS_GIG_TOKEN_STEP_SECONDS` | 0.2 | 0.05 | 띄운 긱이 토큰 임시 파일을 집어 갔는지 다시 보는 간격 |

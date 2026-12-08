@@ -499,9 +499,14 @@ def send(name, lead, text, to="work"):
     fl = _lead_flow(name, lead)
     record = fl.need_record()
     gig_name = fl.review_name if to == "review" else fl.work_name
-    asked = turn(fl, notice=False).get("asked")
+    t = turn(fl, notice=False)
+    asked = t.get("asked")
     if asked:  # 긱이 물은 마지막 ask 에 답했다 — 차례 판정(guard turns)이 그 ask 를 더 리드 차례로 보지 않는다(보내기가 되면 tell 이 적는다)
         record["answered_ask"] = asked["sha"]
+    checks = [s for s in t.get("steps") or [] if s["step"] == "check"]
+    if to == "work" and t.get("last") == "check" and (t.get("verify") or {}).get("state") == "failed" and checks:
+        # 검증 실패 뒤 작업 긱에게 보냈다(고치라고) — 차례 판정이 그 check 의 실패를 긱이 고칠 차례로 본다(긱의 다음 커밋까지)
+        record["fix_sent"] = checks[-1]["sha"]
     got = tell(fl, record, gig_name, "[%s → %s] %s" % (fl.lead, gig_name, text.strip()))
     keep_watch(fl)
     return dict(got, flow=name)
@@ -1722,7 +1727,7 @@ def _rebase_onto_lead(fl, record):
     return got, left
 
 
-REMAPPED = ("answered_ask", "resumed")  # 리드 쪽 긱 기록에서 긱 커밋 해시를 든 칸 — 리베이스 뒤 짝 표로 새 해시로 옮긴다
+REMAPPED = ("answered_ask", "fix_sent", "resumed")  # 리드 쪽 긱 기록에서 긱 커밋 해시를 든 칸 — 리베이스 뒤 짝 표로 새 해시로 옮긴다
 
 
 def _remap_record(fl, record, found):
@@ -2169,7 +2174,8 @@ def status(name, lead):
                     "unverified": _unverified_row(t, mine), "verify": watch.status_shown(mine, t) or _shown(t.get("verify")),
                     "settings": _settings_file(root, t["lead"]),
                     "outside": _outside_row(t, mine), "machine": t.get("machine"), "asked": t.get("asked"),
-                    "answered": bool(t.get("answered")), "waiting_for": t.get("waiting_for"),
+                    "answered": bool(t.get("answered")), "fix_sent": bool(t.get("fix_sent")),
+                    "waiting_for": t.get("waiting_for"),
                     "facts_at": t.get("facts_at"),
                     "steps": ["%s%s" % (s["step"], "".join(" #%d" % n for n in s["todos"])) for s in t["steps"]]})
     return {"lead_worktree": root, "coding_jobs": out}

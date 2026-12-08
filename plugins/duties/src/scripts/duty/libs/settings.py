@@ -1,7 +1,8 @@
-"""세팅 — 이 패키지 칸 duties.duty 만 읽는다: {"duties": {"duty": {"stale_wait_days": 3, "tail_lines": true}}}.
+"""세팅 — 이 패키지 칸 duties.duty 만 읽는다: {"duties": {"duty": {"tail_lines": true}}}.
 
-- stale_wait_days: 오래된 대기 문턱(일, 양의 수, 기본 3).
-- tail_lines: 답 끝 줄 검사(libs/tail) 켬·끔(true·false, 기본 true).
+- tail_lines: 답 끝 `대기:` 줄 검사(libs/tail — 기한 없는 대기) 켬·끔(true·false, 기본 true).
+- 걷은 옛 칸(OLD — stale_wait_days): 읽지 않는다. 남아 있으면 턴 끝 훅이 표준 오류에 지우라고 한 줄(config 명령이 없어서 —
+  다른 패키지의 config check 가 옛 칸을 짚는 것과 같은 뜻).
 
 찾는 차례(스튜디오 패키지마다 같은 약속, 코드는 이 패키지에 한 벌):
   1. 환경 변수 STUDIO_SETTINGS — 준 경로에 파일이 없으면 다음으로 넘어가지 않는다(칸 없음과 같다).
@@ -15,7 +16,8 @@ import subprocess
 ENV = "STUDIO_SETTINGS"
 RELATIVE = os.path.join(".claude", "studio.local.json")
 KEYS = ("duties", "duty")
-STALE_DEFAULT = 3
+# 걷은 옛 칸 — (이름, 까닭)
+OLD = (("stale_wait_days", "오래된 대기 판정을 걷었다 — 지난 확인 시각은 바깥 살핌이 본다"),)
 
 
 def _main_repo(cwd):
@@ -54,27 +56,21 @@ def _section(cwd, environ):
     return (value if isinstance(value, dict) else None), False
 
 
-def stale_wait_days(cwd, environ):
-    """(일 수, 알림 한 줄 또는 None)."""
-    section, broken = _section(cwd, environ)
-    if broken:
-        return STALE_DEFAULT, "duties: 세팅 파일을 읽지 못해 대기 문턱은 기본 %d일" % STALE_DEFAULT
-    days = (section or {}).get("stale_wait_days")
-    if days is None:
-        return STALE_DEFAULT, None
-    if isinstance(days, bool) or not isinstance(days, (int, float)) or days <= 0:
-        return STALE_DEFAULT, "duties: 세팅 duties.duty.stale_wait_days 는 양의 수 — 기본 %d일로 본다" % STALE_DEFAULT
-    return days, None
+def leftovers(section):
+    """걷은 옛 칸이 남았으면 지우라는 알림 줄들(값은 쓰지 않는다)."""
+    return ["duties: 세팅 duties.duty.%s 는 걷었다 — 지운다(옮길 곳 없음, %s)" % (name, why)
+            for name, why in OLD if name in (section or {})]
 
 
 def tail_lines(cwd, environ):
-    """(답 끝 줄 검사를 켜나, 알림 한 줄 또는 None). 못 읽거나 값이 틀리면 켬."""
+    """(답 끝 `대기:` 줄 검사를 켜나, 알림 줄들). 못 읽거나 값이 틀리면 켬."""
     section, broken = _section(cwd, environ)
     if broken:
-        return True, None  # 같은 알림은 stale_wait_days 가 한 번 낸다
+        return True, ["duties: 세팅 파일을 읽지 못해 답 끝 `대기:` 줄 검사는 켬으로 본다"]
+    notes = leftovers(section)
     on = (section or {}).get("tail_lines")
     if on is None:
-        return True, None
+        return True, notes
     if not isinstance(on, bool):
-        return True, "duties: 세팅 duties.duty.tail_lines 는 true·false — 켬으로 본다"
-    return on, None
+        return True, notes + ["duties: 세팅 duties.duty.tail_lines 는 true·false — 켬으로 본다"]
+    return on, notes

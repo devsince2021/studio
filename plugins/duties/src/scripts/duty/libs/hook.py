@@ -13,11 +13,9 @@
 """
 import json
 import os
-import re
 import sys
 
 TAIL_BYTES = 512 * 1024  # 대화 기록은 끝부분만 본다
-_TOOL_USE = re.compile(r'"type"\s*:\s*"tool_use"')
 
 
 def payload(stream=None):
@@ -96,8 +94,3 @@ def last_said(path):
             return text
     return None
 
-
-def tool_used_after(tail, key):
-    """대화 기록 끝부분에서 key 가 마지막으로 나온 뒤에 도구 부름(tool_use)이 있나."""
-    at = tail.rfind(key)
-    return at >= 0 and bool(_TOOL_USE.search(tail, at + len(key)))

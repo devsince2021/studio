@@ -6,6 +6,8 @@
       "open": ["orca", "terminal", "create", "--worktree", "path:{folder}", "--title", "{title}",
                "--command", "{command}", "--json"],
       "handle": {"from": "json", "path": ["result", "terminal", "handle"]},
+      "alive": {"check": ["orca", "status", "--json"], "path": ["result", "runtime", "reachable"], "equals": true,
+                "errors": ["runtime_timeout", "runtime_unavailable"], "fallback": "detached"},
       "close": ["orca", "terminal", "close", "--terminal", "{handle}", "--tab", "--json"],
       "read": ["orca", "terminal", "read", "--terminal", "{handle}", "--screen", "--json"],
       "gone": "terminal_handle_stale",
@@ -16,6 +18,18 @@
                                ["orca", "repo", "set", "--repo", "path:{root}", "--external-worktree-visibility", "hide",
                                 "--json"]],
                   "notice": "Orca에 저장소를 등록했다({root}, 바깥 작업 경로 숨김)"}
+    },
+    "detached": {
+      "tool": "python3",
+      "open": ["python3", "{ptyhost}", "open", "--cwd", "{folder}", "--title", "{title}", "--command", "{command}"],
+      "handle": {"from": "stdout"},
+      "close": ["python3", "{ptyhost}", "close", "{handle}"],
+      "read": ["python3", "{ptyhost}", "read", "{handle}"],
+      "gone": "pty_gone",
+      "tty": ["python3", "{ptyhost}", "tty", "{handle}"],
+      "prepare": null,
+      "back": "orca",
+      "notice": "Orca 없이 분리된 pty 로 띄웠다 — 보기: python3 {ptyhost} attach {handle} (떼기 Ctrl-])"
     },
     "tmux": {
       "tool": "tmux",

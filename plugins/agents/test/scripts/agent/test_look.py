@@ -32,6 +32,7 @@ LOCAL = json.dumps(["sh", "-c"])
 DOWN = "Claude 가 내려가 있다(stop 을 거치지 않음)"
 NOT_MINE = "살핌 기록이 이 프로세스의 것이 아니다(내렸거나 다른 살핌 프로세스)"
 TAKEN = "낡은 표지를 거두고 이어받았다("  # 거두고 다시 띄웠을 때
+DUE_OFF = "기다림 꼴 명령이 세팅(agents.agent.due.command)에 없어 기다림 기한 검사를 건너뛴다"  # libs/due.py OFF
 TAKEN_OFF = "낡은 표지를 거두었다("  # 거두기만(뒤 일이 내리려던 것)
 # 옛 살핌 프로세스 흉내: old_watch.py <agent-home 입구> <작업 경로> <간격> <로그> — 옛 몸통(flow.watch)이 살핌 기록과 주고받던 것만.
 # 기록·로그는 진짜 agent-home 입구로(새 판의 입구를 옛 프로세스가 부르는 꼴).
@@ -108,8 +109,12 @@ class LookBase(Base):
         return me
 
     def look(self, *extra, pid=None, home=None):
-        return self.ok("look", "a1", "--machine", "me", "--folder", self.folder, "--home", home or self.home,
-                       "--pid=%d" % pid, *extra)
+        """한 번 보기의 답 — 기다림 꼴 칸이 없다는 한 줄(살핌마다 한 번, test_watch DueAlertTest 가 본다)은 빼고 본다."""
+        got = self.ok("look", "a1", "--machine", "me", "--folder", self.folder, "--home", home or self.home,
+                      "--pid=%d" % pid, *extra)
+        if isinstance(got, dict) and isinstance(got.get("lines"), list):
+            got["lines"] = [line for line in got["lines"] if line != DUE_OFF]
+        return got
 
     def home_call(self, *args):
         done = subprocess.run([sys.executable, AGENT_HOME] + list(args) + ["--folder", self.folder, "--exec-prefix", LOCAL],

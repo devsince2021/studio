@@ -1,9 +1,11 @@
 """긱 띄우기. 탭을 만들 때의 --command 한 줄로만 띄운다(탭에 글을 쳐 넣지 않는다).
 
-한 줄: cd <작업 경로> && CLAUDE_CONFIG_DIR=<홈> [CLAUDE_CODE_OAUTH_TOKEN="$(cat <임시 파일>; rm -f <임시 파일>)"]
+한 줄: mkdir <홈>/.gig-once/<띄움 id> 2>/dev/null || exit 0; cd <작업 경로> && CLAUDE_CONFIG_DIR=<홈> [CLAUDE_CODE_OAUTH_TOKEN="$(cat <임시 파일>; rm -f <임시 파일>)"]
        claude --dangerously-skip-permissions --permission-mode bypassPermissions --name <이름> --model <모델>
               --settings <설정 파일> (--session-id <새 id> | --resume <이을 id>) <첫 지시>
 
+- 한 번 잠금: 한 줄 앞의 mkdir 은 같은 띄움이 두 번 돌지 않게 한다 — 멎은 터미널(orca)에 연 탭이 늦게 떠도, 이미 fallback
+  (detached)으로 뜬 긱 다음에 두 번째 claude 가 같은 대화로 뜨지 않는다. 하루 지난 잠금 칸은 띄울 때 치운다.
 - 권한 모드: 한 줄에 늘 bypass 를 박는다 — 홈의 defaultMode 와 상관없이 모든 긱(open·relaunch·move)이 같은 모드로 뜬다
   (모드가 갈리면 세션끼리 글 받기에 허락 창이 뜬다). 긱 설정 파일에도 같은 defaultMode 를 둔다(work.settings_for).
 
@@ -17,7 +19,8 @@
   뜨면 그 긱을 내리고(SIGTERM) 탭을 닫고 이번에 켠 신뢰 칸을 거둔 뒤 멈춘다.
 - 새 작업 경로는 홈 .claude.json 에 신뢰 등록한다(새로 켰는지 trust_added 로 알린다).
 - 탭을 열기 전에 터미널 프리셋의 준비 단계(tabs.prepare — orca 면 저장소 등록)를 돈다. 준비가 안 되면 아무것도 만들기 전에 멈추고,
-  이번에 준비했으면 결과 notices 에 한 줄.
+  이번에 준비했으면 결과 notices 에 한 줄. 터미널이 멎었으면 준비·열기가 fallback(detached — Orca 없이 분리된 pty)으로 넘어가고
+  결과 terminal 이 그 이름이 된다(그 알림과 붙어 보는 법도 notices 에).
 - 시험용: claude 명령 CODING_TOOLS_GIG_CLAUDE. 조절 값은 libs/tuning.py(플러그인 src/.env.production, 같은 이름의 환경 변수가 이김).
 """
 import glob
@@ -35,6 +38,21 @@ from libs.errors import Stop
 
 TOKEN_ENV = account.TOKEN_ENV
 NOT_LOGGED_IN = ("Not logged in", "Please run /login", "Invalid API key")
+ONCE = ".gig-once"
+ONCE_KEEP_SECONDS = 86400
+
+
+def once_mark(home):
+    """이번 띄움의 한 번 잠금 칸(<홈>/.gig-once/<새 id>) — 그 폴더를 만들고 하루 지난 칸은 치운다. 칸 자체는 한 줄의 mkdir 이 만든다."""
+    folder = os.path.join(home, ONCE)
+    os.makedirs(folder, exist_ok=True)
+    for old in glob.glob(os.path.join(folder, "*")):
+        try:
+            if time.time() - os.path.getmtime(old) > ONCE_KEEP_SECONDS:
+                os.rmdir(old)
+        except OSError:
+            pass
+    return os.path.join(folder, uuid.uuid4().hex)
 
 
 def check_model(model):
@@ -69,9 +87,10 @@ def _token_file(token_dir, token):
     return path
 
 
-def command_line(worktree, home, name, model, settings, prompt, token_path, session_id=None, resume=None):
+def command_line(worktree, home, name, model, settings, prompt, token_path, session_id=None, resume=None, once=None):
     claude = os.environ.get("CODING_TOOLS_GIG_CLAUDE") or "claude"
-    parts = ["cd", shlex.quote(worktree), "&&", "CLAUDE_CONFIG_DIR=" + shlex.quote(home)]
+    parts = ["mkdir", shlex.quote(once), "2>/dev/null", "||", "exit", "0;"] if once else []
+    parts += ["cd", shlex.quote(worktree), "&&", "CLAUDE_CONFIG_DIR=" + shlex.quote(home)]
     if token_path:
         q = shlex.quote(token_path)
         parts.append('%s="$(cat %s; rm -f %s)"' % (TOKEN_ENV, q, q))
@@ -134,9 +153,10 @@ def launch(worktree, home, name, model, settings, prompt, terminal, token_dir, w
     trust_added = False
     try:
         trust_added = trust.add(home, worktree)
-        line = command_line(worktree, home, name, model, settings, prompt, token_path, session_id, resume)
+        once = once_mark(home)
+        line = command_line(worktree, home, name, model, settings, prompt, token_path, session_id, resume, once)
         del token
-        terminal, handle = tabs.open_tab(terminal, worktree, name, line)
+        terminal, handle, opened = tabs.open_tab(ready["terminal"], worktree, name, line, once)
     except BaseException:
         if token_path and os.path.exists(token_path):
             os.remove(token_path)
@@ -173,4 +193,4 @@ def launch(worktree, home, name, model, settings, prompt, terminal, token_dir, w
             "tty": tabs.tty_of_pid(seen["pid"]),  # 그 긱이 도는 탭의 tty — 나중에 탭을 닫기 전에 셸만 남았는지 볼 길
             "session_id": seen["session_id"] or (resume or session_id), "asked_session_id": resume or session_id,
             "resumed": bool(resume), "state": seen["state"], "login_checked": tabs.can_read(terminal),
-            "opened_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "notices": ready["notices"]}
+            "opened_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "notices": ready["notices"] + opened}

@@ -1,7 +1,7 @@
 {
   "name": "place",
   "description": "Z축 — 자리. 기기(machines)·프로젝트(project)·작업 경로(workspace, git 워크트리)를 두고 연다. 스킬: machines·settings.",
-  "version": "0.9.20",
+  "version": "0.9.24",
   "skills": "./src/skills",
   "author": {
     "name": "devsince2021"

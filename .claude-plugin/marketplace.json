@@ -40,6 +40,11 @@
       "name": "codex",
       "source": "./plugins/codex",
       "category": "development"
+    },
+    {
+      "name": "branding-tools",
+      "source": "./plugins/branding-tools",
+      "category": "productivity"
     }
   ]
 }

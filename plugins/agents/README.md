@@ -73,6 +73,7 @@ command-rules        (혼자 — 모든 세션의 Bash·mcp 도구 앞 훅)
 | 세팅 파일 `agents.agent.adopted` | 들인 에이전트(손으로 띄운 세션)의 등록 기록 — 이름 → `machine`·`folder`·`home`·`session`(관리 워크트리로 옮긴 에이전트는 `moved_from`·`base`도). `agent adopt`·`move --worktree`가 쓰고 `remove`·`discard`·`move --hidden`이 지운다 | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.agent.handoff_prompt`·`handoff_wait_seconds` | 교대 직전 인계 한 턴 — 쉴 때를 기다려 옮기는 `rotate`가 내리기 전에 보낼 글(빈 글이면 끔, 없으면 기본 글)과 그 턴을 기다리는 상한(초, 없으면 조절 값 `AGENTS_AGENT_HANDOFF_WAIT_SECONDS`) | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.agent.work_wait_seconds` | 내리기 전 세션 안에서 도는 하위 에이전트·백그라운드 셸이 끝나길 기다리는 상한(초, 없으면 조절 값 `AGENTS_AGENT_WORK_WAIT_SECONDS` — 운영 1800) | `STUDIO_SETTINGS` |
+| 세팅 파일 `agents.agent.due` | 기다림 꼴 명령 — `{"command": "<명령 줄>", "only": ["<에이전트>"…](골라서)}`. 살핌이 간격마다 `<명령> --agent <이름> --home <Claude 홈>`을 불러 JSON `{"waits": [{"id","name","who","why","check_by","late_seconds","counterpart"}…], "open", "idle_ok"}`를 읽고 기한 지난 기다림·내려간 상대 기다림·깨움 없는 쉼을 깨우고 알린다(스킬 "기다림 기한 알림"). 누가 그 명령을 주는지는 모른다 — 꼴만 약속(`.agents/rules/plugin-structure.md` "기다림 꼴"). 없으면 건너뛴다. 빈 곳: 알림 기록이 세션 id 에 묶여 새 대화로 다시 띄우면 문턱·횟수를 처음부터 다시 센다(같은 대화를 잇는 교대는 이어진다 — 에이전트 이름 기준은 agent-home 기록 꼴을 바꿔야 해 미룸). | `STUDIO_SETTINGS`, 가짜 명령 줄 |
 | 세팅 파일 `agents.agent.carry` | `agent move`가 작업 경로와 함께 옮길 자리(작업 경로 기준 상대 경로 목록, 무시된 자리도) | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.agent.areas` | 영역 울타리 — 에이전트 이름 → `paths`(맡는 자리, 작업 경로 기준 — 목록이면 `tools`의 도구 모두에, 도구별 객체 `{"Read": [넓은 자리], "Edit": [좁은 자리]}`면 그 도구에만)·`tools`(`Read`·`Edit`, 없으면 둘, 목록 꼴에만)·`deny`(영역과 따로 더 막을 자리 — 도구별 객체, 작업 경로 기준 상대 경로·glob, `/`절대, `~/`홈 기준)·`root_guides`(조상 폴더의 지침을 읽힐지, 없으면 true). `paths`·`deny` 가운데 하나는 꼭. `start`·`restart`·`adopt`·`fill`이 영역 밖을 그 홈 `settings.json`의 `permissions.deny`·`claudeMdExcludes`로 막는다(우리 칸만 갈고 사람 칸은 둔다, 우리 칸 목록은 홈의 `records/fence.json`) | `STUDIO_SETTINGS` |
 | 세팅 파일 `agents.notify.webhook_file` | 그 기기의 Discord 웹훅 주소 한 줄을 담은 파일의 절대 경로(주소는 비밀이라 세팅엔 자리만 — 세팅은 `agent reach`가 다른 기기로 물려준다). 없거나 비면 `agent notify`가 꺼짐 | `STUDIO_SETTINGS`, 보낸 기록 자리 `AGENTS_NOTIFY_STATE_DIR`, 보낼 곳 `AGENTS_NOTIFY_FAKE_BASE`(시험의 로컬 서버 — 127.0.0.1·localhost 만 받는다) |
@@ -81,7 +82,7 @@ command-rules        (혼자 — 모든 세션의 Bash·mcp 도구 앞 훅)
 | `src/presets/policy.json` | 토큰 정책의 기본 숫자(`limit`·`fallback`·`recover`) — 세팅의 토큰에 없거나 일부만 있으면 채운다 | — |
 | `src/presets/agent-home.json` | 홈에 넣을 값 — `settings.json`(모델 opus·권한 건너뛰기 확인 끄기·커밋 표시 없음·다른 세션 글 받아들이기·권한 모드 bypass 등), `.claude.json` 값, 모음·플러그인 | `AGENTS_AGENT_HOME_FILE` |
 | `src/rules/status-map.json` | Claude 등록 파일의 status → Claude 상태, 우리의 상태와 합치는 표 | `AGENTS_AGENT_HOME_STATUS_FILE` |
-| `src/presets/terminals.json` | 터미널 프리셋(`orca` 기본·`tmux`) — 열기·닫기, 그리고 orca는 보이는 자리 목록(`anchor`)·연 탭이 걸린 자리(`attached`) 보는 법·저장소 등록(`prepare`) | `AGENTS_WORKER_THREAD_TERMINALS_FILE` |
+| `src/presets/terminals.json` | 터미널 프리셋(`orca` 기본·`tmux`·`detached` — Orca 가 멎거나 없을 때 넘어가는 분리된 pty, `src/scripts/libs/ptyhost.py`) — 열기·닫기, 그리고 orca는 보이는 자리 목록(`anchor`)·연 탭이 걸린 자리(`attached`) 보는 법·저장소 등록(`prepare`) | `AGENTS_WORKER_THREAD_TERMINALS_FILE` |
 
 `agent-auth`의 `set`·`add`·`remove`는 세팅 파일의 `agents.agent-auth` 칸만 고쳐 쓰고 커밋하지 않는다. 토큰 값은 `pick` 출력에서 `worker-thread`의 표준 입력으로만 건너가고 다른 출력에는 싣지 않는다.
 

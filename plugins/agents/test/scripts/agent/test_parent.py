@@ -401,7 +401,8 @@ class SettingsMoveTest(ParentBase):
 
     def test_agent_config(self):
         example = json.loads(self.agent("config", "example").stdout)["agents"]["agent"]
-        self.assertEqual(list(example), ["sessions", "carry", "areas", "handoff_prompt", "handoff_wait_seconds", "work_wait_seconds"])
+        self.assertEqual(list(example), ["sessions", "carry", "areas", "handoff_prompt", "handoff_wait_seconds", "work_wait_seconds",
+                                         "due"])
         self.assertEqual(sorted(list(example["sessions"].values())[0]), ["folder", "home", "machine", "session"])
         self.assertEqual(self.agent("config", "check").returncode, 0)
         self.set_agent({"upward": {"mgr": ["ssh", "h", "agent-msg {to} {text}"],
@@ -416,6 +417,15 @@ class SettingsMoveTest(ParentBase):
         self.set_agent({"sessions": {"boss": {"home": "/h/.claude", "session": "boss"}, "rel": {"home": "h", "session": "x"}}})
         report = json.loads(self.agent("config", "check").stdout)
         self.assertEqual(report["sessions"], {"boss": "있음", "rel": "꼴 틀림"})
+        # 기다림 꼴 명령 칸(due) — 명령 줄은 빈 글이 아닌 글, only 는 이름 목록
+        self.set_agent({"due": {"command": "x due", "only": ["a1"]}})
+        self.assertEqual(self.agent("config", "check").returncode, 0)
+        self.set_agent({"due": {"command": "", "only": "a1"}})
+        done = self.agent("config", "check")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        said = " ".join(json.loads(done.stdout)["problems"])
+        self.assertIn("due.command", said)
+        self.assertIn("due.only", said)
 
     def test_agent_home_config_tells_to_drop_ask_user_and_start_still_works(self):
         self.write("git", {"name": "t", "email": "t@t"})

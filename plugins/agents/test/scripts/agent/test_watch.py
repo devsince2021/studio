@@ -1,4 +1,4 @@
-"""살핌 프로세스와 알림 — 붙이고 내리기, 막힌 에이전트 옮기기, 확인 창·쓸 토큰 없음 알림.
+"""살핌 프로세스와 알림 — 붙이고 내리기, 막힌 에이전트 옮기기, 확인 창·쓸 토큰 없음·기다림 기한 알림.
 
 시험 자리·가짜 도구는 agent_base.py(Base·FarBase), 어느 소스가 바뀌면 이 묶음을 도는지는 groups.json.
 """
@@ -281,6 +281,8 @@ class WaitingAlertTest(Base):
             {"type": "tool_result", "tool_use_id": "toolu_9", "content": "x"}]}})
         self.set_lines("waiting_for", "permission prompt")  # 도구 부름 없는 허락 — 붙잡힌 세션 간 글
         self.assertEqual(self.ok("info", "a1")["waiting"]["what"], "허락 묻기(도구 부름 아님 — 다른 세션의 글 받기 등)")
+        self.set_lines("waiting_for", "input needed")  # 도구 부름 없는 선택 창 — 세션 안에서 깐 플러그인 켜기 묻기(2.1.337)
+        self.assertEqual(self.ok("info", "a1")["waiting"]["what"], "선택 창(도구 부름 아님 — 세션 안에서 깐 플러그인 켜기 묻기 등)")
         self.set_status("idle")
         self.assertEqual((self.state(), self.ok("state", "a1")["waiting"], self.ok("info", "a1")["waiting"]),
                          ("idle", None, None))
@@ -453,6 +455,183 @@ class NoTokenAlertTest(Base):
         self.assertEqual(self.cleared(), [])
 
 
+FAKE_DUE = """import json, os, subprocess, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "due.argv"), "a") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+with open(os.path.join(here, "due.json")) as f:
+    text = f.read()
+if text.startswith("HANG"):  # 손주가 출력 파이프를 쥔 채 끝나지 않는다(살핌이 멈추면 안 된다)
+    child = subprocess.Popen(["sleep", "120"])
+    with open(os.path.join(here, "due.grandchild"), "w") as f:
+        f.write(str(child.pid))
+    time.sleep(120)
+if text.startswith("FAIL"):
+    sys.stderr.write("가짜 실패\\n")
+    sys.exit(3)
+sys.stdout.write(text)
+"""
+
+
+class DueAlertTest(Base):
+    """기다림 기한 — 세팅 agents.agent.due 의 기다림 꼴 명령(가짜: bin/due.json 을 그대로 낸다)을 살핌이 간격마다 읽어, 기한 지난
+    기다림·내려간 상대 기다림·깨움 없는 쉼을 에이전트 자신에게 한 줄로 깨우고 그대로면 부모에게 알린다. 명령이 없으면 한 줄만 남기고
+    건너뛴다."""
+    EVERY = "0.3"
+    watcher = WatchTest.watcher
+    log = WatchTest.log
+
+    def setUp(self):
+        super().setUp()
+        self.env["AGENTS_AGENT_WATCH_SECONDS"] = self.EVERY
+        self.env["AGENTS_AGENT_WAITING_ALERT_SECONDS"] = "1"
+        self.fake = os.path.join(self.bin, "due.py")
+        with open(self.fake, "w") as f:
+            f.write(FAKE_DUE)
+        self.shape()
+
+    def configure(self, **extra):
+        self.set_agent({"due": dict({"command": "%s %s" % (sys.executable, self.fake)}, **extra)})
+
+    def shape(self, waits=(), open_=0, idle_ok=True, text=None):
+        with open(os.path.join(self.bin, "due.json"), "w") as f:
+            f.write(text if text is not None else json.dumps({"waits": list(waits), "open": open_, "idle_ok": idle_ok}))
+
+    def to(self, name, word):
+        head = "[agent → %s] " % name
+        return [r["message"]["content"] for r in self.inbox_rows()
+                if r["message"]["content"].startswith(head) and word in r["message"]["content"]]
+
+    def argv(self):
+        path = os.path.join(self.bin, "due.argv")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(line) for line in f.read().splitlines()]
+
+    @staticmethod
+    def wait(n, late, who="a9", counterpart=None):
+        return {"id": n, "name": "일%d" % n, "who": who, "why": "답", "check_by": "2026-12-08T00:00:00Z",
+                "late_seconds": late, "counterpart": counterpart}
+
+    def test_late_wait_wakes_the_agent_then_tells_the_parent_until_fixed(self):
+        self.configure()
+        self.hand_session("boss")
+        sid = self.started()["session_id"]
+        self.shape([self.wait(1, 3600), self.wait(2, -600)], open_=2)
+        self.assertTrue(wait_for(lambda: self.to("a1", "확인 시각이 지난"), 10), self.log())
+        self.assertEqual(self.to("a1", "확인 시각이 지난")[0],
+                         "[agent → a1] 확인 시각이 지난 기다림이 있다: #1 일1(a9 — 답, 60분 늦음). 상대를 확인하고 대기를 "
+                         "새 확인 시각으로 고치거나 다음으로 넘어가라")
+        self.assertEqual(self.argv()[0], ["--agent", "a1", "--home", self.home])
+        self.assertTrue(wait_for(lambda: self.to("boss", "확인 시각을 넘겼는데"), 10), self.log())
+        self.assertIn("a1 의 기다림이 확인 시각을 넘겼는데 그대로다(#1 일1", self.to("boss", "확인 시각을 넘겼는데")[0])
+        self.assertTrue(wait_for(lambda: len(self.to("boss", "확인 시각을 넘겼는데")) >= 2, 10), self.log())  # 되풀이
+        self.assertEqual(len(self.to("a1", "확인 시각이 지난")), 1)  # 같은 일로는 한 번만 깨운다
+        self.assertIn("확인 시각이 지난 기다림이 있다", " ".join(self.ok("state", "a1")["notices"]))
+        self.shape([self.wait(1, -60)], open_=1)  # 새 확인 시각으로 고쳤다
+        self.assertTrue(wait_for(lambda: "기한 지난 기다림 풀림" in self.log(), 10), self.log())
+        after = len(self.to("boss", "확인 시각을 넘겼는데"))
+        time.sleep(1.5)
+        self.assertEqual(len(self.to("boss", "확인 시각을 넘겼는데")), after)
+        with open(os.path.join(self.home, "records", sid + ".json")) as f:
+            self.assertNotIn("alert:wait-late", json.load(f))
+
+    def test_a_wait_not_late_past_the_interval_is_left_to_its_own_wake(self):
+        self.env["AGENTS_AGENT_WAITING_ALERT_SECONDS"] = "60"
+        self.configure()
+        self.hand_session("boss")
+        self.started()
+        self.shape([self.wait(1, 5)], open_=1)  # 확인 시각은 지났지만 간격(60초) 안 — 기다림을 적은 쪽이 먼저 깨운다
+        self.assertTrue(wait_for(lambda: len(self.argv()) >= 2, 30), self.log())
+        self.assertEqual(self.to("a1", "확인 시각"), [])
+
+    def test_idle_with_open_work_and_no_wake_wakes_then_tells(self):
+        self.configure()
+        self.hand_session("boss")
+        self.started()
+        self.set_lines("since", str(int((time.time() - 20 * 60) * 1000)))  # 20분째 쉰다
+        self.shape(open_=2, idle_ok=False)
+        self.assertTrue(wait_for(lambda: self.to("a1", "열린 일이 있는데"), 10), self.log())
+        self.assertEqual(self.to("a1", "열린 일이 있는데")[0],
+                         "[agent → a1] 열린 일이 있는데 쉰다(열린 일 2개) — 이어 돌리거나 확인 시각 있는 wait 로 옮겨라")
+        self.assertTrue(wait_for(lambda: self.to("boss", "열린 일을 두고"), 10), self.log())
+        self.assertIn("a1 이 열린 일을 두고 20분째 쉰다(열린 일 2개", self.to("boss", "열린 일을 두고")[0])
+        self.shape(open_=2, idle_ok=True)  # 확인 시각 있는 대기를 걸었다
+        self.assertTrue(wait_for(lambda: "깨움 없는 쉼 풀림" in self.log(), 10), self.log())
+        self.assertEqual(len(self.to("a1", "열린 일이 있는데")), 1)
+
+    def test_busy_agent_is_not_woken_for_idle_open(self):
+        self.configure()
+        self.hand_session("boss")
+        self.started()
+        self.set_busy()
+        self.set_lines("since", str(int((time.time() - 20 * 60) * 1000)))
+        self.shape(open_=2, idle_ok=False)
+        self.assertTrue(wait_for(lambda: len(self.argv()) >= 2, 30), self.log())
+        self.assertEqual(self.to("a1", "열린 일이 있는데"), [])
+
+    def test_waiting_on_an_agent_that_is_down_tells_the_parent_at_once(self):
+        self.configure()
+        self.hand_session("boss")
+        self.started()
+        self.ok("start", "a2", "--branch", "feat/a2", "--prompt", "준비")
+        self.ok("stop", "a2", "--force")
+        self.assertEqual(self.state("a2"), "absent")
+        self.shape([self.wait(1, -600, who="a2 리뷰", counterpart="a2")], open_=1)
+        self.assertTrue(wait_for(lambda: self.to("boss", "내려간 에이전트를"), 10), self.log())
+        self.assertIn("a1 이 쉬며 내려간 에이전트를 기다린다(#1 일1(a2 기다림 — 답)", self.to("boss", "내려간 에이전트를")[0])
+        self.assertTrue(wait_for(lambda: self.to("a1", "기다리는 상대가 내려가"), 10), self.log())
+        time.sleep(1.5)
+        self.assertEqual((len(self.to("boss", "내려간 에이전트를")), len(self.to("a1", "기다리는 상대가 내려가"))), (1, 1))
+        self.shape([self.wait(1, -600, who="사용자")], open_=1)  # 상대를 바꿨다
+        self.assertTrue(wait_for(lambda: "내려간 상대 기다림 풀림" in self.log(), 10), self.log())
+
+    def test_without_a_command_it_skips_with_one_line(self):
+        self.started()
+        self.shape([self.wait(1, 3600)], open_=1)
+        self.assertTrue(wait_for(lambda: "기다림 기한 검사를 건너뛴다" in self.log(), 10), self.log())
+        time.sleep(1.0)
+        self.assertEqual(sum("건너뛴다" in line for line in self.log().splitlines()), 1, self.log())
+        self.assertEqual((self.argv(), self.to("a1", "확인 시각")), ([], []))
+
+    def test_only_other_agents_skips_this_one(self):
+        self.configure(only=["lead"])
+        self.started()
+        self.shape([self.wait(1, 3600)], open_=1)
+        self.assertTrue(wait_for(lambda: "검사 대상(agents.agent.due.only)이 아니다" in self.log(), 10), self.log())
+        self.assertEqual(self.argv(), [])
+
+    def test_a_failing_command_is_logged_once_and_the_watch_goes_on(self):
+        self.configure()
+        self.started()
+        self.shape(text="FAIL")
+        self.assertTrue(wait_for(lambda: "기다림 꼴 명령 실패(종료 코드 3)" in self.log(), 10), self.log())
+        self.shape(text="[]")
+        self.assertTrue(wait_for(lambda: "답 꼴이 틀렸다" in self.log(), 10), self.log())
+        self.assertTrue(self.watcher())
+
+    def test_a_hanging_command_is_cut_at_the_limit_and_the_watch_goes_on(self):
+        self.env["AGENTS_AGENT_DUE_TIMEOUT_SECONDS"] = "1"
+        self.configure()
+        self.started()
+        self.shape(text="HANG")
+        self.assertTrue(wait_for(lambda: "1초 안에 끝나지 않았다" in self.log(), 20), self.log())
+        self.shape(text="[]")
+        self.assertTrue(wait_for(lambda: "답 꼴이 틀렸다" in self.log(), 20), self.log())  # 다음 간격에 다시 읽는다 — 멈추지 않았다
+        with open(os.path.join(self.bin, "due.grandchild")) as f:
+            grandchild = int(f.read())
+        self.assertTrue(wait_for(lambda: not self.running(grandchild), 10))  # 묶음째 끝냈다(TERM)
+
+    @staticmethod
+    def running(pid):
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return False
+        return True
+
+
 class AlertTextTest(unittest.TestCase):
     """알림 표의 글 채우기: 풀림 글(cleared)은 칸 설명대로 name·machine·count 를 받고, 모르는 열쇠는 '{열쇠}'
     그대로 둔다 — 알림을 더하다 칸 이름을 틀려도 KeyError 로 한 번 보기가 죽지 않게."""
@@ -480,6 +659,210 @@ class AlertTextTest(unittest.TestCase):
         fields = {"name": "a1", "machine": "me", "parent": "boss", "count": 1, "why": "x", "minutes": 20, "what": "창",
                   "token": "t1", "reason": "r"}
         for row in look.ALERTS:
-            for text in (row.text, row.sent, row.failed, row.nobody, row.off, row.cleared):
+            for text in (row.text, row.sent, row.failed, row.nobody, row.off, row.cleared, row.wake):
                 if text:
                     self.assertNotIn("{", look._say(text, **fields), text)
+
+
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+class _Clock(object):
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+
+class _Home(object):
+    """가짜 에이전트 — alert 기록만(종류 칸마다 since·count·written_at, written_at 은 가짜 시계의 로컬 ISO)."""
+    name, machine = "a1", "me"
+
+    def __init__(self, clock):
+        self.clock, self.records = clock, {}
+
+    def home(self, *args):
+        assert args[0] == "alert", args
+        opts = dict(zip(args[2::2], args[3::2]))
+        slot = opts.get("--kind")
+        if args[1] == "get":
+            got = self.records.get(slot)
+            return dict(got, found=True) if got else {"found": False}
+        if args[1] == "put":
+            import datetime
+            self.records[slot] = {"since": opts["--since"], "count": int(opts["--count"]),
+                                  "written_at": datetime.datetime.fromtimestamp(self.clock.now).isoformat()}
+            return {}
+        self.records.pop(slot, None)
+        return {}
+
+
+class DueTellTest(unittest.TestCase):
+    """기다림 기한 알림의 한 길(_tell)을 가짜 시계·가짜 기록·가짜 보내기로 — 깨움 실패도 기록하고 every 뒤 부모로, 같은 일은 가장 오래
+    늦은 대기 하나로(새로 늦은 대기는 깨움만 더함), 검사가 꺼지면 기록을 거둠, 내려간 상대는 띄우는 중·내리는 중이면 아님."""
+    EVERY = 100
+
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+        from agent.libs import look, parent
+        from libs.errors import Stop
+        self.look, self.parent, self.Stop = look, parent, Stop
+        self.clock = _Clock(10000.0)
+        self.agent = _Home(self.clock)
+        self.woke, self.told, self.wake_fails = [], [], False
+        test = self
+
+        class Flow(object):
+            def send(self, name, text, sender, machine, attach=False):
+                if test.wake_fails:
+                    raise Stop("받은 편지함 소켓 없음")
+                test.woke.append(text)
+
+        kept = (look.time, look._flow, parent.deliver, os.environ.get("AGENTS_AGENT_WAITING_ALERT_SECONDS"))
+        look.time, look._flow = self.clock, lambda: Flow()
+        parent.deliver = lambda to, text, sender: self.told.append(text)
+        os.environ["AGENTS_AGENT_WAITING_ALERT_SECONDS"] = str(self.EVERY)
+
+        def restore():
+            look.time, look._flow, parent.deliver = kept[:3]
+            if kept[3] is None:
+                os.environ.pop("AGENTS_AGENT_WAITING_ALERT_SECONDS", None)
+            else:
+                os.environ["AGENTS_AGENT_WAITING_ALERT_SECONDS"] = kept[3]
+        self.addCleanup(restore)
+        self.row = [r for r in look.ALERTS if r.kind == "wait-late"][0]._replace(to=lambda agent: {"name": "boss"})
+        self.log = look._Log([])
+
+    def tell(self, read, at, row=None):
+        self.clock.now = at
+        seen = {"id": SID, "claude": {"state": "idle"}, "due": lambda: read}
+        self.look._tell(self.agent, {}, seen, row or self.row, self.log, None)
+
+    @staticmethod
+    def late(*pairs):
+        return ("ok", {"waits": [{"id": n, "name": "일%d" % n, "who": "a9", "why": "답", "check_by": "c%d" % n,
+                                  "late_seconds": late, "counterpart": None} for n, late in pairs],
+                       "open": len(pairs), "idle_ok": True})
+
+    def test_failed_wake_is_kept_and_goes_to_the_parent_after_every(self):
+        self.wake_fails = True
+        self.tell(self.late((1, 150)), 10000)
+        self.assertEqual(self.agent.records["wait-late"]["count"], 0)  # 못 깨웠어도 켜짐 기록 — notices 에 보인다
+        self.assertEqual(self.told, [])
+        self.tell(self.late((1, 200)), 10050)
+        self.assertEqual(self.told, [])  # 기록한 때부터 every 전
+        self.tell(self.late((1, 260)), 10110)
+        self.assertEqual(len(self.told), 1, self.log.out)
+        self.assertIn("확인 시각을 넘겼는데", self.told[0])
+        self.assertEqual(self.agent.records["wait-late"]["count"], 1)
+        self.assertEqual(sum("깨우지 못했다" in line for line in self.log.out), 1)  # 깨움은 다시 해 보지 않는다
+
+    def test_a_newly_late_wait_only_adds_a_wake(self):
+        self.tell(self.late((1, 150)), 10000)
+        self.assertEqual((len(self.woke), self.told), (1, []))
+        first = dict(self.agent.records["wait-late"])
+        self.tell(self.late((1, 200), (2, 120)), 10050)  # 새로 늦은 대기 — 깨움만 더한다
+        self.assertEqual((len(self.woke), self.told), (2, []))
+        self.assertIn("#2 일2", self.woke[1])
+        self.assertEqual(self.agent.records["wait-late"], first)  # 부모 문턱은 그대로(처음부터 다시 세지 않는다)
+        self.tell(self.late((1, 210), (2, 130)), 10060)
+        self.assertEqual(len(self.woke), 2)  # 같은 것으로는 다시 깨우지 않는다
+        self.tell(self.late((1, 260), (2, 180)), 10110)
+        self.assertEqual((len(self.woke), len(self.told)), (2, 1))  # 가장 오래 늦은 대기의 문턱대로 부모에게
+        self.tell(self.late((1, -60), (2, 190)), 10120)  # 가장 오래 늦은 대기를 고쳤다 — 남은 것이 새 일
+        self.assertEqual(self.agent.records["wait-late"]["since"], "2@c2")
+
+    def test_turning_the_check_off_clears_the_records(self):
+        self.tell(self.late((1, 150)), 10000)
+        self.assertEqual(sorted(self.agent.records), ["wait-late", "wait-late-woke"])
+        self.tell(("off", "기다림 꼴 명령 세팅(agents.agent.due)의 꼴이 틀려 기다림 기한 검사를 건너뛴다: x"), 10010)
+        self.assertEqual(self.agent.records, {})
+        self.assertTrue(any("꼴이 틀려" in line for line in self.log.out), self.log.out)
+        self.assertTrue(any("풀림" in line for line in self.log.out), self.log.out)
+        for judge in (self.look._wait_gone, self.look._idle_open):  # 나머지 둘도 꺼짐(None — 기록을 거둔다)
+            self.assertIsNone(judge(self.agent, {"id": SID, "claude": {"state": "idle"}, "due": lambda: ("off", "x")}, None))
+
+    def test_a_bool_late_seconds_is_not_late(self):
+        self.assertIsNone(self.look._wait_late(self.agent, {"due": lambda: self.late((1, True))}, None))
+
+    def test_a_counterpart_starting_or_stopping_is_not_down(self):
+        states = {}
+        look = self.look
+
+        class Other(object):
+            exists = True
+
+            def __init__(self, name):
+                self.name = name
+
+            def home(self, *args):
+                return {"exists": True}
+
+            def state(self):
+                return {"state": states[self.name], "claude": {"state": "absent"}}
+
+        class Flow(object):
+            Agent = Other
+        look._flow = lambda: Flow()
+        read = ("ok", {"waits": [{"id": 1, "name": "일1", "who": "a2 리뷰", "why": "답", "check_by": "c1",
+                                  "late_seconds": -60, "counterpart": "a2"}], "open": 1, "idle_ok": True})
+        seen = {"id": SID, "claude": {"state": "idle"}, "due": lambda: read}
+        for state in ("starting", "stopping"):  # rotate·restart 의 잠깐 내려간 순간
+            states["a2"] = state
+            self.assertIsNone(look._wait_gone(self.agent, seen, None), state)
+        states["a2"] = "absent"
+        self.assertIn("a2 기다림", look._wait_gone(self.agent, seen, None)["what"])
+
+
+class DueReadTest(unittest.TestCase):
+    """기다림 꼴 명령 읽기(libs/due.py) — 비 UTF-8 출력·참거짓 open 은 꼴 틀림(멈춤 한 줄), 칸 꼴 틀림은 OFF 와 다른 까닭, 앞서 상한을
+    넘긴 명령 묶음이 살아 있으면 새로 띄우지 않는다."""
+
+    def setUp(self):
+        sys.path.insert(0, SCRIPTS)
+        from agent.libs import due
+        from libs.errors import Stop
+        self.due, self.Stop = due, Stop
+        kept = os.environ.get(due.TIMEOUT)
+        os.environ[due.TIMEOUT] = "10"
+        self.addCleanup(lambda: os.environ.pop(due.TIMEOUT) if kept is None else os.environ.__setitem__(due.TIMEOUT, kept))
+
+    def say(self, code):
+        return [sys.executable, "-c", code]
+
+    def test_bad_bytes_and_bool_open_are_shape_errors(self):
+        with self.assertRaises(self.Stop) as caught:
+            self.due.read(self.say("import sys; sys.stdout.buffer.write(b'\\xff\\xfe{')"), "a1", "/h", {})
+        self.assertIn("JSON 이 아니다", str(caught.exception))
+        with self.assertRaises(self.Stop) as caught:
+            self.due.read(self.say("print('{\"waits\": [], \"open\": true, \"idle_ok\": true}')"), "a1", "/h", {})
+        self.assertIn("답 꼴이 틀렸다", str(caught.exception))
+        got = self.due.read(self.say("print('{\"waits\": [], \"open\": 2, \"idle_ok\": false}')"), "a1", "/h", {})
+        self.assertEqual(got, {"waits": [], "open": 2, "idle_ok": False})
+
+    def test_a_broken_section_says_so_not_off(self):
+        kept = self.due.settings.load
+        self.addCleanup(setattr, self.due.settings, "load", kept)
+        self.due.settings.load = lambda: (None, {"due": {"command": ""}})
+        argv, why = self.due.configured("a1")
+        self.assertIsNone(argv)
+        self.assertNotEqual(why, self.due.OFF)
+        self.assertIn("꼴이 틀려", why)
+        self.due.settings.load = lambda: (None, {})
+        self.assertEqual(self.due.configured("a1"), (None, self.due.OFF))
+
+    def test_a_left_command_group_still_running_is_not_started_again(self):
+        left = subprocess.Popen(["sleep", "30"], start_new_session=True)
+        self.addCleanup(left.wait)
+        self.addCleanup(left.terminate)
+        argv = self.say("print('{\"waits\": [], \"open\": 0, \"idle_ok\": true}')")
+        memo = {self.due.LEFT: left.pid}
+        with self.assertRaises(self.Stop) as caught:
+            self.due.read(argv, "a1", "/h", memo)
+        self.assertIn("아직 돈다", str(caught.exception))
+        self.assertEqual(memo, {self.due.LEFT: left.pid})
+        left.terminate()
+        left.wait()
+        self.assertEqual(self.due.read(argv, "a1", "/h", memo)["open"], 0)  # 끝났으면 다시 띄운다
+        self.assertEqual(memo, {})

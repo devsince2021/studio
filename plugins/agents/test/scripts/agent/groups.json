@@ -38,6 +38,7 @@
     "commands/rotate.py": ["rotate", "life", "anchor", "fail", "watch", "work_wait", "look", "adopted"],
     "commands/send.py": ["send", "life", "parent", "adopt", "adopted"],
     "libs/area.py": ["kit", "adopt", "parent"],
+    "libs/due.py": ["watch", "parent"],
     "libs/carry.py": ["move", "move_worktree", "adopted", "parent", "rotate", "work_wait"],
     "libs/worktree.py": ["move_worktree", "adopted"]
   },

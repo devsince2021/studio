@@ -6,10 +6,10 @@
 - 이름이 없는 세션(손 세션·긱): sessions/<세션 id>.json. 훅은 입력의 session_id, 명령은 Claude Code 가 Bash 환경에 넣는
   CLAUDE_CODE_SESSION_ID 로 같은 열쇠를 푼다.
 
-파일 꼴(파일 하나가 원본 — 명령만 고친다, 훅은 turn·session·spins 만 적는다):
+파일 꼴(파일 하나가 원본 — 명령만 고친다, 훅은 turn·session 만 적는다):
   {"next_number": 4,
    "duties": [{"n", "name", "text", "from", "at", "state": open|active|waiting|done,
-               "wait": {"who", "why", "at"}|null, "done": {"evidence", "at"}|null, "notes": [{"at", "text"}], "spins": [시각],
+               "wait": {"who", "why", "at", "check_by", "wake"}|null, "done": {"evidence", "at"}|null, "notes": [{"at", "text"}],
                "source": <가져온 장부 줄의 해시>|null}],
    "turn": {"at", "human": true|false, "writes": [{"cmd", "n", "at"}]},   ← UserPromptSubmit 이 턴마다 새로
    "session": {"id", "transcript"},                                        ← 훅이 마지막으로 본 세션
@@ -24,7 +24,8 @@ import tempfile
 
 AGENT_ENV = "STUDIO_AGENT"
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
-_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+NAME_CHARS = "A-Za-z0-9._-"  # 에이전트 이름 꼴의 글자(정규식 글자 묶음 안 — 이름 뒤 경계도 이것으로 가른다)
+_NAME = re.compile(r"^[A-Za-z0-9][%s]{0,127}$" % NAME_CHARS)
 _SESSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 
 
@@ -62,6 +63,10 @@ def key_of(session, environ):
     if isinstance(session, str) and _SESSION.match(session):
         return "sessions", session
     return None
+
+
+def valid_name(name):
+    return bool(isinstance(name, str) and _NAME.match(name))
 
 
 def label(key):

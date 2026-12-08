@@ -4,13 +4,14 @@
 쓰기(이 세션의 저장 — 에이전트 이름 STUDIO_AGENT, 없으면 CLAUDE_CODE_SESSION_ID):
     main.py add "<이름>" [--from <누구>] [--text "<받은 글 요지>"]     → open, 번호 매김
     main.py start <번호>                                              → active
-    main.py wait <번호> --who <상대> --why "<까닭>" [--check-by <분|HH:MM>] → waiting(건 시각, 자기 일이면 확인 시각 필수 — libs/checkby)
+    main.py wait <번호> --who <상대> --why "<까닭>" --check-by <분|HH:MM> → waiting(건 시각과 확인 시각 — 확인 시각은 꼭, libs/checkby)
     main.py done <번호> --evidence "<근거>"                            → done(근거 없으면 거절, 취소는 "취소: 까닭")
     main.py note <번호> "<말>"                                         → 뒤따른 지시 덧붙임
     main.py none "<까닭>"                                              → 이번 턴은 지시가 아님(이번 턴에만)
     main.py import --orders <파일>                                     → 마크다운 체크 줄 장부 가져오기(libs/orders.py)
 읽기:
     main.py list [--all]   ·   main.py show [--every] [--home <Claude 홈>]
+    main.py due --agent <이름> [--home <Claude 홈>]   → 그 에이전트의 기다림 꼴(바깥 살핌용 — 축 사이 약속 "기다림 꼴")
 훅(hooks.json 이 부른다):
     main.py hook-prompt (UserPromptSubmit) · hook-stop (Stop) · hook-start (SessionStart) · hook-pre-compact (PreCompact)
 깨움(wait --check-by 가 떼어 띄운다):
@@ -52,7 +53,7 @@ def parser():
     one.add_argument("n", type=int)
     one.add_argument("--who", required=True)
     one.add_argument("--why", required=True)
-    one.add_argument("--check-by", default=None, help="확인 시각 — <분>·<N>m·<N>h·<N>s·HH:MM(자기 일이면 꼭)")
+    one.add_argument("--check-by", default=None, help="확인 시각 — <분>·<N>m·<N>h·<N>s·HH:MM(꼭)")
     one = sub.add_parser("done")
     one.add_argument("n", type=int)
     one.add_argument("--evidence", default=None, help="근거 — 없으면 거절")
@@ -64,6 +65,9 @@ def parser():
     sub.add_parser("list").add_argument("--all", action="store_true")
     one = sub.add_parser("show")
     one.add_argument("--every", action="store_true")
+    one.add_argument("--home", default=None)
+    one = sub.add_parser("due")
+    one.add_argument("--agent", required=True)
     one.add_argument("--home", default=None)
     return p
 
@@ -90,8 +94,8 @@ def main(argv):
     try:
         opts = parser().parse_args(argv)
         if not opts.command:
-            raise Stop("명령이 없다 — add·start·wait·done·note·none·import·list·show")
-        if opts.command in ("list", "show"):
+            raise Stop("명령이 없다 — add·start·wait·done·note·none·import·list·show·due")
+        if opts.command in ("list", "show", "due"):
             return read.run(opts)
         return write.run(opts)
     except Stop as stop:

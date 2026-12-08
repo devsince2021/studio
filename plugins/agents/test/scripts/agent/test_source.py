@@ -81,7 +81,8 @@ class TuningTest(unittest.TestCase):
              'AGENTS_AGENT_WAITING_ALERT_SECONDS': 900.0,  # 확인 창 알림 문턱·되풀이(15분)
              'AGENTS_AGENT_HANDOFF_WAIT_SECONDS': 600.0,  # 교대 직전 인계 턴의 상한(10분, 세팅이 이긴다)
              'AGENTS_AGENT_MARK_STALE_SECONDS': 900.0,  # 낡은 표지 상한(기본 15분)
-             'AGENTS_AGENT_WORK_WAIT_SECONDS': 1800.0}  # 내리기 전 살아 있는 일의 상한(긴 시험에 여유, 세팅이 이긴다)
+             'AGENTS_AGENT_WORK_WAIT_SECONDS': 1800.0,  # 내리기 전 살아 있는 일의 상한(긴 시험에 여유, 세팅이 이긴다)
+             'AGENTS_AGENT_DUE_TIMEOUT_SECONDS': 20.0}  # 기다림 꼴 명령 한 번의 상한(넘기면 그 간격 건너뜀)
     CHANGED = {'AGENTS_AGENT_START_WAIT_SECONDS': 60.0}  # 0.9.12 — 긴 대화를 이어 띄우면 등록까지 10초를 넘긴다
     LIMIT = dict(BEFORE, **dict(ADDED, **CHANGED))
 

@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import re
@@ -30,10 +31,26 @@ SID = "0b7f3c1e-5a2d-4c8e-9f10-123456789abc"
 # Orca 처럼: 보이는 워크트리는 visible 파일(한 줄에 하나), 연 탭은 tabs 파일(손잡이\t걸린 자리).
 # 진짜 Orca 처럼 보이지 않는(hide) 워크트리에 건 탭도 orphaned 가 아닌 채로 그 자리에 걸린다.
 # orphaned 는 orphaned 파일에 그 손잡이가 있을 때만.
+# 살았나(status)는 적지 않고 늘 답한다 — 멎은 Orca 흉내는 FAKE_ORCA_DOWN(hang: 어떤 명령이든 오래 멎음, timeout: runtime_timeout 답).
 FAKE_ORCA = r"""#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 d = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
+down = os.environ.get("FAKE_ORCA_DOWN") or (open(os.path.join(d, "orca.down")).read().strip()
+                                            if os.path.exists(os.path.join(d, "orca.down")) else "")
+if down == "hang":
+    with open(os.path.join(d, "orca.hung"), "a") as f:
+        f.write(" ".join(args[:2]) + "\n")
+    time.sleep(60)
+    sys.exit(0)
+if down == "timeout":
+    with open(os.path.join(d, "orca.hung"), "a") as f:
+        f.write(" ".join(args[:2]) + "\n")
+    print('{"ok":false,"error":{"code":"runtime_timeout","message":"Timed out waiting for the Orca runtime"}}')
+    sys.exit(1)
+if args[:1] == ["status"]:
+    print(json.dumps({"ok": True, "result": {"runtime": {"reachable": True}}}))
+    sys.exit(0)
 with open(os.path.join(d, "orca.argv"), "a") as f:
     f.write("".join(a + "\0" for a in args) + "\n")
 if os.environ.get("CLAUDE_CODE_OAUTH_TOKEN"):
@@ -239,6 +256,8 @@ class Base(unittest.TestCase):
         for key in ("CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR", "FAKE_FAIL", "FAKE_CLAUDE_SLEEP"):
             self.env.pop(key, None)
         self.path = self.bin + ":/usr/bin:/bin"
+        # 분리된 pty(detached)·멎음 표지는 시험 자리에 — 기기의 ~/.cache/studio-pty 를 건드리지 않는다
+        self.env["STUDIO_PTY_DIR"] = os.path.join(self.top, "pty")
 
     def reap(self):
         """이 시험이 띄워 아직 남은 것(실행 줄에 시험 임시 폴더가 든 프로세스 — 띄움 스크립트·탭 흉내 셸)을 끝낸다.
@@ -358,7 +377,10 @@ class StartTest(Base):
         self.assertEqual(argv[:4], ["terminal", "create", "--worktree", "path:" + self.anchor])
         self.assertEqual(argv[argv.index("--title") + 1], "wt-one")
         # 탭에는 띄움 스크립트를 부르는 한 줄만 — claude 도 토큰도 글자로 없다
-        self.assertEqual(argv[argv.index("--command") + 1], "sh " + os.path.join(self.launch, "launch.sh"))
+        # 띄움 스크립트에 이번 주인 표(owner 파일과 같은 것)를 준다
+        self.assertRegex(self.read("owner"), r"^[0-9a-f]{32}$")
+        self.assertEqual(argv[argv.index("--command") + 1],
+                         "sh %s %s" % (os.path.join(self.launch, "launch.sh"), self.read("owner")))
         self.assertNotIn(TOKEN, "\n".join(argv))
         self.assertNotIn(TOKEN, done.stdout + done.stderr)
         self.assertFalse(os.path.exists(os.path.join(self.bin, "orca.env")))
@@ -472,7 +494,7 @@ class StartTest(Base):
         os.rmdir(gone)
         proc = self.run_tab(self.calls("orca")[0][-2])
         self.assertTrue(wait_for(lambda: proc.poll() is not None))
-        self.assertEqual(sorted(os.listdir(self.launch)), ["launch.sh", "version"])
+        self.assertEqual(sorted(os.listdir(self.launch)), ["launch.sh", "owner", "version"])
         self.assertEqual(self.runs(), [])
 
     def test_start_tmux_preset(self):
@@ -485,12 +507,17 @@ class StartTest(Base):
         self.assertNotIn(TOKEN, "\n".join(argv))
         self.assertEqual(self.calls("orca"), [])
 
-    def test_tool_missing_stops_before_anything(self):
+    def test_tool_missing_falls_back_to_detached(self):
+        # Orca 가 없는 기기: 멈추지 않고 분리된 pty(detached)로 띄운다 — 실행이 Orca 에 매이지 않는다
         os.remove(os.path.join(self.bin, "orca"))
         done = self.start()
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("이 기기에는 orca 가 없다", done.stderr)
-        self.assertFalse(os.path.exists(self.launch))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual(result["terminal"], "detached")
+        self.assertTrue(result["handle"].startswith(self.env["STUDIO_PTY_DIR"] + os.sep), result["handle"])
+        self.assertIn("orca", result["notices"][0])
+        self.assertIn("attach", " ".join(result["notices"]))
+        self.assertTrue(os.path.exists(self.launch))
 
     def test_open_failure_clears_launch_dir(self):
         self.env["FAKE_FAIL"] = "1"
@@ -1497,7 +1524,7 @@ class TabCloseTest(Base):
     def launcher_in(self, master, before=b""):
         """대화형 셸 탭에서 띄움 스크립트를 친다(before 를 먼저) — 띄움 스크립트가 tty 를 적고 기다릴 때까지."""
         self.assertEqual(self.start().returncode, 0)
-        os.write(master, before + ("sh %s\n" % os.path.join(self.launch, "launch.sh")).encode())
+        os.write(master, before + ("sh %s %s\n" % (os.path.join(self.launch, "launch.sh"), self.read("owner"))).encode())
         self.assertTrue(wait_for(lambda: self.read("phase") == "waiting" and self.read("tty")))
 
     def test_launcher_records_its_tty_and_stop_close_tab_checks_it(self):
@@ -1528,7 +1555,7 @@ class PtyTest(Base):
 
     SHELLS = [s for s in ("/bin/sh", "/bin/dash") if os.path.exists(s)]
 
-    def open_pty(self, shell, script):
+    def open_pty(self, shell, script, *args):
         import fcntl
         import pty
         import signal
@@ -1549,7 +1576,7 @@ class PtyTest(Base):
                     os.dup2(slave, fd)
                 os.close(master)
                 os.close(slave)
-                os.execve(shell, [shell, script], env)
+                os.execve(shell, [shell, script] + list(args), env)
             finally:
                 os._exit(127)
         os.close(slave)
@@ -1631,7 +1658,7 @@ class PtyTest(Base):
                 if os.path.exists(self.launch):
                     self.wt("close", "--home", self.home, "--session-id", SID, "--exec-prefix", self.prefix())
                 self.assertEqual(self.start("--prompt", "처음").returncode, 0)
-                master, _ = self.open_pty(shell, os.path.join(self.launch, "launch.sh"))
+                master, _ = self.open_pty(shell, os.path.join(self.launch, "launch.sh"), self.read("owner"))
                 self.assertTrue(wait_for(lambda: (self.read("pid") or "").isdigit()))  # 덜 쓰인(빈) pid 파일을 읽지 않게
                 launcher = int(self.read("pid"))
                 claude = self.wait_claude(master, None)
@@ -1660,10 +1687,208 @@ class PtyTest(Base):
                 self.assertEqual(json.loads(done.stdout)["launcher"], "ended")
 
 
+class OrcaDownTest(Base):
+    """Orca 가 멎거나(hang·runtime_timeout) 없어도 띄우기·잇기·닫기가 돈다 — 분리된 pty(detached)로 넘어가 진짜로 띄운다.
+    탭 흉내(run_tab) 없이 ptyhost 가 띄움 스크립트를 돌린다."""
+
+    def down(self, how):
+        self.set_lines("orca.down", how)
+
+    def hung(self):
+        path = os.path.join(self.bin, "orca.hung")
+        return open(path).read().splitlines() if os.path.exists(path) else []
+
+    def close_detached(self, handle):
+        done = self.wt("close", "--home", self.home, "--session-id", SID, "--terminal", "detached", "--handle", handle,
+                       "--exec-prefix", self.prefix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        got = json.loads(done.stdout)
+        # 기다리던 띄움 스크립트면 탭(pty)부터 닫혀 띄움 스크립트도 함께 끝난다(absent) — 아니면 끝내고 닫는다(ended)
+        self.assertIn(got["launcher"], ("ended", "absent"), got)
+        self.assertTrue(got["closed"] or got["gone"], got)
+        self.assertTrue(wait_for(lambda: not os.path.exists(handle), 10))
+        self.assertFalse(os.path.exists(self.launch))
+        return got
+
+    def started_detached(self, done):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["tab"], result["terminal"], result["anchor"]), ("new", "detached", None))
+        self.assertTrue(result["handle"].startswith(self.env["STUDIO_PTY_DIR"] + os.sep), result["handle"])
+        text = "\n".join(result["notices"])
+        self.assertIn("orca", text)
+        self.assertIn("attach " + result["handle"], text)
+        # 띄움 스크립트가 Orca 없이 진짜로 돈다 — Claude 를 띄우고 다음 토큰을 기다린다
+        self.assertTrue(wait_for(lambda: len(self.runs()) == 1 and self.read("phase") == "waiting"))
+        self.assertEqual(self.args_of(self.runs()[0])[-3:], ["--session-id", SID, "첫 지시"])
+        return result
+
+    def test_hung_orca_start_resume_close(self):
+        self.down("hang")
+        began = time.time()
+        result = self.started_detached(self.start("--prompt", "첫 지시"))
+        self.assertLess(time.time() - began, 20)  # 멎은 Orca 를 끝없이 기다리지 않는다
+        self.assertEqual(self.hung(), ["status --json"])  # 한 번 묻고 표지 — 그 뒤로는 부르지 않는다
+        self.assertEqual(self.creates(), [])
+        # 기다리는 띄움 스크립트에 이어 띄운다(같은 pty)
+        done = self.resume("--prompt", "이어서", "--terminal", "detached", "--handle", result["handle"])
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["tab"], "reused")
+        self.assertTrue(wait_for(lambda: len(self.runs()) == 2))
+        self.assertEqual(self.args_of(self.runs()[1])[-3:], ["--resume", SID, "이어서"])
+        self.close_detached(result["handle"])
+
+    def test_runtime_timeout_answer_starts_detached(self):
+        self.down("timeout")
+        result = self.started_detached(self.start("--prompt", "첫 지시"))
+        self.close_detached(result["handle"])
+
+    def test_resume_moves_a_waiting_tab_off_a_hung_orca(self):
+        # Orca 탭에서 기다리던 띄움 스크립트 — Orca 가 멎으면 그 탭에서 잇지 않고 분리된 pty 로 옮긴다
+        self.assertEqual(self.start("--prompt", "처음").returncode, 0)
+        old = self.run_tab(self.calls("orca")[0][-2], cwd=self.anchor)
+        self.assertTrue(wait_for(lambda: self.read("phase") == "waiting"))
+        self.down("hang")
+        began = time.time()
+        done = self.resume("--prompt", "이어서", "--terminal", "orca", "--handle", "term_fake-1")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertLess(time.time() - began, 20)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["tab"], result["terminal"], result["replaced"], result["replaced_reason"]),
+                         ("new", "detached", "term_fake-1", "down"))
+        self.assertTrue(wait_for(lambda: old.poll() is not None, 10))  # 옛 띄움 스크립트는 끝났다
+        self.assertTrue(wait_for(lambda: len(self.runs()) == 2))
+        self.assertEqual(self.args_of(self.runs()[1])[-3:], ["--resume", SID, "이어서"])
+        # 옛 탭은 멎은 Orca 에 닫기를 부르지 않고 알린다
+        self.assertFalse(result["old_tab"]["closed"])
+        self.assertIn("term_fake-1", "\n".join(result["notices"]))
+        self.assertEqual(self.hung(), ["status --json"])
+        self.close_detached(result["handle"])
+
+    def test_detached_goes_back_to_orca_when_it_is_alive(self):
+        done = self.start("--terminal", "detached")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["terminal"], result["handle"]), ("orca", "term_fake-1"))
+
+    def test_a_second_launcher_for_the_same_place_ends_itself(self):
+        # 멎은 Orca 가 늦게 탭을 띄워도 같은 자리의 띄움 스크립트는 하나 — 늦은 것은 스스로 끝난다
+        self.assertEqual(self.start().returncode, 0)
+        command = self.calls("orca")[0][-2]
+        first = self.run_tab(command)
+        self.assertTrue(wait_for(lambda: self.read("phase") == "waiting"))
+        late = self.run_tab(command)
+        self.assertTrue(wait_for(lambda: late.poll() is not None, 10))
+        self.assertEqual(late.returncode, 0)
+        self.assertIsNone(first.poll())
+        self.assertEqual(self.read("pid"), str(first.pid))
+        self.assertEqual(len(self.runs()), 1)
+
+    def mark(self):
+        return os.path.join(self.env["STUDIO_PTY_DIR"], "down.orca")
+
+    def prepare_at(self, terminal="orca"):
+        done = self.wt("prepare", "--path", self.anchor, "--terminal", terminal, "--exec-prefix", self.prefix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_a_fresh_mark_is_not_stamped_again_and_orca_comes_back(self):
+        # 멎음 표지가 새것이라 넘어갈 때는 표지를 다시 찍지 않는다 — 다시 찍으면 띄우기가 이어지는 동안 표지가 늘 새것이라
+        # 돌아온 Orca 로 끝내 돌아오지 않는다
+        self.down("hang")
+        self.assertEqual(self.prepare_at()["terminal"], "detached")
+        self.assertTrue(os.path.isfile(self.mark()))
+        self.set_lines("orca.down", "")  # Orca 가 돌아왔다
+        aged = time.time() - 30
+        os.utime(self.mark(), (aged, aged))
+        for _ in range(3):
+            self.assertEqual(self.prepare_at()["terminal"], "detached")  # 표지 안 — 묻지 않는다
+            self.assertAlmostEqual(os.path.getmtime(self.mark()), aged, delta=1)
+        old = time.time() - 600  # 표지가 낡으면 다시 묻고 Orca 로 돌아온다
+        os.utime(self.mark(), (old, old))
+        self.assertEqual(self.prepare_at()["terminal"], "orca")
+        self.assertAlmostEqual(os.path.getmtime(self.mark()), old, delta=1)
+
+    def test_a_successful_answer_with_an_error_word_on_screen_keeps_orca(self):
+        # 종료 0 인 목록의 탭 글(제목·화면)에 runtime_timeout 이 보여도 멎은 것이 아니다 — Orca 그대로
+        with open(os.path.join(self.bin, "tabs"), "w") as f:
+            f.write("term_other\t%s\truntime_timeout runtime_unavailable\n" % self.anchor)
+        done = self.start()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["terminal"], result["handle"]), ("orca", "term_fake-1"))
+        self.assertFalse(os.path.exists(self.mark()))
+
+    def test_a_late_launcher_of_an_earlier_install_ends_itself(self):
+        # 멎은 Orca 에 연 탭이 늦게 떠 옛 주인 표로 돌아도, 다시 놓은 뒤의 띄움 스크립트가 자리를 지킨다
+        self.assertEqual(self.start().returncode, 0)
+        stale = self.calls("orca")[0][-2]
+        self.wt("close", "--home", self.home, "--session-id", SID, "--exec-prefix", self.prefix())
+        self.assertEqual(self.start().returncode, 0)
+        fresh = self.creates()[-1][-2]
+        self.assertNotEqual(stale, fresh)
+        first = self.run_tab(fresh)
+        self.assertTrue(wait_for(lambda: self.read("phase") == "waiting"))
+        late = self.run_tab(stale)
+        self.assertTrue(wait_for(lambda: late.poll() is not None, 10))
+        self.assertEqual(late.returncode, 0)
+        self.assertIsNone(first.poll())
+        self.assertEqual(self.read("pid"), str(first.pid))
+        # 옛 표의 늦은 것이 먼저 돌고 있었어도 새 주인이 자리를 맡고, 늦은 것은 토큰을 집기 전에 끝난다
+        self.wt("close", "--home", self.home, "--session-id", SID, "--exec-prefix", self.prefix())
+        self.assertTrue(wait_for(lambda: first.poll() is not None, 10))
+        self.assertEqual(self.start().returncode, 0)
+        older = self.creates()[-1][-2]
+        self.wt("close", "--home", self.home, "--session-id", SID, "--exec-prefix", self.prefix())
+        self.assertEqual(self.start("--prompt", "p").returncode, 0)
+        newest = self.creates()[-1][-2]
+        before = len(self.runs())
+        early = self.run_tab(older)
+        self.assertTrue(wait_for(lambda: early.poll() is not None, 10))  # 주인이 아니다
+        self.assertEqual(len(self.runs()), before)
+        self.assertIsNotNone(self.read("token"))  # 토큰을 집지 않았다
+        owner = self.run_tab(newest)
+        self.assertTrue(wait_for(lambda: len(self.runs()) == before + 1, 20))
+        self.assertIsNone(owner.poll())
+
+    def test_detached_puts_its_own_ptyhost_copy_on_another_machine(self):
+        # 다른 기기(앞머리가 sh -c 가 아님)면 {ptyhost} 는 그 기기 자리의 사본 — 이 기기 플러그인 경로가 아니다
+        self.down("hang")
+        result = self.started_detached(self.start("--prompt", "첫 지시"))
+        copies = glob.glob(os.path.join(self.env["STUDIO_PTY_DIR"], "bin", "ptyhost-*.py"))
+        self.assertEqual(len(copies), 1, copies)
+        with open(copies[0]) as f, open(os.path.join(SRC, "scripts", "libs", "ptyhost.py")) as g:
+            self.assertEqual(f.read(), g.read())
+        self.assertIn("python3 %s attach" % copies[0], "\n".join(result["notices"]))
+        self.close_detached(result["handle"])
+
+
+class RunnerLimitTest(unittest.TestCase):
+    """다른 기기의 명령은 그 기기 쪽에서도 끊는다(이 기기 쪽 한계로 ssh 만 끊기면 그 기기의 명령이 남는다)."""
+
+    def test_far_side_limit_ends_the_command(self):
+        from worker_thread.libs import runner
+        began = time.time()
+        # 새 묶음에서 — 그 기기 쪽 한계는 제 묶음(sshd 가 명령마다 여는 새 세션)째 끊는다
+        done = subprocess.run(["sh", "-c", runner.limited("sleep 30; echo late", 1)], stdout=subprocess.PIPE,
+                              universal_newlines=True, start_new_session=True)
+        self.assertLess(time.time() - began, 10)
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("late", done.stdout)
+
+    def test_only_another_machine_is_wrapped(self):
+        from worker_thread.libs import runner
+        self.assertEqual(runner.Runner(["sh", "-c"]).run(["sh", "-c", "echo $0"], timeout=5)[:2], (0, "sh\n"))
+        self.assertEqual(runner.Runner(["env", "sh", "-c"]).run(["echo", "ok"], timeout=5)[:2], (0, "ok\n"))
+
+
 class TuningTest(unittest.TestCase):
     """조절 값(.env.example·.env.production·.env.test) — 열쇠가 셋 다 같고, 코드가 읽는 열쇠와 맞고,
     운영 값이 옮기기 전 코드 상수와 같다."""
-    BEFORE = {'AGENTS_WORKER_THREAD_POLL_SECONDS': 1.0, 'AGENTS_WORKER_THREAD_ATTACH_SECONDS': 3.0, 'AGENTS_WORKER_THREAD_ATTACH_STEP_SECONDS': 0.3, 'AGENTS_WORKER_THREAD_TAKE_SECONDS': 5.0, 'AGENTS_WORKER_THREAD_TAKE_STEP_SECONDS': 0.2, 'AGENTS_WORKER_THREAD_END_SECONDS': 5.0, 'AGENTS_WORKER_THREAD_END_STEP_SECONDS': 0.2, 'AGENTS_WORKER_THREAD_TERMINATE_SECONDS': 30.0, 'AGENTS_WORKER_THREAD_TERMINATE_STEP_SECONDS': 0.5}  # 코드 상수에서 옮긴 운영 값(고정)
+    BEFORE = {'AGENTS_WORKER_THREAD_POLL_SECONDS': 1.0, 'AGENTS_WORKER_THREAD_ATTACH_SECONDS': 3.0, 'AGENTS_WORKER_THREAD_ATTACH_STEP_SECONDS': 0.3, 'AGENTS_WORKER_THREAD_TAKE_SECONDS': 5.0, 'AGENTS_WORKER_THREAD_TAKE_STEP_SECONDS': 0.2, 'AGENTS_WORKER_THREAD_END_SECONDS': 5.0, 'AGENTS_WORKER_THREAD_END_STEP_SECONDS': 0.2, 'AGENTS_WORKER_THREAD_TERMINATE_SECONDS': 30.0, 'AGENTS_WORKER_THREAD_TERMINATE_STEP_SECONDS': 0.5,
+              # 터미널이 멎어도 돌게(Orca 없이) — 터미널 명령 한계·살았나 묻는 한계·멎음 표지를 믿는 동안
+              'AGENTS_WORKER_THREAD_TERMINAL_SECONDS': 30.0, 'AGENTS_WORKER_THREAD_ALIVE_SECONDS': 5.0,
+              'AGENTS_WORKER_THREAD_DOWN_SECONDS': 120.0}  # 코드 상수에서 옮긴 운영 값(고정)
 
     def files(self):
         # 플러그인 한 벌 .env.* 에서 이 패키지 몫(열쇠 앞머리 AGENTS_WORKER_THREAD_)만
@@ -1718,7 +1943,7 @@ class SourceTest(unittest.TestCase):
         with open(os.path.join(SRC, "presets", "terminals.json")) as f:
             for preset in json.load(f)["presets"].values():
                 self.assertEqual(sorted(set(preset) - {"gone", "closed", "anchor", "attached", "prepare", "tty",
-                                                     "worktree"}),
+                                                     "worktree", "alive", "back", "notice"}),
                                  ["close", "handle", "open", "tool"])
 
     def test_force_kill_only_when_asked(self):

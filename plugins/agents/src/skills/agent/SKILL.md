@@ -53,7 +53,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/agent/main.py" <명령> …
 세션이 사용자 선택 창(AskUserQuestion·권한 묻기)을 띄운 채 멈추면 밖에서는 알 길이 없다. 그래서 살핌 프로세스가 rotate 와 함께 **확인 창 기다림**도 본다 — 문제 상황을 놓치지 않는 것이 먼저다.
 
 - **무엇이 확인 창인가**: Claude 의 상태(`agent-home state get`의 `claude.state`)가 `waiting`. 합친 상태가 `stopping`(기다림 스크립트가 걸려 있음)이어도 Claude 쪽이 waiting 이면 같다. 실측(Claude Code 2.1.330): AskUserQuestion 창·권한 묻기 창·붙잡힌 다른 세션 글을 받을지 묻는 창은 모두 등록 status `waiting`(그냥 쉼은 `idle` — 섞이지 않는다), 창이 떠 있는 동안 `statusUpdatedAt`이 그대로라 그것을 창이 뜬 때로 쓴다.
-- **무슨 창인가**(`waiting.what`): 등록의 `waitingFor`와 대화 기록 끝의 답 없는 도구 부름(`agent-home open-tool`)으로 한 줄 — `"input needed"` → `질문 창(<도구>)`(보통 AskUserQuestion), `"permission prompt"` + 도구 → `<도구> 허락 묻기`, `"permission prompt"` + 도구 없음 → `허락 묻기(도구 부름 아님 — 다른 세션의 글 받기 등)`, 그 밖의 값은 그대로. 모르면 null.
+- **무슨 창인가**(`waiting.what`): 등록의 `waitingFor`와 대화 기록 끝의 답 없는 도구 부름(`agent-home open-tool`)으로 한 줄 — `"input needed"` + 도구 → `질문 창(<도구>)`(보통 AskUserQuestion), `"input needed"` + 도구 없음 → `선택 창(도구 부름 아님 — 세션 안에서 깐 플러그인 켜기 묻기 등)`(실측 2.1.337 — 진짜 창이라 알림은 그대로 간다), `"permission prompt"` + 도구 → `<도구> 허락 묻기`, `"permission prompt"` + 도구 없음 → `허락 묻기(도구 부름 아님 — 다른 세션의 글 받기 등)`, 그 밖의 값은 그대로. 모르면 null.
 - **알리는 때**: 창이 뜬 지 `AGENTS_AGENT_WAITING_ALERT_SECONDS`(운영 900초 = 15분)를 넘긴 첫 살핌, 그 뒤 마지막 알린 때에서 같은 시간이 지난 살핌마다 — 풀릴 때까지 되풀이한다. 변화 없는 살핌마다 보내지 않는다. 창이 닫히면(waiting 이 아님) 멈추고 기록을 지운다(로그 "확인 창 풀림"). 같은 창인지는 창이 뜬 때(`since`)로 가린다 — 닫혔다 다시 뜬 창은 새로 문턱부터 잰다.
 - **마지막 알린 때**는 그 세션 기록(`agent-home alert` — `<홈>/records/<세션 id>.json`의 `alert`: `since`·`count`·`written_at`)에 둔다. 살핌 프로세스가 다시 떠도(붙이기·다시 띄우기) 간격 안에는 또 알리지 않는다.
 - **어디로**: 그 에이전트의 **부모 하나**(아래 "부모와 윗선")에 `send --upward`와 같은 길(부모가 플러그인 에이전트면 그 에이전트에, 손 세션이면 세팅 `agents.agent.sessions`의 세션 가리킴으로 그 세션의 소켓에), `--from agent`. 보냈으면 알린 것으로 적고, 못 보냈으면 적지 않아 다음 살핌에 다시 해 본다(로그에 까닭). 부모 기록이 없으면(이 기능 전에 만든 에이전트) 보낼 곳이 없어 보내지 않고 로그에 한 줄 — `state`·`info`에는 그대로 보인다. 부모가 답하지 않을 때 위(조부모)로 올리지 않는다.
@@ -72,12 +72,25 @@ python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/agent/main.py" <명령> …
 - **부모가 없으면**: 보내지 않고 로그에 한 줄(같은 글은 한 번), 켜져 있는 동안 `state`·`info`의 `notices`에 "쓸 토큰 없음 — 토큰을 갈 수 없어 지금 토큰 그대로 돈다(살핌이 부모에게 켜질 때·풀릴 때 한 번씩 알린다)"(부모가 있어도 켜져 있으면 같은 줄). 알린 적이 없으면 풀림도 보내지 않는다.
 - **뜻밖의 내려감(죽음)은 알리지 않는다**: stop 없이 내려가면 지금처럼 로그를 남기고 살핌이 끝난다.
 
+### 기다림 기한 알림
+
+모든 기다림에는 확인 시각이 있고, 그 시각을 지키게 하는 것은 바깥의 살핌이다(턴 끝 훅이 경우를 하나씩 세는 대신). 살핌은 간격마다 세팅 칸 `agents.agent.due`의 **기다림 꼴 명령**을 한 번 불러 그 에이전트의 기다림을 읽는다 — 이 패키지는 기다림을 적지 않고, 명령의 입출력 꼴만 안다(축 사이에 공유하는 약속 "기다림 꼴", `.agents/rules/plugin-structure.md`).
+
+- **세팅**: `"due": {"command": "<명령 줄>", "only": ["<에이전트 이름>"…]}` — `only`는 골라서(주면 그 에이전트들만 본다 — 한 리드부터 켜 볼 때). 칸이 없으면 살핌 로그에 "기다림 꼴 명령이 세팅(agents.agent.due.command)에 없어 기다림 기한 검사를 건너뛴다" 한 줄(같은 글은 한 번)만 남기고 건너뛴다. 칸의 꼴이 틀리면 "기다림 꼴 명령 세팅(agents.agent.due)의 꼴이 틀려 기다림 기한 검사를 건너뛴다: <문제>", `only` 밖이면 "…검사 대상(agents.agent.due.only)이 아니다 — 건너뛴다" 한 줄. 셋 다 켜져 있던 기다림 기한 기록을 거둔다(칸을 끄면 `notices`가 남지 않는다).
+- **부름과 답**: `<command 를 shlex 로 나눈 것> --agent <이름> --home <그 에이전트의 Claude 홈>` → 표준 출력 JSON `{"waits": [{"id", "name", "who", "why", "check_by", "late_seconds", "counterpart"}…], "open": <끝나지 않은 일 수>, "idle_ok": <쉬어도 깨움이 오나>}`. `late_seconds`는 확인 시각부터 지난 초(아직이면 음수, 확인 시각 없으면 null), `counterpart`는 기다리는 상대 이름(모르면 null). 실패(0 아닌 종료·`AGENTS_AGENT_DUE_TIMEOUT_SECONDS` 넘김·JSON 아님(UTF-8 아닌 출력 포함)·꼴 틀림 — `open`이 참거짓이어도)면 로그에 "기한 지난 기다림 알림을 보다 실패 — …" 한 줄, 그 간격은 건너뛴다. 상한을 넘겨 끝내라(TERM) 한 명령 묶음이 다음 간격에도 살아 있으면 새로 띄우지 않고 "앞서 상한을 넘긴 기다림 꼴 명령(…)이 아직 돈다" 한 줄로 건너뛴다(죽이지 않는다).
+- **세 종류**(같은 `ALERTS` 길 — 처음은 그 에이전트 자신을 깨우는 한 줄 `[agent → <이름>] …`, 그대로면 부모에게):
+  - **기한 지난 기다림**(`wait-late`): 확인 시각이 지난 대기(`late_seconds` > 0)가 있다 — Claude 상태와 무관. 확인 시각에는 기다림을 적은 쪽이 먼저 깨우므로 가장 이른 확인 시각부터 `AGENTS_AGENT_WAITING_ALERT_SECONDS`가 지나도 그대로면 에이전트를 깨우고(`확인 시각이 지난 기다림이 있다: #<번호> <이름>(<누구> — <왜>, N분 늦음). 상대를 확인하고 대기를 새 확인 시각으로 고치거나 다음으로 넘어가라`), 또 그 간격이 지나도 그대로면 부모에게(`<이름> 의 기다림이 확인 시각을 넘겼는데 그대로다(…)`) 간격마다 되풀이. 깨우지 못했어도(받은 편지함 없음 등) 켜짐으로 적어 그때부터 간격이 지나면 부모에게. 같은 일은 가장 오래 늦은 대기 하나(번호@확인 시각) — 그것이 바뀌면 새 일로 다시 깨우고, 새로 늦은 대기가 더해지기만 하면 부모 문턱은 그대로 두고 에이전트만 한 번 더 깨운다.
+  - **내려간 상대 기다림**(`wait-gone`): 쉬는(idle) 에이전트의 대기 상대(`counterpart`)가 플러그인 에이전트이고 내려가 있다(합친 상태 absent — 띄우는 중·내리는 중인 rotate·restart 의 잠깐은 아님) — 상대가 다시 뜨지 않으면 깨움이 오지 않는다. 바로 부모에게 한 번(`<이름> 이 쉬며 내려간 에이전트를 기다린다(…)`)과 에이전트에게 한 번(`기다리는 상대가 내려가 있다: … 상대를 다시 띄우거나 부모에게 묻거나 대기를 고쳐라`), 풀릴 때까지 다시 보내지 않는다.
+  - **깨움 없는 쉼**(`idle-open`): 쉬는 에이전트에 끝나지 않은 일이 있는데(`open` > 0) 확인 시각 있는 대기가 없고(`idle_ok` 거짓) 세션 안에서 도는 일(하위 에이전트·백그라운드 셸)도 없다. 쉼이 시작된 때부터 간격이 지나면 에이전트를 깨우고(`열린 일이 있는데 쉰다(열린 일 N개) — 이어 돌리거나 확인 시각 있는 wait 로 옮겨라`), 다시 쉬어 간격이 지나도 그대로면 부모에게(`<이름> 이 열린 일을 두고 N분째 쉰다(…)`) 되풀이. 돌고 있거나 확인 창이거나 도는 일을 못 재면 판정을 미룬다(기록을 두어 한 턴으로 풀리지 않게).
+- **기록·풀림**: 종류마다 그 세션 기록의 알림 칸(`agent-home alert --kind wait-late|wait-gone|idle-open`, 깨움만 더한 것은 `wait-late-woke`). 세션 id 에 묶여 새 대화로 다시 띄우면 처음부터 다시 센다(README "설정 파일"의 빈 곳). 꺼지면 기록을 지우고 로그에 "<종류> 풀림(N번 알렸다)" — 풀림 글은 보내지 않는다. 켜져 있는 동안 `state`·`info`의 `notices`에 한 줄.
+- **턴 끝 훅의 검사는 그대로 둔다**(1단계) — 바깥 살핌이 자리 잡으면 걷는다.
+
 ### 살핌의 알림 — 더하는 법
 
-살핌이 부모에게 알리는 것은 `src/scripts/agent/libs/look.py`의 알림 종류 표 `ALERTS` 한 자리에 한 줄씩이다(지금 확인 창·쓸 토큰 없음). 보내기(부모 — `parent.deliver`)·문턱·되풀이·풀림 기록·풀림 알림·부모 없을 때·같은 글 거름은 한 길(`_tell`)이 한다. 하나 더하려면:
+살핌이 부모에게 알리는 것은 `src/scripts/agent/libs/look.py`의 알림 종류 표 `ALERTS` 한 자리에 한 줄씩이다(지금 확인 창·쓸 토큰 없음·기다림 기한 셋). 보내기(부모 — `parent.deliver`)·문턱·되풀이·풀림 기록·풀림 알림·부모 없을 때·같은 글 거름은 한 길(`_tell`)이 한다. 하나 더하려면:
 
 1. 판정 함수 하나 — `judge(agent, seen, turned)` → `None`(꺼짐 — 기록이 있으면 지우고 풀림 줄), `UNSEEN`(이번엔 모른다), `{"skip": <로그 줄>}`(켜졌으나 잴 수 없다), `{"since": <같은 일인지 가르는 글>, "start": <문턱을 재는 때(초) 또는 None — 바로>, …글에 넣을 칸}`. `turned`는 교대(rotate)의 답 — 표의 `after`가 참인 종류만 받는다.
-2. 표 한 줄 — 이름(`label`)·판정(`judge`)·교대 뒤에 보나(`after`)·받는 쪽(`to` — 지금은 `parent.get`)·되풀이 간격(`every` — 조절 값 열쇠)·되풀이하는가(`repeat` — False 면 켜질 때 한 번만)·풀릴 때 보낼 글(`cleared` — None 이면 풀림은 로그에만)·글(`text`)·로그 줄(`sent`·`failed`·`nobody`·`off`)·기록 칸(`kind` — `agent-home alert --kind`의 이름)·거름 열쇠(`memo`)·`state`·`info`에 보일 줄(`notice`, 없으면 None).
+2. 표 한 줄 — 이름(`label`)·판정(`judge`)·교대 뒤에 보나(`after`)·받는 쪽(`to` — 지금은 `parent.get`)·되풀이 간격(`every` — 조절 값 열쇠)·되풀이하는가(`repeat` — False 면 켜질 때 한 번만)·풀릴 때 보낼 글(`cleared` — None 이면 풀림은 로그에만)·글(`text`)·로그 줄(`sent`·`failed`·`nobody`·`off`)·기록 칸(`kind` — `agent-home alert --kind`의 이름)·거름 열쇠(`memo`)·`state`·`info`에 보일 줄(`notice`, 없으면 None)·그 에이전트 자신을 깨울 글(`wake` — None 이면 깨우지 않는다; 같은 일(`since`)을 처음 볼 때 한 번 `send`와 같은 길로)·깨움 먼저인가(`self_first` — 참이면 처음은 에이전트만 깨우고 그것을 첫 알림(횟수 1)으로 적어 부모에게는 `every`가 지나도 그대로일 때부터, 거짓이면 깨움과 부모 알림을 함께).
 
 ### 옮긴 뒤 이어 가라는 글
 
@@ -184,7 +197,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/agent/main.py" <명령> …
 ### `restart <이름> [--machine <기기>] [--force] [--anchor <워크트리 경로>]` · `remove <이름> [--machine <기기>] [--force]`
 
 - `restart` = 살핌 갈아 태우기 → stop → absent 확인 → 같은 세션을 이어 띄움(살핌 프로세스는 내리기 전에 지금 코드로 새로 띄워 다시 뜨는 동안에도 붙어 있다 — 위 "살핌 프로세스"의 갈아 태우기, 내려가 있었으면 이어 띄울 때 새로 붙인다. 토큰 이름이 바뀌었으면 위 "옮긴 뒤 이어 가라는 글". `start`의 4~7과 같다, 토큰은 agent-auth가 다시 고른다. 닻은 기다림 스크립트의 cwd — 부른 자리 — 로 다시 고르고, 옛 탭이 보이지 않으면 닫고 새로. 이을 대화가 없으면 새 세션으로 새 대화 — 결과 `detail`에 "이을 대화가 없어 새 대화로 띄움(새 세션 <id>, …)", 결과는 옛 세션 기록에).
-- 이어 띄우는 모든 길(`start`의 이어 띄움·`restart`·`rotate`·기다림 스크립트)은 `worker-thread resume`을 지나므로, 기다리던 옛 탭이 안 보이거나 **기다리던 띄움 스크립트가 옛 판이면**(띄움 스크립트를 고친 뒤) 그 탭을 닫고 새 탭으로 잇는다. 결과의 `replaced`(닫은 옛 손잡이)·`replaced_reason`(`hidden`·`anchor`·`launcher`), 새 손잡이는 `terminal put`으로 적는다.
+- 이어 띄우는 모든 길(`start`의 이어 띄움·`restart`·`rotate`·기다림 스크립트)은 `worker-thread resume`을 지나므로, 기다리던 옛 탭이 안 보이거나 **기다리던 띄움 스크립트가 옛 판이면**(띄움 스크립트를 고친 뒤) 그 탭을 닫고 새 탭으로 잇는다. 결과의 `replaced`(닫은 옛 손잡이)·`replaced_reason`(`hidden`·`anchor`·`launcher`·`down`), 새 손잡이는 `terminal put`으로 적는다. `down`은 기다리던 탭의 터미널(Orca)이 멎어 그 탭에서 잇지 않고 분리된 pty(`detached`)로 바꿔 끼운 것이다 — 옛 탭은 멎은 터미널에 닫기를 부르지 않고 `notices`로 알린다.
+- **Orca 가 멎거나 없을 때(`detached`)** — 띄우기·잇기는 Orca 를 기다리지 않고 분리된 pty 로 연다(`terminal`이 `detached`, 손잡이는 `<ptyhost 자리>/<12자>` 경로). 보기는 결과 `notices`의 `python3 <ptyhost.py> attach <손잡이>`(Ctrl-] 로 떼기), 화면 끝 읽기는 `python3 <ptyhost.py> read <손잡이>`. Orca 가 돌아오면 새 탭은 다시 Orca 로 연다(`detached`는 멎은 동안의 대신 — `--terminal detached`로 콕 집어도 Orca 가 살아 있으면 Orca). 자세히는 worker-thread README "터미널이 멎거나 없을 때".
 - **자기 세션은 스스로 교대하지 않는다**: `restart`(와 아래 `rotate`)를 부른 세션이 대상 자신이면(플러그인이 띄운 세션 환경 `STUDIO_AGENT`가 대상 이름) 아무것도 하지 않고 멈춘다(종료 2, "자기 세션은 스스로 교대하지 않는다 — 살핌 프로세스나 다른 세션이 한다"). 까닭: 자기 세션의 Bash 에서 부르면 Claude 를 내리는 순간 명령도 함께 죽어 띄움 스크립트가 토큰을 영영 기다린다. 살핌 프로세스는 세션 밖에서 돌므로(그 세션의 환경을 물려받았어도) 이 거절을 지나지 않는다 — 명령에서만 본다.
 - `remove` = stop → absent 확인 → `discard`(살핌 프로세스를 SIGTERM으로 내린다).
 - **`remove`는 무엇을 내리기 전에 닫을 수 있는지 먼저 본다**(떠 있을 때 — 기다림 길로 가기 전, `--force`도): `discard`의 1과 같은 판정(`workspace check` — 커밋 안 된 변경이 없는가, 적어 둔 바탕 가지가 그 기기의 저장소에 있는가, 작업 가지가 바탕에 합쳐졌는가 — 그리고 그 홈을 쓰는 다른 Claude가 없는가). 안 되면 **아무것도 내리지 않고** 보통 멈춤(종료 2, "작업 경로를 닫을 수 없어 아무것도 내리지 않았다: <까닭>") — Claude·탭·살핌 프로세스·기다림 모두 그대로.
@@ -426,7 +440,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/agent/main.py" <명령> …
 
 ### `config {example,skeleton,check}`
 
-세팅 파일의 이 패키지 칸 `agents.agent`(`sessions`·`carry`·`handoff_prompt`·`handoff_wait_seconds`·`work_wait_seconds`·`adopted`) 안내 — `settings` 스킬. `example`은 꼴(값은 자리 표시), `skeleton`은 빈 뼈대의 이 칸(`{}` — adopt 가 세팅 파일이 없을 때 쓰는 것), `check`는 `sessions`의 이름마다·`carry`의 자리마다·`adopted`의 이름마다 `있음`·`꼴 틀림`만(세션 가리킴의 자리 글자는 내지 않는다), 교대 직전 인계 칸 둘(`handoff_prompt` 글·`handoff_wait_seconds` 양의 숫자)과 살아 있는 일의 상한 `work_wait_seconds`(양의 숫자)의 꼴. 걷은 옛 칸 `upward`가 남아 있으면 문제 하나로 옮길 곳을 알린다(세션 가리킴 이름들은 `sessions`로, 명령 꼴 이름들은 지운다). 문제가 없으면 0·있으면 1·파일이나 칸이 없으면 2.
+세팅 파일의 이 패키지 칸 `agents.agent`(`sessions`·`carry`·`handoff_prompt`·`handoff_wait_seconds`·`work_wait_seconds`·`due`·`adopted`) 안내 — `settings` 스킬. `example`은 꼴(값은 자리 표시), `skeleton`은 빈 뼈대의 이 칸(`{}` — adopt 가 세팅 파일이 없을 때 쓰는 것), `check`는 `sessions`의 이름마다·`carry`의 자리마다·`adopted`의 이름마다 `있음`·`꼴 틀림`만(세션 가리킴의 자리 글자는 내지 않는다), 교대 직전 인계 칸 둘(`handoff_prompt` 글·`handoff_wait_seconds` 양의 숫자)과 살아 있는 일의 상한 `work_wait_seconds`(양의 숫자)·기다림 꼴 명령 `due`(`command` 빈 글 아닌 명령 줄, `only` 이름 목록)의 꼴. 걷은 옛 칸 `upward`가 남아 있으면 문제 하나로 옮길 곳을 알린다(세션 가리킴 이름들은 `sessions`로, 명령 꼴 이름들은 지운다). 문제가 없으면 0·있으면 1·파일이나 칸이 없으면 2.
 
 ## 조절 값 (`src/.env.*`)
 
@@ -444,6 +458,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/agent/main.py" <명령> …
 | `AGENTS_AGENT_WAITING_ALERT_SECONDS` | 900 | 2 | 확인 창(Claude 의 상태 waiting)이 이보다 오래 이어지면 살핌 프로세스가 부모에게 알리는 문턱이자 되풀이 간격 — 살핌 간격보다 짧으면 실제로는 살핌 때마다(위 "확인 창 기다림 알림"). 알림 시험은 환경 변수로 더 짧게 |
 | `AGENTS_AGENT_HANDOFF_WAIT_SECONDS` | 600 | 0.3 | 교대 직전 인계 턴을 기다리는 상한 — 세팅 `agents.agent.handoff_wait_seconds`가 있으면 그것(위 "교대 직전 인계 한 턴"). 인계 시험은 세팅으로 넉넉히 |
 | `AGENTS_AGENT_WORK_WAIT_SECONDS` | 1800 | 0.5 | 내리기 전 세션 안에서 도는 하위 에이전트·백그라운드 셸이 끝나길 기다리는 상한 — 세팅 `agents.agent.work_wait_seconds`가 있으면 그것(위 "내리기 전 살아 있는 일"). 그 시험은 세팅으로 따로 |
+| `AGENTS_AGENT_DUE_TIMEOUT_SECONDS` | 20 | 10 | 살핌이 기다림 꼴 명령(세팅 `agents.agent.due.command`)을 한 번 부르는 상한 — 넘기면 그 간격은 건너뛴다(위 "기다림 기한 알림") |
 | `AGENTS_AGENT_MARK_STALE_SECONDS` | 900 | 900 | Claude 가 내려간 채 띄우는 중·내리는 중 표지가 이보다 오래 서 있으면(살핌이 처음 본 때부터) 건 프로세스가 살아 있어도 낡은 것(위 "낡은 표지 이어받기"). 상한을 넘기는 시험은 환경 변수로 짧게 |
 
 파일이 없거나 열쇠가 빠졌거나 값이 양의 숫자가 아니면 멈춘다. 아래 패키지의 값도 같은 `src/.env.*`에 그 패키지 앞머리로 있다(worker-thread README "조절 값").
@@ -468,4 +483,4 @@ python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/agent/main.py" <명령> …
 - notify: 보내는 쪽을 모른다(`--from`·`STUDIO_AGENT` 없음), 그리고 notify 가 멈춘 것 — 알림이 꺼져 있다(세팅 `agents.notify.webhook_file` 없음·빈 값·세팅 파일 없음), 칸 꼴(절대 경로가 아님)·key 꼴·빈 칸·2000자 넘음, 웹훅 파일을 못 읽음·주소 꼴이 틀림, 다른 알림을 보내는 중, 전송 실패 또는 접수 불명(기록하지 않음)
 - 아래 패키지가 멈춘 경우(그 까닭을 그대로)
 
-agent는 세팅 파일에서 자기 칸 `agents.agent`(손 세션을 찾는 세션 가리킴 표 `sessions`·함께 옮길 자리 `carry`·교대 직전 인계 글 `handoff_prompt`와 상한 `handoff_wait_seconds`·살아 있는 일의 상한 `work_wait_seconds`·들인 에이전트 `adopted` — `adopt`·`remove`가 이것만 고쳐 쓴다)만 읽고, 나머지는 아래 패키지(`machines`·`project`·`agent-auth`·`agent-home`·`notify`)가 각자 자기 칸을 읽는다. 새 자식에게 물려줄 때도 파일의 자리만 찾아(`src/scripts/libs/settings.py`의 찾는 차례) 통째로 넘길 뿐 열어 보지 않는다. agent가 부르는 입구와 떼어 낸 기다림 스크립트는 cwd와 환경을 물려받아 같은 세팅 파일을 찾는다. 시험은 임시 세팅 파일을 `STUDIO_SETTINGS`로 가리키고, 그 밖의 시험용 환경 변수(`AGENTS_AGENT_HOME_FILE`, `AGENTS_AGENT_AUTH_USAGE_FILE`)를 그대로 쓴다.
+agent는 세팅 파일에서 자기 칸 `agents.agent`(손 세션을 찾는 세션 가리킴 표 `sessions`·함께 옮길 자리 `carry`·교대 직전 인계 글 `handoff_prompt`와 상한 `handoff_wait_seconds`·살아 있는 일의 상한 `work_wait_seconds`·기다림 꼴 명령 `due`·들인 에이전트 `adopted` — `adopt`·`remove`가 이것만 고쳐 쓴다)만 읽고, 나머지는 아래 패키지(`machines`·`project`·`agent-auth`·`agent-home`·`notify`)가 각자 자기 칸을 읽는다. 새 자식에게 물려줄 때도 파일의 자리만 찾아(`src/scripts/libs/settings.py`의 찾는 차례) 통째로 넘길 뿐 열어 보지 않는다. agent가 부르는 입구와 떼어 낸 기다림 스크립트는 cwd와 환경을 물려받아 같은 세팅 파일을 찾는다. 시험은 임시 세팅 파일을 `STUDIO_SETTINGS`로 가리키고, 그 밖의 시험용 환경 변수(`AGENTS_AGENT_HOME_FILE`, `AGENTS_AGENT_AUTH_USAGE_FILE`)를 그대로 쓴다.

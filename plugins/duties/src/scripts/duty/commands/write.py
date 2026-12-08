@@ -31,7 +31,7 @@ def run(opts):
         out["duty"] = duties.start(data, opts.n)
     elif opts.command == "wait":
         at = checkby.iso(checkby.parse(opts.check_by)) if opts.check_by is not None else None
-        out["duty"] = duties.wait(data, opts.n, opts.who, opts.why, at)
+        out["duty"] = duties.wait(data, opts.n, opts.who, opts.why, at, checkby.own_names(key, os.environ))
         if at:  # 저장 뒤에 깨움을 띄운다(깨움은 저장을 보고 같은 확인 시각인지 가린다)
             store.save(home, key, data)
             out["duty"]["wait"]["wake"] = checkby.arm(home, key, opts.n, at, os.environ)

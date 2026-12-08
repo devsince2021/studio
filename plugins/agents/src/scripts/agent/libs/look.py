@@ -14,7 +14,9 @@ sid·같은 글 거름 log·알림 종류마다의 거름)은 agent-home `watch 
 
 알림 종류(ALERTS): 살핌이 부모에게 알리는 것은 한 표에 한 줄씩이고, 보내기·되풀이·풀림 기록·부모 없을 때는 한
 길(_tell)이다. 되풀이할지(repeat)·풀림을 알릴지(cleared)도 표의 칸으로 종류마다 정한다 — 확인 창은 되풀이, 쓸 토큰 없음은 켜질 때
-한 번과 풀릴 때 한 번. 새 알림은 판정 함수 하나와 표 한 줄로 더한다(agent 스킬 "살핌의 알림 더하기").
+한 번과 풀릴 때 한 번. 새 알림은 판정 함수 하나와 표 한 줄로 더한다(agent 스킬 "살핌의 알림 더하기"). 표의 wake 칸이 있는 종류는
+같은 일을 처음 볼 때 그 에이전트 자신을 한 줄로 깨운다(self_first 면 부모에게는 every 가 지나도 그대로일 때부터) — 기다림 기한 세 종류
+(기한 지난 기다림·내려간 상대 기다림·깨움 없는 쉼)가 그렇고, 그 셋은 세팅 칸 agents.agent.due 의 기다림 꼴 명령(libs/due.py)을 읽는다.
 """
 import collections
 import datetime
@@ -22,7 +24,7 @@ import json
 import os
 import time
 
-from agent.libs import adopt, packages, parent, rest, work
+from agent.libs import adopt, due as due_shape, packages, parent, rest, work
 from libs import tuning
 from libs.errors import Stop
 
@@ -56,9 +58,10 @@ TELL_TAKEN = "%s 의 낡은 '%s'(%s)를 거두고 다시 띄웠다"
 TELL_HELD = "%s 의 두 번째 낡은 표지 '%s'(%s) — 자동으로 띄우지 않았다, 손으로 본다"
 TELL_FAILED = "%s 의 낡은 '%s'(%s)를 거두었으나 다시 띄우지 못했다 — %s"
 ALERT_FROM = "agent"  # 부모에게 가는 글의 보내는 쪽(리드가 쓴 글이 아니다)
-ASK_FOR = "input needed"  # 등록의 waitingFor — AskUserQuestion 창(실측 Claude Code 2.1.330)
+ASK_FOR = "input needed"  # 등록의 waitingFor — AskUserQuestion 창(실측 Claude Code 2.1.330), 도구 부름 없는 선택 창도(실측 2.1.337: 세션이 연 뒤 깐 플러그인을 켤지 묻는 창)
 PERMISSION_FOR = "permission prompt"  # 권한 묻기·붙잡힌 세션 간 글(같은 실측)
 NOT_A_TOOL = "허락 묻기(도구 부름 아님 — 다른 세션의 글 받기 등)"
+NOT_A_QUESTION = "선택 창(도구 부름 아님 — 세션 안에서 깐 플러그인 켜기 묻기 등)"
 
 
 def _flow():
@@ -214,7 +217,7 @@ def _epoch(iso):
 def _box(waiting_for, tool):
     """무슨 확인 창인지 한 줄(모르면 None) — 등록의 waitingFor 와 대화 기록 끝의 답 없는 도구 부름으로."""
     if waiting_for == ASK_FOR:
-        return "질문 창(%s)" % tool if tool else "질문 창"
+        return "질문 창(%s)" % tool if tool else NOT_A_QUESTION
     if waiting_for == PERMISSION_FOR:
         return "%s 허락 묻기" % tool if tool else NOT_A_TOOL
     if waiting_for:
@@ -257,6 +260,8 @@ Alert = collections.namedtuple("Alert", [
     "kind",     # 기록 칸 — agent-home alert --kind(None 이면 종류 없는 칸 — 확인 창 알림이 쓰던 그대로)
     "memo",     # 같은 글 거름의 메모 열쇠
     "notice",   # 켜져 있는 동안 state·info 의 notices 줄(없으면 None)
+    "wake",     # 켜진 일(since)을 처음 볼 때 그 에이전트 자신에게 보낼 한 줄(_say — 판정 칸·name) — None 이면 깨우지 않는다
+    "self_first",  # 참이면 처음은 에이전트만 깨우고 부모에게는 every 가 지나도 그대로일 때부터(거짓이면 깨움과 부모 알림을 함께)
 ])
 
 
@@ -286,6 +291,128 @@ def _no_token(agent, seen, turned):
     return {"since": turned["token"], "start": None, "token": turned["token"], "reason": turned.get("reason") or "-"}
 
 
+# 기다림 기한(세팅 agents.agent.due 의 기다림 꼴 명령 — libs/due.py): 교대 전에 한 번 읽어(_alerts 가 seen["due"] 로 건넨다) 세 종류가
+# 같이 본다. 명령이 없거나(OFF)·꼴이 틀리거나(BROKEN)·대상이 아니면(NOT_HERE) 기한 지남만 한 줄(skip) 남기고 셋 다 꺼짐으로 다룬다(켜져
+# 있던 기록을 거둔다 — 칸을 끄면 notices 가 남지 않게). 못 읽으면 기한 지남이 멈춰(_alerts 가 한 줄) 나머지는 모른다.
+
+class _DueOnce(object):
+    """한 번 보기 동안 기다림 꼴을 한 번만 읽는다 — ("ok", 답) · ("off", 까닭) · ("fail", 까닭)."""
+
+    def __init__(self, agent, home, memo):
+        self.agent, self.home, self.memo, self.got = agent, home, memo, None
+
+    def __call__(self):
+        if self.got is None:
+            argv, why = due_shape.configured(self.agent.name)
+            if argv is None:
+                self.got = ("off", why)
+            else:
+                try:
+                    self.got = ("ok", due_shape.read(argv, self.agent.name, self.home, self.memo))
+                except Stop as stop:
+                    self.got = ("fail", str(stop))
+        return self.got
+
+
+def _due_read(seen):
+    """읽은 기다림 꼴 — ("ok", 답) · ("off", 까닭 — 칸 없음·꼴 틀림·대상 아님) · ("fail", 까닭), 읽을 길이 없으면(교대 뒤) None."""
+    read = seen.get("due")
+    return None if read is None else read()
+
+
+def _late(w):
+    """확인 시각이 지난 대기인가 — late_seconds 가 참거짓이 아닌 양수(bool 은 int 의 하위라 따로 막는다)."""
+    late = w.get("late_seconds")
+    return isinstance(late, (int, float)) and not isinstance(late, bool) and late > 0
+
+
+def _minutes(seconds):
+    return int(max(0, seconds) // 60)
+
+
+def _wait_late(agent, seen, turned):
+    """기한 지난 기다림 — 확인 시각이 지난 대기(late_seconds > 0)가 있다. Claude 상태와 무관(쉬든 돌든 기한은 지났다). 같은 일인지와
+    문턱은 가장 오래 늦은 대기 하나(번호@확인 시각)로 — 확인 시각에는 기다림을 적은 쪽이 먼저 깨우므로 every 가 지나도 그대로일 때
+    에이전트를 깨우고, 또 every 가 지나면 부모에게. 새로 늦은 대기가 더해지면 부모 문턱은 그대로 두고 깨움만 더한다(woken — 지난
+    대기 모두)."""
+    read = _due_read(seen)
+    if read is None:
+        return UNSEEN
+    how, got = read
+    if how == "off":
+        return {"skip": got, "off": True}
+    if how == "fail":
+        raise Stop(got)
+    late = [w for w in got["waits"] if _late(w)]
+    if not late:
+        return None
+    late.sort(key=lambda w: -w["late_seconds"])
+    rows = ["#%s %s(%s — %s, %d분 늦음)" % (w.get("id"), w.get("name") or "-", w.get("who") or "-", w.get("why") or "-",
+                                         _minutes(w["late_seconds"])) for w in late]
+    keys = ["%s@%s" % (w.get("id"), w.get("check_by")) for w in late]
+    return {"since": keys[0], "start": time.time() - late[0]["late_seconds"], "what": "; ".join(rows),
+            "woken": " ".join(sorted(keys))}
+
+
+def _wait_gone(agent, seen, turned):
+    """내려간 상대를 기다림 — 쉬는(idle) 에이전트의 대기 상대(counterpart)가 플러그인 에이전트이고 Claude 가 내려가 있다. 그 상대가
+    다시 뜨지 않으면 깨움이 오지 않는다 — 바로 부모에게, 에이전트도 한 번 깨운다. 돌고 있거나 확인 창이면 모른다. 상대가 띄우는 중·
+    내리는 중(starting·stopping — rotate·restart 의 잠깐 내려간 순간)이면 내려간 것으로 치지 않는다(합친 상태가 absent 일 때만)."""
+    read = _due_read(seen)
+    if read is None or read[0] == "fail":
+        return UNSEEN
+    if read[0] == "off":
+        return None
+    got = read[1]
+    if seen["claude"]["state"] != "idle":
+        return UNSEEN
+    gone = []
+    for w in got["waits"]:
+        name = w.get("counterpart")
+        if not isinstance(name, str) or not name or name == agent.name:
+            continue
+        try:
+            other = _flow().Agent(name)
+            if not (other.exists and other.home("show")["exists"]):
+                continue
+            state = other.state()
+            if state["state"] == "absent" and state["claude"]["state"] == "absent":
+                gone.append((w, name))
+        except Stop:
+            continue  # 플러그인 에이전트가 아니거나 못 잰다 — 기한 지남이 따로 본다
+    if not gone:
+        return None
+    return {"since": " ".join(sorted("%s:%s" % (w.get("id"), name) for w, name in gone)), "start": None,
+            "what": "; ".join("#%s %s(%s 기다림 — %s)" % (w.get("id"), w.get("name") or "-", name, w.get("why") or "-")
+                              for w, name in gone)}
+
+
+def _idle_open(agent, seen, turned):
+    """깨움 없는 쉼 — 쉬는(idle) 에이전트에 끝나지 않은 일이 있는데 확인 시각 있는 대기가 없고(idle_ok 거짓) 세션 안에서 도는 일도
+    없다. 아무도 깨우지 않는다 — 쉼이 시작된 때부터 every 가 지나면 에이전트를 깨우고, 또 every 가 지나면 부모에게. 돌고 있거나
+    확인 창이거나 도는 일을 못 재면 모른다(기록을 두어 턴 하나로 풀리지 않게)."""
+    read = _due_read(seen)
+    if read is None or read[0] == "fail":
+        return UNSEEN
+    if read[0] == "off":
+        return None
+    got = read[1]
+    if got["open"] == 0 or got["idle_ok"]:
+        return None
+    if seen["claude"]["state"] != "idle":
+        return UNSEEN
+    rows, unknown, _ = work.running(agent, seen["id"])
+    if unknown:
+        return UNSEEN
+    if rows:
+        return None
+    start = _epoch(seen["claude"].get("since"))
+    if start is None:
+        return {"skip": "쉼이 언제 시작됐는지 등록에 없어 잴 수 없다 — 깨우지 않는다"}
+    return {"since": "open:%d" % got["open"], "start": start, "what": "열린 일 %d개" % got["open"],
+            "minutes": _minutes(time.time() - start)}
+
+
 ALERTS = (
     Alert(label="확인 창", judge=_window, after=False, to=parent.get, every=WAITING_ALERT,
           text="{name} 이 확인 창에서 {minutes}분째 기다린다({what})",
@@ -293,7 +420,7 @@ ALERTS = (
           failed="확인 창 {minutes}분째 — 부모 {parent} 에 보내지 못했다(다음 살핌에 다시): {why}",
           nobody="확인 창이 문턱을 넘었지만 부모 기록이 없어 알리지 않는다(agent parent {name} --set <부모>) — state·info 에는 보인다",
           off="확인 창 풀림 — 윗선 알림을 멈춘다({count}번 알렸다)",
-          kind=None, memo="alert", notice=None, repeat=True, cleared=None),  # state·info 에는 waiting 칸으로 보인다
+          kind=None, memo="alert", notice=None, repeat=True, cleared=None, wake=None, self_first=False),  # state·info 에는 waiting 칸으로 보인다
     # 되풀이하지 않는다: none 은 보통 풀 전체 고갈이라 에이전트 전부가 한꺼번에 켜지고, 부모도 같은 풀이라 되풀이한
     # 글은 쌓이기만 한다(밤새 자식 하나당 약 32건). 켜질 때 한 번과 풀릴 때 한 번(cleared)만.
     Alert(label="쓸 토큰 없음", judge=_no_token, after=True, to=parent.get, every=WAITING_ALERT,
@@ -305,12 +432,44 @@ ALERTS = (
           off="쓸 토큰 생김 — 알림 기록을 거둔다({count}번 알렸다 — 알렸으면 풀림도 알렸다)",
           kind="no-token", memo="alert:no-token",
           notice="쓸 토큰 없음 — 토큰을 갈 수 없어 지금 토큰 그대로 돈다(살핌이 부모에게 켜질 때·풀릴 때 한 번씩 알린다)",
-          repeat=False, cleared="{name} 에 쓸 토큰이 다시 생겼다(기기 {machine}) — 토큰을 갈 수 있다"),
+          repeat=False, cleared="{name} 에 쓸 토큰이 다시 생겼다(기기 {machine}) — 토큰을 갈 수 있다", wake=None, self_first=False),
+    # 기다림 기한 — 처음은 에이전트를 깨우고, every 가 지나도 그대로면 부모에게(되풀이).
+    Alert(label="기한 지난 기다림", judge=_wait_late, after=False, to=parent.get, every=WAITING_ALERT,
+          wake="확인 시각이 지난 기다림이 있다: {what}. 상대를 확인하고 대기를 새 확인 시각으로 고치거나 다음으로 넘어가라",
+          text="{name} 의 기다림이 확인 시각을 넘겼는데 그대로다({what} · 기기 {machine}) — 에이전트를 깨웠으나 고치지 않았다",
+          sent="기한 지난 기다림 — 부모 {parent} 에 알림({count}번째)",
+          failed="기한 지난 기다림 — 부모 {parent} 에 보내지 못했다(다음 살핌에 다시): {why}",
+          nobody="기한 지난 기다림이 그대로지만 부모 기록이 없어 알리지 않는다(agent parent {name} --set <부모>)",
+          off="기한 지난 기다림 풀림({count}번 알렸다)",
+          kind="wait-late", memo="alert:wait-late", notice="확인 시각이 지난 기다림이 있다(살핌이 깨우고, 그대로면 부모에게 알린다)",
+          repeat=True, cleared=None, self_first=True),
+    # 내려간 상대 — 상대가 다시 뜨지 않으면 깨움이 오지 않는다. 바로 부모에게 한 번, 에이전트도 한 번.
+    Alert(label="내려간 상대 기다림", judge=_wait_gone, after=False, to=parent.get, every=WAITING_ALERT,
+          wake="기다리는 상대가 내려가 있다: {what}. 상대를 다시 띄우거나 부모에게 묻거나 대기를 고쳐라",
+          text="{name} 이 쉬며 내려간 에이전트를 기다린다({what} · 기기 {machine}) — 상대가 다시 뜨지 않으면 깨움이 오지 않는다",
+          sent="내려간 상대 기다림 — 부모 {parent} 에 알림(풀릴 때까지 다시 알리지 않는다)",
+          failed="내려간 상대 기다림 — 부모 {parent} 에 보내지 못했다(다음 살핌에 다시): {why}",
+          nobody="내려간 상대 기다림 — 부모 기록이 없어 알리지 않는다(agent parent {name} --set <부모>)",
+          off="내려간 상대 기다림 풀림({count}번 알렸다)",
+          kind="wait-gone", memo="alert:wait-gone", notice="쉬며 내려간 에이전트를 기다린다(살핌이 부모에게 알렸다)",
+          repeat=False, cleared=None, self_first=False),
+    # 깨움 없는 쉼 — 열린 일이 있는데 확인 시각 있는 대기도 도는 일도 없다. 처음은 에이전트를, 그대로면 부모에게(되풀이).
+    Alert(label="깨움 없는 쉼", judge=_idle_open, after=False, to=parent.get, every=WAITING_ALERT,
+          wake="열린 일이 있는데 쉰다({what}) — 이어 돌리거나 확인 시각 있는 wait 로 옮겨라",
+          text="{name} 이 열린 일을 두고 {minutes}분째 쉰다({what} · 기기 {machine}) — 깨웠으나 이어 돌리지도 대기를 걸지도 않았다",
+          sent="깨움 없는 쉼 {minutes}분째 — 부모 {parent} 에 알림({count}번째)",
+          failed="깨움 없는 쉼 — 부모 {parent} 에 보내지 못했다(다음 살핌에 다시): {why}",
+          nobody="깨움 없는 쉼이 그대로지만 부모 기록이 없어 알리지 않는다(agent parent {name} --set <부모>)",
+          off="깨움 없는 쉼 풀림({count}번 알렸다)",
+          kind="idle-open", memo="alert:idle-open", notice="열린 일을 두고 쉰다 — 깨움이 걸려 있지 않다(살핌이 깨우고, 그대로면 부모에게)",
+          repeat=True, cleared=None, self_first=True),
 )
 
 
 def _alerts(agent, job, seen, kept, turned=None):
     """그 때(교대 전 — turned None, 교대 뒤 — rotate 의 답)에 보는 알림 종류마다 _tell. 멈춤은 그 종류의 거름으로 한 줄(다음 간격에 다시)."""
+    if turned is None:
+        seen = dict(seen, due=_DueOnce(agent, job["home"], kept.load()))  # 기다림 기한 세 종류가 같이 읽는다(한 번만)
     for row in ALERTS:
         if row.after != (turned is not None):
             continue
@@ -334,16 +493,20 @@ def _tell(agent, job, seen, row, log, turned):
     if on is UNSEEN:
         return
     kind = ["--kind", row.kind] if row.kind else []
+    if on is not None and "skip" in on:
+        log.line(on["skip"])
+        if not on.get("off"):
+            return
+        on = None  # 검사가 꺼졌다(칸 없음·꼴 틀림·대상 아님) — 켜져 있던 기록은 거둔다
     if on is None:
         kept = agent.home("alert", "get", "--id", sid, *kind)
         if kept["found"]:
             if row.cleared and kept.get("count") and not _cleared(agent, row, log, kept.get("count")):
                 return  # 풀림을 못 알렸다 — 기록을 두고 다음 살핌에 다시
             agent.home("alert", "remove", "--id", sid, *kind)
+            if row.kind and row.wake:
+                agent.home("alert", "remove", "--id", sid, "--kind", row.kind + WOKE)
             log.line(_say(row.off, count=kept.get("count")))
-        return
-    if "skip" in on:
-        log.line(on["skip"])
         return
     every = tuning.seconds(row.every)
     now = time.time()
@@ -351,9 +514,23 @@ def _tell(agent, job, seen, row, log, turned):
         return
     kept = agent.home("alert", "get", "--id", sid, *kind)
     same = kept["found"] and kept.get("since") == on["since"]
-    if same and kept.get("count") and (not row.repeat or now - (_epoch(kept.get("written_at")) or 0.0) < every):
-        return  # 되풀이하지 않는 종류는 한 번 알렸으면 풀릴 때까지 그대로
     fields = dict(on, name=agent.name, machine=agent.machine)
+    if same and on.get("woken"):  # 같은 일에 새로 든 것이 있다 — 깨움만 더한다(부모 문턱은 그대로)
+        _wake_more(agent, sid, row, log, fields, on["woken"])
+    since_written = now - (_epoch(kept.get("written_at")) or 0.0)
+    if same and kept.get("count") and (not row.repeat or since_written < every):
+        return  # 되풀이하지 않는 종류는 한 번 알렸으면 풀릴 때까지 그대로
+    if same and row.self_first and not kept.get("count") and since_written < every:
+        return  # 깨우려다 못 깨웠다(횟수 0) — 부모에게는 그때부터 every 가 지나서
+    if row.wake and not same:  # 이 일(since)을 처음 본다 — 에이전트 자신을 한 번 깨운다
+        woke = _wake(agent, row, log, fields)
+        if on.get("woken"):
+            agent.home("alert", "put", "--id", sid, "--kind", row.kind + WOKE, "--since", on["woken"], "--count", "0")
+        if row.self_first:
+            # 부모에게는 every 가 지나도 그대로일 때부터 — 깨웠으면 첫 알림(횟수 1)으로, 못 깨웠어도 켜짐(횟수 0)으로 적는다
+            # (기록이 없으면 다음 살핌이 또 처음 본 일로 깨우려다 부모에게 영영 넘어가지 않고 notices 에도 안 보인다)
+            agent.home("alert", "put", "--id", sid, *kind, "--since", on["since"], "--count", "1" if woke else "0")
+            return
     to = row.to(agent)  # 깨졌으면 멈춘다 — _alerts 가 로그에 한 줄
     if to is None:
         log.line(_say(row.nobody, **fields))
@@ -368,6 +545,31 @@ def _tell(agent, job, seen, row, log, turned):
     count = kept["count"] + 1 if same else 1
     agent.home("alert", "put", "--id", sid, *kind, "--since", on["since"], "--count", str(count))
     log.line(_say(row.sent, parent=to["name"], count=count, **fields))
+
+
+def _wake(agent, row, log, fields):
+    """에이전트 자신에게 한 줄(row.wake) — 보냈으면 True, 못 보냈으면 로그에 한 줄과 False(다음 살핌에 다시)."""
+    try:
+        _flow().send(agent.name, _say(row.wake, **fields), ALERT_FROM, agent.machine, attach=False)
+    except Stop as stop:
+        log.line("%s — 에이전트 %s 를 깨우지 못했다(다음 살핌에 다시): %s" % (row.label, agent.name, packages.one_line(stop)))
+        return False
+    log.line("%s — 에이전트 %s 를 깨웠다" % (row.label, agent.name))
+    return True
+
+
+WOKE = "-woke"  # 깨움만 더한 기록의 종류 칸 꼬리(<kind>-woke — since 에 깨운 것들, 판정이 woken 을 줄 때만)
+
+
+def _wake_more(agent, sid, row, log, fields, woken):
+    """같은 일(since)에 새로 든 것(woken 의 낱말 가운데 앞서 깨운 적 없는 것)이 있으면 에이전트를 한 번 더 깨운다 — 부모 알림 기록은
+    건드리지 않는다(문턱·되풀이 간격이 처음부터 다시 세지 않게). 깨움을 못 보냈어도 적는다(같은 것으로 간격마다 다시 깨우지 않게)."""
+    slot = ["--kind", row.kind + WOKE]
+    got = agent.home("alert", "get", "--id", sid, *slot)
+    if got["found"] and not set(woken.split()) - set((got.get("since") or "").split()):
+        return
+    _wake(agent, row, log, fields)
+    agent.home("alert", "put", "--id", sid, *slot, "--since", woken, "--count", "0")
 
 
 def _cleared(agent, row, log, count):

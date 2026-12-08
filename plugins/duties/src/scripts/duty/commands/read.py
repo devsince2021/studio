@@ -1,8 +1,10 @@
-"""읽기 명령 — list·show. 아무것도 쓰지 않는다(STUDIO_DUTIES=0 이어도 돈다).
+"""읽기 명령 — list·show·due. 아무것도 쓰지 않는다(STUDIO_DUTIES=0 이어도 돈다).
 
 list [--all]           → {"key", "duties": [끝 빼고 — --all 이면 끝도]}
 show [--home <홈>]     → {"home", "key", "store": 이 세션의 저장 전체}
 show --every [--home]  → {"home", "agents": {이름: 저장}, "sessions": {세션 id: 저장}} (대시보드용 — 세션 밖에서도)
+due --agent <이름> [--home] → {"agent", "home", "waits": [{id, name, who, why, check_by, late_seconds, counterpart}], "open", "idle_ok"}
+                       (바깥 살핌용 — 세션 밖에서도, 저장이 없으면 빈 꼴. libs/duties.due)
 """
 import json
 import os
@@ -19,6 +21,12 @@ def _out(obj):
 
 def run(opts):
     home = store.home(getattr(opts, "home", None))
+    if opts.command == "due":
+        if not store.valid_name(opts.agent):
+            raise Stop("--agent 이름 꼴이 틀렸다: %r" % opts.agent)
+        out = {"agent": opts.agent, "home": home}
+        out.update(duties.due(store.load(home, ("agents", opts.agent)) or store.fresh(), own=(opts.agent,)))
+        return _out(out)
     if opts.command == "show" and opts.every:
         out = {"home": home}
         out.update(store.every(home))

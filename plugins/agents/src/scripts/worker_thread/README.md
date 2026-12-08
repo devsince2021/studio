@@ -45,6 +45,18 @@ JSON 배열. **앞머리 argv 뒤에 셸 한 줄을 붙여 실행하면 그 기�
 - **프리셋이 맡는 것은 열기와 닫기(와 그 둘을 돕는 읽기 — 보이는 자리·걸림·tty)뿐이다.** 터미널에 글을 쳐 넣는 명령(`orca terminal send`, `tmux send-keys` 등)은 두지 않는다. 글은 어느 터미널이든 `send`(소켓)로 보낸다.
 - 어느 프리셋을 쓸지는 부르는 쪽이 건넨다(worker-thread는 기기를 모른다).
 
+## 터미널이 멎거나 없을 때 (`alive`·`fallback`·`detached`)
+
+실행은 터미널에 매이지 않는다 — 탭은 보는 창일 뿐이다. Orca 가 멎어도(`runtime_timeout`·답 없음) 없어도 띄우기·잇기·닫기는 돈다.
+
+- **터미널 명령에 시간 한계** — 열기·닫기·목록·준비·tty 묻기 하나하나가 `AGENTS_WORKER_THREAD_TERMINAL_SECONDS`(운영 30초) 안에 끝나야 한다. 넘기면 프로세스 묶음을 끊고 실패로 본다. 다른 기기(앞머리가 `sh -c`가 아님)면 그 기기 쪽에서도 1초 늦은 한계로 끊는다(`timeout` 또는 `perl` — ssh 만 끊겨 그 기기의 명령이 남지 않게). 관리 워크트리 만들기·치우기(`worktree-create`·`worktree-remove`)는 한계가 없다 — git 작업이 커서 30초 안에 끝난다고 볼 수 없고, Orca 가 멎었을 때 걸리는 것은 그 명령을 부른 쪽뿐이다.
+- **살아 있나 먼저 묻기** — 프리셋의 `alive`(`{check, path, equals, errors, fallback}`)가 있으면 열기 전에 `check`(orca: `orca status --json`의 `result.runtime.reachable`이 참)를 `AGENTS_WORKER_THREAD_ALIVE_SECONDS`(5초) 안에 묻는다. 도구가 없거나·답이 없거나·`errors`의 글(`runtime_timeout`·`runtime_unavailable`)이 나오면 멎은 것으로 보고 그 기기의 ptyhost 자리(`$STUDIO_PTY_DIR`, 없으면 `~/.cache/studio-pty`)에 표지 `down.<프리셋>`을 남긴다 — 표지가 `AGENTS_WORKER_THREAD_DOWN_SECONDS`(120초)보다 젊으면 다시 묻지 않고 바로 죽은 것으로 본다(멎은 Orca 를 명령마다 30초씩 기다리지 않게). 여는 도중 멎은 것이 드러나도(시간 한계·실패한 답의 `errors` 글 — 종료 0 인 답은 보지 않는다: 목록에 탭 제목·화면 글이 실려 와 그 글이 보일 수 있다) 같다. 표지는 멎은 것을 새로 알았을 때만 찍는다 — 표지가 젊어 죽은 것으로 본 때 다시 찍으면 띄우기가 이어지는 동안 표지가 늘 새것이라 돌아온 Orca 로 끝내 돌아가지 않는다.
+- **fallback** — 멎은 프리셋은 `fallback` 프리셋(`detached`)으로 연다. `detached`는 플러그인의 `src/scripts/libs/ptyhost.py`(표준 라이브러리만)로 한 줄을 제 pty 에서 돌린다 — 데몬이 된 주인 프로세스가 출력을 늘 빼내(상한 있는 로그) 아무도 보지 않아도 Claude 가 출력에 막히지 않는다. 손잡이는 그 자리 폴더(`<ptyhost 자리>/<12자>`), 닫기는 `close`(남은 것이 끝나면 자리도 걷힌다), 보기는 `python3 <ptyhost.py> attach <손잡이>`(Ctrl-] 로 빠짐) — 결과 `notices`에 그 명령이 한 줄로 실린다(`notice` 글). 자식 환경에서 `CLAUDE*`·`ANTHROPIC_*`·`STUDIO_*`·`ORCA_*`와 터미널 표지(`TMUX`·`TERM_PROGRAM` 등)는 빼고 `TERM`은 `xterm-256color`, 부른 쪽이 무시로 둔 신호(`SIGPIPE` 등)는 기본으로 돌려준다. 자리에는 부팅 표지와 프로세스 시작 시각을 적어, 재부팅 뒤 남은 자리의 pid 가 남의 것이면 죽은 것으로 보고 신호를 보내지 않는다(`prune`으로 걷고, `open`도 열기 전에 오래된 죽은 자리를 걷는다). 다른 기기에서는 이 기기의 플러그인 경로가 없을 수 있어 그 기기의 ptyhost 자리 아래 `bin/ptyhost-<글 해시>.py`에 사본을 놓고(없을 때만) 그 경로로 부른다(`notices`의 attach 명령도 그 경로).
+- **돌아가기** — `detached`에는 `back: "orca"`가 있어 `--terminal detached`로 콕 집어 열라고 해도 Orca 가 살아 있으면 Orca 탭으로 연다(의도 — `detached`는 멎은 동안의 대신이지 고르는 터미널이 아니다. 멎었던 동안 연 것만 분리된 채로 남는다).
+- **늦은 탭이 둘째를 띄우지 않게** — 멎은 Orca 가 시간 한계 뒤에 탭을 늦게 열어도 같은 것이 둘 돌지 않는다. 띄움 스크립트를 놓을 때마다 새 주인 표(nonce)를 자리의 `owner`에 적고 탭의 한 줄에 인자로 준다(`sh <자리>/launch.sh <표>`). 띄움 스크립트는 시작할 때·기다리는 고리마다·토큰을 본 뒤 `owner`가 제 표가 아니면 끝난다 — 다시 놓은 뒤 늦게 뜬 옛 탭은 먼저 돌고 있었어도 새 주인에게 자리를 넘긴다. 같은 표로 둘이 돌면(같은 한 줄을 두 번) pid 파일의 산 것이 이긴다.
+- **닫기** — 멎은 터미널의 탭은 닫기를 부르지 않고(멎은 명령을 기다리지 않게) `notices`에 "터미널이 응답하지 않아 탭 … 을 닫지 않았다 — 터미널이 돌아오면 손으로 닫는다"로 알린다. 실행(띄움 스크립트·Claude)은 그와 상관없이 끝낸다.
+- **resume** — 기다리던 탭의 터미널이 멎었으면(`alive` 거짓, `fallback`이 있는 프리셋) 그 탭에서 잇지 않고 새 탭(`detached`)으로 바꿔 끼운다(`replaced_reason: "down"`). 옛 띄움 스크립트는 끝내고 옛 탭은 위 닫기처럼 알린다.
+
 ## 닻 (탭을 걸 자리)
 
 Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 올린다. `git worktree`로만 만든 작업 경로는 그 저장소의 바깥 작업 경로 보이기(`externalWorktreeVisibility`)가 `hide`이면 사이드바에 없다 — 그 자리를 `path:`로 주어 탭을 열면 Orca는 탭을 열어 그 자리에 걸지만(`orphaned: false`, `worktreePath`가 그 자리) 사이드바 어디에도 보이지 않는다(실제 확인. 결함 보고에서는 그런 탭이 `orphaned: true`로 보였다 — 어느 쪽이든 "보이지 않음"으로 본다). 그래서 탭은 **닻** — 사이드바에 보이는 워크트리의 꼭대기 — 아래에 열고, 그 안에서 작업 폴더로 들어가 띄운다.
@@ -172,6 +184,10 @@ Claude에 SIGTERM을 보내 곱게 끝내고 끝날 때까지(최대 30초) 기�
 |---|---|---|
 | `AGENTS_WORKER_THREAD_POLL_SECONDS` | 조절 값 — 띄움 스크립트가 토큰 파일을 살피는 간격(띄움 스크립트를 놓을 때 박아 넣는다) | 운영 1, 시험 0.05 |
 | `AGENTS_WORKER_THREAD_ATTACH_SECONDS` · `_ATTACH_STEP_SECONDS` | 조절 값 — 연 탭이 터미널 목록에 나타나길 기다림(한계·간격) | 운영 3·0.3, 시험 1.5·0.05 |
+| `AGENTS_WORKER_THREAD_TERMINAL_SECONDS` | 조절 값 — 터미널 명령 하나의 시간 한계 | 운영 30, 시험 3 |
+| `AGENTS_WORKER_THREAD_ALIVE_SECONDS` | 조절 값 — 터미널이 살아 있나 묻기 한 번의 한계 | 운영 5, 시험 1 |
+| `AGENTS_WORKER_THREAD_DOWN_SECONDS` | 조절 값 — 멎음 표지가 살아 있는 동안(다시 묻지 않음) | 운영 120, 시험 60 |
+| `STUDIO_PTY_DIR` | 분리된 pty 자리·멎음 표지의 뿌리(시험이 임시 자리로 바꾼다) | 없으면 `~/.cache/studio-pty` |
 | `AGENTS_WORKER_THREAD_TAKE_SECONDS` · `_TAKE_STEP_SECONDS` | 조절 값 — 기다리는 띄움 스크립트가 토큰을 집어 가길 기다림 | 운영 5·0.2, 시험 2·0.05 |
 | `AGENTS_WORKER_THREAD_END_SECONDS` · `_END_STEP_SECONDS` | 조절 값 — close·stop --close-tab 이 띄움 스크립트가 끝나길 기다림 | 운영 5·0.2, 시험 2·0.05 |
 | `AGENTS_WORKER_THREAD_TERMINATE_SECONDS` · `_TERMINATE_STEP_SECONDS` | 조절 값 — stop 이 SIGTERM 뒤 Claude 가 끝나길 기다림 | 운영 30·0.5, 시험 5·0.05 |

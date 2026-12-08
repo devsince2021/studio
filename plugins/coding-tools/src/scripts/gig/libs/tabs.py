@@ -8,19 +8,145 @@ tty: 손잡이로 그 탭의 tty 를 묻는 argv({handle}) 또는 null — 표�
 prepare: {"check": argv, "register": [argv, …], "notice": 글} 또는 null — 그 저장소에서 탭을 열 수 있게 하는 단계(orca 는 등록된
 저장소에서만 탭을 연다). {root} 는 본 저장소 자리(준 자리가 든 git 저장소의 본 작업 경로 — 긱 작업 경로를 주어도 본 저장소).
 check 가 종료 0 이면 이미 준비됨 — 아무것도 안 한다(이미 등록된 저장소의 설정을 바꾸지 않는다). 아니면 register 를 차례로 돌리고
-notice 를 알린다. 하나라도 실패하면 멈춘다(탭을 열기 전에)."""
+notice 를 알린다. 하나라도 실패하면 멈춘다(탭을 열기 전에).
+
+터미널 명령은 모두 시간 한계(CODING_TOOLS_GIG_TERMINAL_SECONDS) 안에서 돈다 — 넘기면 프로세스 묶음째 끊는다(멎은 터미널이 긱
+띄우기·닫기를 붙잡지 않게).
+
+alive: {"check": argv, "path": [JSON 길], "equals": 값, "errors": [글, …], "fallback": 프리셋 이름} 또는 없음 — 그 터미널이
+살아 있는지 묻는 법(짧은 한계 CODING_TOOLS_GIG_ALIVE_SECONDS). 탭을 열 차례(prepare·open_tab)에 죽었거나, 여는 명령이 시간
+한계를 넘기거나 실패(종료 0 아님)한 출력에 errors 의 글(orca: runtime_timeout·runtime_unavailable)이 있으면 fallback(detached —
+분리된 pty)으로 연다(성공한 출력은 보지 않는다). 멎은 것을 새로 알았을 때만 ptyhost 자리에 down.<이름> 표지를 남겨
+CODING_TOOLS_GIG_DOWN_SECONDS 동안은 묻지 않고 죽은 것으로 본다(표지가 새것이라 죽은 것으로 본 때는 다시 찍지 않는다).
+닫기는 기록된 프리셋 그대로 하되, 그 터미널이 죽었으면 부르지 않고 알린다.
+back: 이 프리셋으로 열 차례에 그 이름의 프리셋이 살아 있으면 그쪽으로 연다(detached → orca).
+notice: 이 프리셋으로 연 뒤 알릴 글({handle}). {ptyhost} 는 읽을 때 이 플러그인의 src/scripts/libs/ptyhost.py 절대 경로로 바뀐다."""
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
+import uuid
 
 from libs import tuning
 from libs.errors import Stop
-from libs import paths
+from libs import at, paths, ptyhost
 
 ENV = "CODING_TOOLS_GIG_TERMINALS_FILE"
 KEYS = ("tool", "open", "handle", "close", "gone")
+PTYHOST = os.path.join(paths.SRC, "scripts", "libs", "ptyhost.py")
+TERMINAL = "CODING_TOOLS_GIG_TERMINAL_SECONDS"
+ALIVE = "CODING_TOOLS_GIG_ALIVE_SECONDS"
+DOWN = "CODING_TOOLS_GIG_DOWN_SECONDS"
+TIMED_OUT = 124
+TIMEOUT_MARK = "runner_timeout"
+
+
+class Down(Stop):
+    """터미널이 멎었다(시간 한계를 넘김·멎음 글) — 프리셋에 fallback 이 있으면 그리로 넘어간다."""
+
+
+def _filled(value):
+    if isinstance(value, str):
+        return value.replace("{ptyhost}", PTYHOST)
+    if isinstance(value, list):
+        return [_filled(v) for v in value]
+    if isinstance(value, dict):
+        return dict((k, _filled(v)) for k, v in value.items())
+    return value
+
+
+def _run(argv, seconds=None):
+    """(종료 코드, 표준 출력, 표준 오류) — seconds(기본 TERMINAL) 안에 끝나지 않으면 프로세스 묶음째 끊고(libs.at) TIMED_OUT."""
+    seconds = tuning.seconds(TERMINAL) if seconds is None else seconds
+    try:
+        done = at.LOCAL.run(argv, timeout=seconds)
+    except Stop as stop:
+        if "시간 한계" in str(stop):
+            return TIMED_OUT, "", "%s: %s" % (TIMEOUT_MARK, stop)
+        return 127, "", str(stop)
+    return done.returncode, done.stdout, done.stderr
+
+
+def is_down(p, code, out, err):
+    """그 결과가 터미널이 멎었다는 뜻인가 — 시간 한계로 끊었거나(TIMED_OUT 와 TIMEOUT_MARK — 명령 자신의 종료 124 와 가른다),
+    실패(종료 0 아님)한 출력에 alive.errors 의 글. 성공한 출력은 보지 않는다(목록·화면 읽기에 탭 화면 글이 실려 올 수 있다)."""
+    how = p.get("alive")
+    if not how or code == 0:
+        return False
+    if code == TIMED_OUT and TIMEOUT_MARK in (err or ""):
+        return True
+    return any(word in (out or "") + (err or "") for word in how.get("errors") or [])
+
+
+def can_fall(p):
+    return bool((p.get("alive") or {}).get("fallback"))
+
+
+def _down_file(name):
+    return os.path.join(ptyhost.root(), "down." + name)
+
+
+def mark_down(name):
+    try:
+        os.makedirs(ptyhost.root(), mode=0o700, exist_ok=True)
+        open(_down_file(name), "w").close()
+    except OSError:
+        pass
+
+
+def alive(name, p):
+    """그 프리셋의 터미널이 살아 있나. alive 가 없으면 참. 도구가 없거나·멎음 표지가 DOWN 초 안이거나·check 가 ALIVE 초 안에
+    답하지 않거나 답이 equals 가 아니면 거짓. 표지는 check 로 멎은 것을 새로 알았을 때만 남긴다(도구 없음·표지 새것은 남기지 않는다)."""
+    how = p.get("alive")
+    if not how:
+        return True
+    if shutil.which(p["tool"]) is None:
+        return False
+    f = _down_file(name)
+    if os.path.isfile(f) and time.time() - os.path.getmtime(f) < tuning.seconds(DOWN):
+        return False
+    code, out, _ = _run(how["check"], tuning.seconds(ALIVE))
+    found = None
+    if code == 0:
+        try:
+            found = json.loads(out)
+            for key in how.get("path") or []:
+                found = found[key]
+        except (ValueError, KeyError, TypeError, IndexError):
+            found = None
+    ok = code == 0 and found == how.get("equals", True)
+    if not ok:
+        mark_down(name)
+    return ok
+
+
+def fall(name, p, why, mark=True):
+    """멎은 터미널(name)의 fallback 프리셋으로 — (이름, 프리셋, 알림). mark 면 표지를 남긴다 — 터미널 명령에서 멎은 것을 새로
+    알았을 때(Down). alive 가 거짓이라 넘어갈 때(pick)는 남기지 않는다 — alive 가 이미 남겼거나 표지가 새것이라 거짓이었다.
+    다시 찍으면 띄우기가 이어지는 동안 표지가 늘 새것이라 돌아온 터미널을 다시 묻지 않는다."""
+    if mark:
+        mark_down(name)
+    other, found = preset(p["alive"]["fallback"])
+    return other, found, ["터미널 %s 가 %s — %s 로 연다(그 터미널 없이 돈다)" % (name, why, other)]
+
+
+def pick(name):
+    """탭을 열 차례의 프리셋: (이름, 프리셋, 알림). 죽은 터미널이면 그 fallback, back 이 살아 있으면 그쪽, 아니면 그대로."""
+    name, p = preset(name)
+    if can_fall(p) and not alive(name, p):
+        return fall(name, p, "응답하지 않는다", mark=False)
+    if p.get("back"):
+        other, found = preset(p["back"])
+        if alive(other, found):
+            return other, found, []
+    return name, p, []
+
+
+def notice(p, handle):
+    text = p.get("notice")
+    return [fill([text], handle=handle)[0]] if text else []
 
 
 def preset(name):
@@ -33,7 +159,7 @@ def preset(name):
     missing = [k for k in KEYS if k not in found]
     if missing:
         raise Stop("터미널 프리셋 %s 에 빠진 열쇠: %s" % (name, ", ".join(missing)))
-    return name, found
+    return name, _filled(found)
 
 
 def fill(argv, **values):
@@ -58,77 +184,126 @@ def main_root(path):
 
 def prepare(name, path):
     """그 저장소에서 탭을 열 수 있게 준비한다(프리셋의 prepare). 돌려주는 것: {terminal, root, prepared, notices} —
-    prepared 는 none(준비 단계가 없는 프리셋)·present(이미 됨)·registered(이번에 함). 실패하면 멈춘다."""
-    name, p = preset(name)
+    prepared 는 none(준비 단계가 없는 프리셋)·present(이미 됨)·registered(이번에 함). 터미널이 멎었으면(alive) fallback
+    프리셋으로 넘어가 그 준비를 돈다(terminal 이 바뀐다 — 부르는 쪽은 그 이름으로 연다). 실패하면 멈춘다."""
+    name, p, notes = pick(name)
+    try:
+        return _prepare(name, p, path, notes)
+    except Down as down:
+        name, p, more = fall(name, p, "멎었다(%s)" % str(down)[:200])
+        return _prepare(name, p, path, notes + more)
+
+
+def _prepare(name, p, path, notes):
     steps = p.get("prepare")
     if not steps:
-        return {"terminal": name, "root": None, "prepared": "none", "notices": []}
+        return {"terminal": name, "root": None, "prepared": "none", "notices": notes}
     if shutil.which(p["tool"]) is None:
         raise Stop("이 기기에는 %s 가 없다" % p["tool"])
     root = main_root(path)
-    done = subprocess.run(fill(steps["check"], root=root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True)
-    if done.returncode == 0:
-        return {"terminal": name, "root": root, "prepared": "present", "notices": []}
+    code, out, err = _run(fill(steps["check"], root=root))
+    if is_down(p, code, out, err):
+        raise Down(err.strip() or out.strip())
+    if code == 0:
+        return {"terminal": name, "root": root, "prepared": "present", "notices": notes}
     for argv in steps.get("register") or []:
-        done = subprocess.run(fill(argv, root=root), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True)
-        if done.returncode != 0:
+        code, out, err = _run(fill(argv, root=root))
+        if is_down(p, code, out, err):
+            raise Down(err.strip() or out.strip())
+        if code != 0:
             raise Stop("탭을 열 수 있게 준비하지 못했다(%s, %s, 종료 코드 %d): %s"
-                       % (name, root, done.returncode, (done.stderr.strip() or done.stdout.strip())[:500]))
+                       % (name, root, code, (err.strip() or out.strip())[:500]))
     text = steps.get("notice")
     return {"terminal": name, "root": root, "prepared": "registered",
-            "notices": [fill([text], root=root)[0]] if text else []}
+            "notices": notes + ([fill([text], root=root)[0]] if text else [])}
 
 
-def open_tab(name, folder, title, command):
-    """탭을 연다. 프리셋의 retry 글(orca: selector_not_found — 새로 만든 작업 경로를 터미널 쪽이 아직 모름)로 실패하면
+def open_tab(name, folder, title, command, once=None):
+    """탭을 연다: (프리셋 이름, 손잡이, 알림). 열 프리셋은 pick 으로 고른다(멎은 터미널이면 fallback, back 이 살아 있으면 그쪽).
+    여는 명령이 시간 한계를 넘기거나 멎음 글을 내면 fallback 으로 다시 연다. once(한 줄의 한 번 잠금 칸 — launch.command_line)를
+    주면 다시 열기 전에 그 칸을 이쪽이 먼저 잡는다 — 멎은 터미널 쪽에 늦게 뜬 탭은 잡힌 칸을 보고 끝나고, 다시 여는 탭은 새 칸으로
+    돈다(늦은 탭이 이겨 기록되지 않은 탭에서 긱이 도는 일이 없게). 칸을 이미 남이 잡았으면 멎은 쪽 탭이 이미 긱을 띄운 것이라
+    다시 열지 않고 멈춘다.
+    프리셋의 retry 글(orca: selector_not_found — 새로 만든 작업 경로를 터미널 쪽이 아직 모름)로 실패하면
     조절 값 CODING_TOOLS_GIG_OPEN_RETRY_SECONDS 까지 CODING_TOOLS_GIG_OPEN_RETRY_STEP_SECONDS 간격으로 다시 시도한다(다른 실패는 다시 시도하지
     않는다). 그래도 안 되면 "아직 모른다 — 다시 부르면 이어 연다"를 까닭에 적고 멈춘다(실패한 열기는 탭을 남기지 않는다)."""
-    name, p = preset(name)
+    name, p, notes = pick(name)
+    try:
+        handle = _open(name, p, folder, title, command)
+    except Down as down:
+        name, p, more = fall(name, p, "멎었다(%s)" % str(down)[:200])
+        notes = notes + more
+        command = _reclaim(once, command)
+        handle = _open(name, p, folder, title, command)
+    return name, handle, notes + notice(p, handle)
+
+
+def _reclaim(once, command):
+    """다시 열 한 줄 — 옛 한 번 잠금 칸(once)을 이쪽이 잡고 한 줄의 칸을 새 칸으로 바꾼다. once 가 없으면 그대로."""
+    if not once:
+        return command
+    try:
+        os.mkdir(once)
+    except FileExistsError:
+        raise Stop("멎은 터미널 쪽 탭이 이미 긱을 띄웠다(한 번 잠금 %s 이 잡혔다) — 다시 열지 않는다. 그 터미널이 돌아오면 그 탭을 본다"
+                   % once)
+    fresh = os.path.join(os.path.dirname(once), uuid.uuid4().hex)
+    quoted = shlex.quote(once)
+    if command.count(quoted) != 1:
+        raise Stop("한 줄에서 한 번 잠금 칸을 찾지 못했다: %s" % once)
+    return command.replace(quoted, shlex.quote(fresh))
+
+
+def _open(name, p, folder, title, command):
     if shutil.which(p["tool"]) is None:
+        if can_fall(p):
+            raise Down("이 기기에는 %s 가 없다" % p["tool"])
         raise Stop("이 기기에는 %s 가 없다" % p["tool"])
     argv = fill(p["open"], folder=folder, title=title, command=command)
     tries = tuning.tries("CODING_TOOLS_GIG_OPEN_RETRY_SECONDS", "CODING_TOOLS_GIG_OPEN_RETRY_STEP_SECONDS") if p.get("retry") else 0
     attempts = 1
     while True:
-        done = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
-        if done.returncode == 0 or attempts > tries or p["retry"] not in (done.stdout + done.stderr):
+        code, out, err = _run(argv)
+        if is_down(p, code, out, err):
+            raise Down((err.strip() or out.strip())[:300])
+        if code == 0 or attempts > tries or p["retry"] not in (out + err):
             break
         attempts += 1
         time.sleep(tuning.seconds("CODING_TOOLS_GIG_OPEN_RETRY_STEP_SECONDS"))
-    if done.returncode != 0:
-        output = (done.stderr.strip() or done.stdout.strip())[:500]
-        if p.get("retry") and p["retry"] in (done.stdout + done.stderr):
+    if code != 0:
+        output = (err.strip() or out.strip())[:500]
+        if p.get("retry") and p["retry"] in (out + err):
             raise Stop("%s 로 탭을 열지 못했다 — 터미널이 그 작업 경로(%s)를 아직 모른다(출력에 '%s', %g초 동안 %d번 시도). "
                        "탭은 남지 않았다 — 조금 뒤 같은 띄우기를 다시 부르면 이어 연다(coding-job 이면 같은 명령): %s"
                        % (name, folder, p["retry"], tuning.seconds("CODING_TOOLS_GIG_OPEN_RETRY_SECONDS"), attempts, output))
-        raise Stop("%s 로 탭을 열지 못했다(종료 코드 %d, %d번 시도): %s" % (name, done.returncode, attempts, output))
+        raise Stop("%s 로 탭을 열지 못했다(종료 코드 %d, %d번 시도): %s" % (name, code, attempts, output))
     how = p["handle"]
     handle = None
     if how.get("from") == "stdout":
-        handle = done.stdout.strip()
+        handle = out.strip()
     else:
         try:
-            handle = json.loads(done.stdout)
+            handle = json.loads(out)
             for key in how["path"]:
                 handle = handle[key]
         except (ValueError, KeyError, TypeError, IndexError):
             handle = None
     if not isinstance(handle, str) or not handle:
-        raise Stop("탭 손잡이를 얻지 못했다(탭은 떴을 수 있다): %s" % done.stdout.strip()[:500])
-    return name, handle
+        raise Stop("탭 손잡이를 얻지 못했다(탭은 떴을 수 있다): %s" % out.strip()[:500])
+    return handle
 
 
 def close_tab(name, handle):
+    """기록된 프리셋으로 닫는다. 그 터미널이 멎었으면(alive) 부르지 않고 멈춘다 — 부르는 쪽이 알림으로 돌린다."""
     name, p = preset(name)
-    done = subprocess.run(fill(p["close"], handle=handle), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True)
-    if done.returncode == 0:
+    if can_fall(p) and not alive(name, p):
+        raise Stop("터미널 %s 가 응답하지 않아 탭 %s 을 닫지 않았다 — 터미널이 돌아오면 손으로 닫는다" % (name, handle))
+    code, out, err = _run(fill(p["close"], handle=handle))
+    if code == 0:
         return {"terminal": name, "handle": handle, "closed": True, "gone": False}
-    if p.get("gone") and p["gone"] in (done.stdout + done.stderr):
+    if p.get("gone") and p["gone"] in (out + err):
         return {"terminal": name, "handle": handle, "closed": True, "gone": True}
-    raise Stop("탭을 닫지 못했다: %s" % (done.stderr.strip() or done.stdout.strip())[:500])
+    raise Stop("탭을 닫지 못했다: %s" % (err.strip() or out.strip())[:500])
 
 
 # ── 탭에 셸만 남았나(닫기 전 확인) ─────────────────────────────────────────
@@ -187,12 +362,10 @@ def ask_tty(name, handle):
     argv = p.get("tty")
     if not argv:
         return None, None
-    done = subprocess.run(fill(argv, handle=handle), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True)
-    if done.returncode != 0:
-        return None, "탭의 tty 를 묻지 못했다(종료 코드 %d): %s" % (done.returncode,
-                                                         (done.stderr.strip() or done.stdout.strip())[:200])
-    first = (done.stdout.strip().splitlines() or [""])[0].strip()
+    code, out, err = _run(fill(argv, handle=handle))
+    if code != 0:
+        return None, "탭의 tty 를 묻지 못했다(종료 코드 %d): %s" % (code, (err.strip() or out.strip())[:200])
+    first = (out.strip().splitlines() or [""])[0].strip()
     if not first:
         return "", None
     if not first.startswith("/dev/"):
@@ -251,8 +424,7 @@ def read_tab(name, handle):
     name, p = preset(name)
     if not p.get("read"):
         return None
-    done = subprocess.run(fill(p["read"], handle=handle), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True)
-    if done.returncode != 0:
+    code, out, _ = _run(fill(p["read"], handle=handle))
+    if code != 0:
         return None
-    return done.stdout
+    return out

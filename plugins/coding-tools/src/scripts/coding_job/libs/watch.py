@@ -222,7 +222,7 @@ class Memo(object):
         self.turn = None
         self.turn_at = 0.0
         self.tip, self.tip_since = None, time.time()
-        self.answered = None  # 마지막으로 본 답한 ask — 바뀌면(리드가 답함) 커밋 없음 시계를 다시 센다
+        self.answered = (None, None)  # 마지막으로 본 (답한 ask, 검증 실패 뒤 보낸 check) — 바뀌면(리드가 보냄) 커밋 없음 시계를 다시 센다
         self.talk = {}  # 역할 → (대화 기록 크기, 그 크기가 된 때)
         self.cond, self.cond_since, self.sent_at = None, None, None
         self.pending = None  # 리드 세션이 없어 아직 못 보낸 글
@@ -394,8 +394,9 @@ def tick(fl, record, memo, now):
     tip = facts.get("tip")
     if tip != memo.tip:
         memo.tip, memo.tip_since = tip, now
-    if record.get("answered_ask") != memo.answered:  # 답한 뒤 긱이 다시 일한다 — 물음 동안 흐른 시간을 긱 탓으로 세지 않는다
-        memo.answered, memo.tip_since = record.get("answered_ask"), now
+    sent = (record.get("answered_ask"), record.get("fix_sent"))
+    if sent != memo.answered:  # 답한(고치라고 보낸) 뒤 긱이 다시 일한다 — 리드 차례 동안 흐른 시간을 긱 탓으로 세지 않는다
+        memo.answered, memo.tip_since = sent, now
     for role in ("work", "review"):
         size = (facts.get("transcript") or {}).get(role)
         if size is None:
@@ -405,7 +406,8 @@ def tick(fl, record, memo, now):
     verify = (facts.get("verify") or {}).get("state")
     steps = facts.get("steps") or []
     key = (tip, facts.get("work"), facts.get("review"), verify, facts.get("rebase"),
-           steps[-1]["sha"] if steps else None, record.get("answered_ask"))  # 답한 ask(send)도 차례를 바꾼다
+           steps[-1]["sha"] if steps else None, record.get("answered_ask"),
+           record.get("fix_sent"))  # 답한 ask·검증 실패 뒤 보낸 글(send)도 차례를 바꾼다
     if key != memo.key or memo.turn is None:
         found = packages.call("guard", "turns", rules=place.RULES, worktree=fl.lead_worktree, flow=fl.name)["coding_jobs"]
         memo.turn = found[0] if found else None

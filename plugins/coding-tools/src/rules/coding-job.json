@@ -73,7 +73,7 @@
     "rebase-work": "리베이스 충돌 — 긱 차례(긱이 푸는 중)",
     "rebase-stuck": "긱이 리베이스 충돌을 못 풀었다 — 리드가 본다(긱이 보낸 글, 긱 작업 경로의 git status)",
     "verify-passed": "coding-job pass {flow} — 검증 통과(종료 코드 0)",
-    "verify-failed": "검증 실패(종료 코드 {code}) — 로그 {log} 를 보고 긱에게 고치게 할지 정한다",
+    "verify-failed": "검증 실패(종료 코드 {code}) — 로그 {log} 를 보고 긱에게 고치게 할지 정한다(고치게 하려면 coding-job send {flow} \"<글>\" — 보내면 긱의 다음 커밋까지 긱 차례)",
     "verify-dead": "검증이 끝나기 전에 죽었다(로그 {log}) — coding-job check {flow} --again"
   },
   "records": ["requirements.md", "plan.md", "plan-review.md", "review.md", "retro.md",

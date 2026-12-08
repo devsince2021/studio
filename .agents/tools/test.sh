@@ -6,7 +6,7 @@
 #                                      검사(불러 보기·스킬 수·구조 검사·validate)는 늘 함께. 돌 시험이 없으면 공통 검사만
 #   sh .agents/tools/test.sh full            전체 검사 — 인자 없는 실행과 같다
 #   sh .agents/tools/test.sh                 전체 검사(기본) — 모든 패키지 + 이 저장소 훅 시험(.claude/hooks/tests)
-#   sh .agents/tools/test.sh coding-tools    한 플러그인의 패키지들(place·agents·tasks·coding-tools·runbook·duties·codex)
+#   sh .agents/tools/test.sh coding-tools    한 플러그인의 패키지들(place·agents·tasks·coding-tools·runbook·duties·codex·branding-tools)
 #   sh .agents/tools/test.sh coding-tools/guard  한 패키지(부르는 이름 coding-tools/coding-job 도 폴더 이름 coding-tools/coding_job 도
 #                                      받는다 — test/scripts/<폴더>, 하이픈은 밑줄로, inspect 는 inspect_), coding-tools/libs 는 그 플러그인 공용 자리
 #   sh .agents/tools/test.sh agents/agent:move  묶음 하나 — 묶음 표(시험 폴더의 groups.json)가 있는 폴더의 시험 파일 test_<묶음>.py
@@ -15,7 +15,7 @@
 #   sh .agents/tools/test.sh kit/<이름>      저장소 도구 시험 하나(structure·bundle_hooks·publish·import_check·test_sh)
 #   sh .agents/tools/test.sh kit             저장소 도구 시험만(.agents/tools/tests/structure — 구조 검사, .agents/tools/tests/bundle_hooks — runbook 훅 묶기, …/publish — 공개판 내보내기, …/import_check·test_sh — 최신판 불러 보기·이 입구의 판 나눔)
 #   --list                             돌 시험 폴더·파일만 한 줄에 하나 보이고 끝낸다(돌리지 않는다 — impact 가 고른 범위 보기)
-#   --no-validate                      끝의 claude plugin validate(저장소와 플러그인 일곱)를 끈다
+#   --no-validate                      끝의 claude plugin validate(저장소와 플러그인 여덟)를 끈다
 #   --serial                           동시 실행 없이 패키지마다 unittest discover 로 차례로(옛 방식)
 #   --both                             전체 시험을 최신 python3 으로도 한 판 더(옛 두 판 실행 — 최소 판을 올리거나 최신판에서만
 #                                      나는 실패를 좇을 때). 불러 보기는 그대로 돈다
@@ -50,7 +50,7 @@ here=$(dirname "$0")
 ROOT=$(git -C "$here" rev-parse --show-toplevel) || exit 2
 FULL_PYTHON=/usr/bin/python3  # 전체 시험 — 맥 기본 3.9(지원하는 가장 낮은 판)
 LATEST_PYTHON=python3         # 불러 보기만(import_check.py) — --both 면 전체 시험도
-SKILL_COUNT=11  # place: machines·settings, agents: agent·agent-auth·settings, tasks: task, coding-tools: coding-job, runbook: open-flow-from-task·keep-task-in-step-with-flow, duties: duty, codex: codex
+SKILL_COUNT=12  # place: machines·settings, agents: agent·agent-auth·settings, tasks: task, coding-tools: coding-job, runbook: open-flow-from-task·keep-task-in-step-with-flow, duties: duty, codex: codex, branding-tools: foundation-job
 HOOK_TESTS="$ROOT/.claude/hooks/tests"
 INSTALL_TESTS="$ROOT/.agents/tools/tests/install"  # 모음 꼭대기 install.sh 의 시험(가짜 claude)
 KIT_TESTS="$ROOT/.agents/tools/tests/structure $ROOT/.agents/tools/tests/bundle_hooks $ROOT/.agents/tools/tests/publish $ROOT/.agents/tools/tests/import_check $ROOT/.agents/tools/tests/test_sh"  # 저장소 도구 시험(구조 검사·runbook 훅 묶기·공개판 내보내기·불러 보기·test.sh 판 나눔)
@@ -204,7 +204,7 @@ if [ "$mode" = impact ]; then
 fi
 if [ -z "$targets" ]; then
   common=1
-  for p in place agents tasks coding-tools runbook duties codex; do dirs_for "$p" >>"$LIST"; done
+  for p in place agents tasks coding-tools runbook duties codex branding-tools; do dirs_for "$p" >>"$LIST"; done
   dirs_for hooks >>"$LIST"
   dirs_for install >>"$LIST"
   dirs_for kit >>"$LIST"
@@ -407,7 +407,7 @@ fi
 
 if [ "$validate" = 1 ]; then
   if command -v claude >/dev/null 2>&1; then
-    for target in "$ROOT" "$ROOT/plugins/place" "$ROOT/plugins/agents" "$ROOT/plugins/tasks" "$ROOT/plugins/coding-tools" "$ROOT/plugins/runbook" "$ROOT/plugins/duties" "$ROOT/plugins/codex"; do
+    for target in "$ROOT" "$ROOT/plugins/place" "$ROOT/plugins/agents" "$ROOT/plugins/tasks" "$ROOT/plugins/coding-tools" "$ROOT/plugins/runbook" "$ROOT/plugins/duties" "$ROOT/plugins/codex" "$ROOT/plugins/branding-tools"; do
       shown=${target#"$ROOT"}
       shown=${shown#/}
       if claude plugin validate "$target" >"$LOGS/validate.log" 2>&1; then

@@ -502,5 +502,103 @@ class AtRemoteLimitTest(unittest.TestCase):
                 self.assertNotEqual(done.returncode, 0)
 
 
+
+
+class PtyHostTest(unittest.TestCase):
+    """분리된 pty(ptyhost) — 명령에 신호·환경이 새지 않고, 남은 자리의 pid 가 남의 것이면 신호를 보내지 않고, 끝난 뒤 비우기에 상한."""
+    HOST = os.path.join(LIBS, "ptyhost.py")
+
+    def setUp(self):
+        self.top = os.path.realpath(tempfile.mkdtemp(prefix="pty-"))
+        self.addCleanup(shutil.rmtree, self.top, True)
+        self.root = os.path.join(self.top, "pty")
+        self.env = dict(os.environ, STUDIO_PTY_DIR=self.root, ORCA_TERMINAL_HANDLE="term-x", TMUX="/tmp/t,1,0",
+                        TERM_PROGRAM="Orca", TERM="dumb")
+
+    def host(self, *args):
+        return subprocess.run([sys.executable, self.HOST] + list(args), env=self.env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, timeout=30)
+
+    def open(self, command):
+        done = self.host("open", "--cwd", self.top, "--title", "t", "--command", command)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        handle = done.stdout.strip()
+        self.addCleanup(self.host, "close", handle)
+        return handle
+
+    def test_command_gets_default_signals_and_a_clean_environment(self):
+        out = os.path.join(self.top, "out")
+        probe = ("import os; print(os.environ.get('TERM'), "
+                 "[k for k in os.environ if k.startswith('ORCA_') or k in ('TMUX', 'TERM_PROGRAM')])")
+        # 파이썬은 제가 SIGPIPE 를 무시로 두므로 셸로 본다 — 무시가 물려갔으면 sh 는 그 신호를 받고도 산다
+        self.open("%s -c %s > %s; sh -c 'kill -PIPE $$; echo survived' >> %s; echo done >> %s"
+                  % (sys.executable, shlex_quote(probe), out, out, out))
+        end = time.time() + 10
+        while time.time() < end and "done" not in (open(out).read() if os.path.exists(out) else ""):
+            time.sleep(0.05)
+        self.assertEqual(open(out).read().splitlines(), ["xterm-256color []", "done"])
+
+    def stale(self, **files):
+        handle = os.path.join(self.root, "abcdef012345")
+        os.makedirs(handle)
+        values = dict(pid=str(os.getpid()), child=str(os.getpid()), stamp="Thu Jan  1 00:00:00 2001",
+                      childstamp="Thu Jan  1 00:00:00 2001", title="old")
+        values.update(files)
+        for name, value in values.items():
+            with open(os.path.join(handle, name), "w") as f:
+                f.write(value + "\n")
+        return handle
+
+    def test_a_left_place_whose_pid_now_belongs_to_another_process_is_dead(self):
+        # 재부팅 뒤 남은 자리 — 적은 pid(여기서는 이 시험 프로세스)가 살아 있어도 시작 시각이 다르면 죽은 것, 신호도 없다
+        handle = self.stale()
+        listed = self.host("list")
+        self.assertIn("\tdead\t", listed.stdout)
+        self.assertEqual(self.host("tty", handle).stdout, "\n")
+        done = self.host("close", handle)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("pty_gone", done.stdout)
+        self.assertFalse(os.path.exists(os.path.join(handle, "pid")))
+
+    def test_another_boot_is_dead_and_prune_sweeps_it(self):
+        handle = self.stale(boot="other-boot", stamp="", childstamp="")
+        done = self.host("prune")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("pruned " + handle, done.stdout)
+        self.assertFalse(os.path.exists(os.path.join(handle, "pid")))
+
+    def test_boot_mark_does_not_follow_the_wall_clock(self):
+        # 시계를 맞추면 옮겨지는 kern.boottime·리눅스 lstart 로 산 호스트를 죽은 것으로 보지 않는다
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("ptyhost_mark", self.HOST)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        boot = mod._boot()
+        if sys.platform == "darwin":
+            want = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], stdout=subprocess.PIPE,
+                                  universal_newlines=True).stdout.strip()
+            self.assertEqual(boot, want)
+            self.assertNotIn("sec =", boot)
+        started = mod._started(os.getpid())
+        self.assertTrue(started)
+        if os.path.exists("/proc/self/stat"):
+            self.assertTrue(started.isdigit())
+        handle = self.open("sleep 30")
+        self.assertEqual(open(os.path.join(handle, "boot")).read().strip(), boot)
+
+    def test_drain_after_the_command_ends_is_bounded(self):
+        # 명령은 끝났는데 손자가 pty 를 쥐고 계속 쓴다 — 호스트는 상한 뒤 끝내고 자리를 걷는다
+        handle = self.open("(i=0; while [ $i -lt 3000 ] && echo x; do i=$((i+1)); sleep 0.005; done) & sleep 0.2; exit 0")
+        end = time.time() + 15
+        while time.time() < end and os.path.exists(os.path.join(handle, "pid")):
+            time.sleep(0.1)
+        self.assertFalse(os.path.exists(os.path.join(handle, "pid")))
+
+
+def shlex_quote(text):
+    import shlex
+    return shlex.quote(text)
+
+
 if __name__ == "__main__":
     unittest.main()

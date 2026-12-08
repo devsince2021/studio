@@ -4343,6 +4343,25 @@ class RunVerifyTest(FlowCase):
         self.assertFalse(again["launched"])
         self.assertIn("--again", "\n".join(again["notices"]))
 
+    def test_send_after_failure_is_the_gigs_turn_until_its_next_commit(self):
+        # 검증 실패 뒤 send 로 고치게 해도(긱 busy) 긱의 다음 커밋까지 리드 턴 끝이 '검증 실패'로 막히면 안 된다.
+        # send 가 받아지면 리드 쪽 긱 기록에 그 check 커밋(fix_sent)을 남기고, 차례는 긱이 고칠 차례(일하면 work)
+        self.run_conf(["sh", "-c", "exit 3"])
+        self.until_done()
+        self.wait_end(self.js("check", "f1")["tree"])
+        check = git(self.gig, "rev-parse", "HEAD")
+        self.write(self.home, "fake-status/l1 gig f1", "busy")
+        self.assertEqual((self.row()["turn"], self.row()["reason"]), ("lead", "verify-failed"))  # 보내기 전엔 리드 차례
+        self.js("send", "f1", "검증 실패를 고쳐라")
+        self.assertEqual(json.load(open(os.path.join(self.lead, ".agents", "coding-jobs", ".local", "l1", "f1",
+                                                     "record.json")))["fix_sent"], check)
+        row = self.row()
+        self.assertEqual((row["turn"], row["fix_sent"]), ("work", True))
+        # 긱이 고친 커밋을 내면 그 커밋의 판정으로 돌아간다(여기서는 일하는 단계 — 긱 차례)
+        self.gig_commit("f1 run: #1 검증 실패 고침", {"calc.py": "def add(a, b):\n    return b + a\n"})
+        row = self.row()
+        self.assertEqual((row["last"], row["turn"], row["fix_sent"]), ("run", "work", False))
+
     def test_running_stops_pass_and_wait_continues(self):
         # 검증은 시험이 문(gate 파일)을 열 때까지 돈다 — 고정 sleep 6 은 부하에서 pass 전에 끝나 버렸다
         gate = os.path.join(self.tmp, "verify.gate")

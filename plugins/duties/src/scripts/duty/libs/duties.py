@@ -3,6 +3,8 @@
 상태: open(열림 — 남은 지시) · active(진행) · waiting(대기) · done(끝 — 취소도 근거 "취소: 까닭"으로).
 쓰기 명령은 이번 턴 표시(turn.writes)에 한 줄 남긴다 — 턴 끝 훅의 기록 관문이 본다. turn 은 UserPromptSubmit 이 턴마다 새로 만든다.
 """
+import re
+
 from duty.libs import checkby, store
 from duty.libs.errors import Stop
 
@@ -35,7 +37,7 @@ def new_duty(data, name, sender=None, text=None, at=None, state="open", wait=Non
     n = int(data.get("next_number") or 1)
     data["next_number"] = n + 1
     duty = {"n": n, "name": name, "text": (text or "").strip() or None, "from": sender or None, "at": at or store.now(),
-            "state": state, "wait": wait, "done": None, "notes": [], "spins": [], "source": source}
+            "state": state, "wait": wait, "done": None, "notes": [], "source": source}
     data.setdefault("duties", []).append(duty)
     return duty
 
@@ -55,21 +57,65 @@ def start(data, n):
     return duty
 
 
-def wait(data, n, who, why, check_by=None):
-    """check_by: 확인 시각(UTC ISO — libs/checkby.parse) 또는 None. 자기 일(checkby.is_self)이면 꼭 있어야 한다.
+def wait(data, n, who, why, check_by=None, own=()):
+    """check_by: 확인 시각(UTC ISO — libs/checkby.parse). 모든 대기에 꼭 있어야 한다 — 그 시각이 지나면 바깥 살핌이 본다(due).
+    own: 이 세션의 에이전트 이름들 — who 가 자기 자신만 가리키면(checkby.bare_self) 거절한다.
     깨움(wait.wake)은 저장 뒤 쓰기 명령이 띄우고 적는다 — 여기서는 비운다."""
     duty = find(data, n)
     if duty["state"] == "done":
         raise Stop("#%d 은 끝났다" % n)
     if not (who or "").strip():
         raise Stop("--who(기다리는 상대)가 비었다")
+    if checkby.bare_self(who, own):
+        raise Stop("--who 가 자기 자신(%s)이다 — 쉬는 게 아니라 이어서 돌린다. 기다릴 것은 그 일이다: 지금 Bash run_in_background 로 "
+                   "걸고 --who \"<그 일 — 시험·검사 …>\" --check-by <분|HH:MM>. 사람·다른 세션을 기다리면 --who 에 그 상대를 "
+                   "적는다" % who.strip())
     if check_by is None and checkby.is_self(who):
         raise Stop("자기 일(%s)을 기다리면 확인 시각을 꼭 준다 — --check-by <분|HH:MM>(그 시각에 이 세션을 깨워 그 일이 도는지 "
                    "직접 보게 한다). 사람·다른 세션을 기다리는 것이면 --who 에 그 상대를 적는다" % who.strip())
+    if check_by is None:
+        raise Stop("대기에는 확인 시각을 꼭 준다 — --check-by <분|HH:MM>(그 시각까지 %s 의 답이 없으면 깨워 상대를 다시 보게 한다)"
+                   % who.strip())
     duty["state"], duty["wait"] = "waiting", {"who": who.strip(), "why": (why or "").strip(), "at": store.now(),
                                               "check_by": check_by, "wake": None}
     wrote(data, "wait", n)
     return duty
+
+
+# 이름 뒤에 이름 글자·한글이 붙으면 이름 꼴이 아니다(`4차 시험`의 `4`를 이름으로 떼지 않는다 — checkby.names_self 와 같은 경계)
+_COUNTERPART = re.compile(r"^\s*([A-Za-z0-9][%s]{0,127})(?![가-힣%s])" % (store.NAME_CHARS, store.NAME_CHARS))
+
+
+def counterpart(who, own=()):
+    """기다리는 상대의 에이전트 이름 꼴 글머리(`lead2`·`billing-lead (리뷰)`·`shop 리드`) — 이름 꼴이 아니면(`사용자`) None, 글머리가
+    자기 자신(checkby.names_self — SELF_NAMES·own)이면 None. 자기 일 낱말(checkby.is_self)은 보지 않는다 — `checker-lead`·
+    `coding-job-lead`·`shop 리드`처럼 이름에 check·job·run 이 든 상대를 자기 일로 잘못 가르지 않게(이름 꼴이 아닌 자기 일 대기
+    `시험 …`은 어차피 None, 이름 꼴인 `pytest …`은 그런 에이전트가 없으니 읽는 쪽이 거른다).
+    이름 꼴일 뿐 그런 에이전트가 있는지는 모른다 — 읽는 쪽이 가린다."""
+    found = _COUNTERPART.match(who or "")
+    if not found or checkby.names_self(found.group(1), own):
+        return None
+    return found.group(1)
+
+
+def due(data, now=None, own=()):
+    """바깥 살핌이 읽는 이 저장의 기다림 꼴(명령 due) — 쓰지 않는다.
+    waits: 대기 duty 마다 {id, name, who, why, check_by, late_seconds(확인 시각부터 지난 초 — 아직이면 음수, 확인 시각 없으면 null),
+    counterpart}. open: 끝나지 않은 duty 수. idle_ok: 쉬어도 깨움이 오나 — 끝나지 않은 duty 가 없거나 확인 시각 있는 대기가 하나라도
+    있다(지난 확인 시각은 late_seconds 로 따로 본다). own: 그 에이전트 이름들 — counterpart 에서 자기 자신을 뺀다."""
+    now = now or store.parse_time(store.now())
+    waits = []
+    for duty in data.get("duties") or []:
+        if duty.get("state") != "waiting":
+            continue
+        wait_ = duty.get("wait") or {}
+        at = store.parse_time(wait_.get("check_by"))
+        waits.append({"id": duty.get("n"), "name": duty.get("name"), "who": wait_.get("who"), "why": wait_.get("why"),
+                      "check_by": checkby.iso(at) if at else None,
+                      "late_seconds": int((now - at).total_seconds()) if at else None,
+                      "counterpart": counterpart(wait_.get("who"), own)})
+    count = len(opened(data))
+    return {"waits": waits, "open": count, "idle_ok": count == 0 or any(w["check_by"] for w in waits)}
 
 
 def done(data, n, evidence):

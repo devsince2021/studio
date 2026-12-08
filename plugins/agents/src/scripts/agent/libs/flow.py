@@ -321,6 +321,11 @@ class Agent(object):
             self.home("anchor", "remove")
         self._recorded = self.pinned_top or self.wanted or None
 
+    def _note_all(self, texts):
+        for text in texts or []:
+            if text not in self.notes:
+                self.notes.append(text)
+
     def _pinned(self, terminal):
         """⓪ — 준 닻이나 기록된 닻이 보이면 그 자리, 아니면 None(준 닻이면 멈추고, 기록된 닻이면 알린다)."""
         given = self.wanted is not None
@@ -328,8 +333,9 @@ class Agent(object):
         if not pin:
             return None
         got = self.thread("anchor", "--path", pin, *(["--terminal", terminal] if terminal else []))
+        self._note_all(got.get("notices"))
         if not got["needed"]:
-            if given:
+            if given and not got.get("fallback"):  # 터미널이 멎어 닻을 쓰지 않는 프리셋으로 넘어갔으면 준 닻은 이번엔 쓰지 않는다
                 raise Stop("--anchor %s — 터미널 프리셋 %s 는 탭을 걸 자리를 쓰지 않는다" % (pin, got["terminal"]))
             return None
         if got["anchor"]:
@@ -388,9 +394,7 @@ class Agent(object):
             return self.anchors[key]
         if self.root:  # 그 기기의 본 저장소에서 탭을 열 수 있게(orca 면 등록 — 이미 있으면 그대로) — 닻을 고르기 전에
             ready = self.thread("prepare", "--path", self.root, *(["--terminal", terminal] if terminal else []))
-            for text in ready["notices"]:
-                if text not in self.notes:
-                    self.notes.append(text)
+            self._note_all(ready["notices"])
         pinned = self._pinned(terminal)
         if pinned:
             self.anchors[key] = pinned
@@ -415,6 +419,7 @@ class Agent(object):
         if terminal:
             args += ["--terminal", terminal]
         got = self.thread(*args)
+        self._note_all(got.get("notices"))
         if not got["needed"]:
             self.anchors[key] = None
             return None

@@ -32,6 +32,10 @@ pass 무효: 마지막 단계가 pass 인데 그 pass 커밋 본문의 코드 �
 답한 ask: 리드가 마지막 ask 뒤 coding-job send 로 답했으면(리드 쪽 긱 기록의 answered_ask 가 그 ask 커밋) answered 참 — 그 ask 는
     없는 것처럼 마지막 단계와 긱 상태로 본다(리드 턴 끝 훅·turns·지켜보기가 같은 답). 단 긱이 리드의 다음 단계 없이는 더 낼
     단계가 없는데(stuck — plan 뒤 설계 검토 전) 일하면 리드 차례(쉼을 기다리는 꼴의 명령, lead_actions.plan-busy).
+검증 실패 뒤 고치라고 보냄: 마지막 단계가 check 이고 그 검증이 실패했는데 리드가 그 check 뒤 coding-job send 로 작업 긱에게 글을
+    보냈으면(리드 쪽 긱 기록의 fix_sent 가 그 check 커밋) fix_sent 참 — 긱이 고칠 차례다: 일하면 긱 차례(리드 턴 끝을 막지 않는다
+    — 리드는 기한 있는 기다림), 쉬면 쉬는 긱 깨우기(rest), 내려갔으면 down. 긱이 새 단계를 커밋하면 마지막 단계가 바뀌어 그
+    커밋의 판정으로 돌아가고, 다시 check 하면 새 check 커밋이라 다시 리드 차례(verify-failed).
 판정 한 벌: 위 모두의 순서는 judge(git·파일을 보지 않는 몸통)에 있다 — turn_of 는 사실을 모아 넘기고, 긱 멈춤 판정(gig_block)·
     지켜보기(coding-job)도 그 답(turn·reason·prompt)만 쓴다. 경우 표는 시험 test/scripts/guard/turn_table.py.
 같은 까닭으로 세 번 잇따라 막으면 네 번째는 풀어 준다(횟수 파일은 그 작업 경로의 git 자리 — 작업 트리를 더럽히지 않는다).
@@ -321,7 +325,8 @@ WAKE = {"work": ("rest", "down"), "review": ("review-rest", "review-gone")}
 def judge(rules, view):
     """차례 판정의 몸통 한 벌 — 리드 턴 끝 훅·turns·status·지켜보기·긱 멈춤 훅이 모두 이것을 탄다(git·파일을 보지 않는다).
     view: steps([{sha, step}] 오래된 것부터, 곁 단계 포함)·work·review(absent|idle|busy|waiting|unknown)·rebase(None|flow|other)·
-    verify({state…}|None)·pass_stale·answered(가장 새 ask 에 리드가 답함)·paused(긱 기록의 pause 표시)·stale(계정 어긋남)·
+    verify({state…}|None)·pass_stale·answered(가장 새 ask 에 리드가 답함)·fix_sent(검증 실패 뒤 리드가 마지막 check 이후
+    작업 긱에게 보냄)·paused(긱 기록의 pause 표시)·stale(계정 어긋남)·
     ending(턴을 끝내는 긱의 역할 — 그 긱은 아직 제 턴 안이라 일함으로 본다). 돌려주는 것: {turn, reason(lead_actions 열쇠 또는
     None), prompt(확인 창에 걸린 역할 또는 None), then(답 안 한 물음 뒤 리드 몫으로 남은 할 일의 열쇠 또는 None)}.
 
@@ -453,6 +458,11 @@ def _by_step(rules, main, state, ending, view, after_answer):
         return gig("work") if working("work") else lead(last)
     if kind == "verify":
         seen = view.get("verify") or {}
+        if seen.get("state") == "failed" and view.get("fix_sent"):
+            # 실패를 보고 리드가 작업 긱에게 고치라고 보냈다 — 긱이 고칠 차례(다음 커밋까지 리드 턴 끝을 막지 않는다)
+            if state["work"] == "absent":
+                return lead("down")
+            return lead("rest") if state["work"] in REST else gig("work")
         if seen.get("state") in ("passed", "failed", "dead"):
             return lead("verify-" + seen["state"])
         return dict(out, turn="verify")
@@ -489,7 +499,7 @@ def turn_of(rules, gig, home_dir, lead_worktree=None, current=None, ending=None)
            "steps": [{"sha": c["sha"], "step": c["step"], "todos": c["todos"], "time": c["time"]} for c in steps],
            "work": work, "review": review, "turn": "none", "action": None, "reason": None, "prompt": None,
            "stale_token": [], "rebase": got.get("rebase"), "verify": got.get("verify"), "paused": False,
-           "asked": asked, "answered": False, "transcript": got.get("transcript"),
+           "asked": asked, "answered": False, "fix_sent": False, "transcript": got.get("transcript"),
            "waiting_for": got.get("waiting_for") or {"work": None, "review": None}, "lead_seat": seat}
     if lead_worktree:
         # 지문 견주기는 리드 자리에서만 — 리드가 아닌 세션의 토큰과 견주면 멀쩡한 긱을 '옛 토큰'으로 본다
@@ -498,16 +508,18 @@ def turn_of(rules, gig, home_dir, lead_worktree=None, current=None, ending=None)
         # 리드가 그 ask 뒤 coding-job send 로 긱에게 글을 보냈다(긱 기록의 answered_ask = 그때의 마지막 ask 커밋) — 답한 ask 는
         # 없는 것처럼 보고 그 뒤는 마지막 단계와 긱 상태로 본다
         out["answered"] = bool(asked) and record.get("answered_ask") == asked["sha"]
+        # 검증 실패 뒤 리드가 coding-job send 로 작업 긱에게 보냈다(긱 기록의 fix_sent = 그때의 마지막 check 커밋)
+        out["fix_sent"] = bool(last) and last["step"] == "check" and record.get("fix_sent") == last["sha"]
     got_turn = judge(rules, {"steps": steps, "work": work, "review": review, "rebase": got.get("rebase"),
                              "verify": out["verify"], "pass_stale": got.get("pass_stale"), "answered": out["answered"],
-                             "paused": bool(record.get("paused")), "paused_at": paused_at(record),
+                             "fix_sent": out["fix_sent"], "paused": bool(record.get("paused")), "paused_at": paused_at(record),
                              "stale": bool(out["stale_token"]), "ending": ending})
     out["turn"], out["reason"], out["prompt"] = got_turn["turn"], got_turn["reason"], got_turn["prompt"]
     # 내려간 작업 긱을 다시 띄우면(coding-job resume) 볼 차례 — 같은 judge 에 pause 표시를 걷고 작업 긱을 쉼으로 넘긴다.
     # resume 이 긱에게 보낼 첫 글을 이것으로 고른다(물음을 기다림·이어 감·리드 차례)
     again = judge(rules, {"steps": steps, "work": "idle" if work == "absent" else work, "review": review,
                           "rebase": got.get("rebase"), "verify": out["verify"], "pass_stale": got.get("pass_stale"),
-                          "answered": out["answered"], "paused": False, "stale": False})
+                          "answered": out["answered"], "fix_sent": out["fix_sent"], "paused": False, "stale": False})
     out["on_resume"] = {"turn": again["turn"], "reason": again["reason"]}
     out["paused"] = got_turn["reason"] == "paused"
     out["action"] = action_text(rules, got_turn, gig["flow"], out["verify"])

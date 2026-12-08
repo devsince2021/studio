@@ -2,8 +2,8 @@
 오류로 막지 않는다(열림 실패 — 표준 오류 한 줄, 종료 0).
 
 hook-prompt: 이번 턴을 새로 연다(turn — 연 글이 사람 글인가, 쓰기 표시 비움). 이름 있는 세션은 저장이 없으면 만들고, 이름 없는
-             세션은 저장이 있을 때만. 사람 글이면 이름 있는 세션에 한 줄 일깨움(열린 일·명령). 확인 시각이 지난 자기 일 대기가 있으면
-             어떤 글로 연 턴이든 그것을 먼저 한 줄.
+             세션은 저장이 있을 때만. 사람 글이면 이름 있는 세션에 한 줄 일깨움(열린 일·명령). (확인 시각이 지난 대기는 바깥 살핌이
+             세션을 깨우는 글로 알린다 — 여기서 겹쳐 말하지 않는다.)
 hook-stop:   libs/turnend — 막으면 종료 2 와 까닭, 아니면 네 줄을 systemMessage 로.
 hook-start:  열린 duty 마다 모든 칸(notes 는 최근 10개)과 직전 세션 가리킴을 맥락으로. 정리 뒤(source=compact)면 그 앞에
              정리 전 두 줄(사람의 마지막 지시·마지막 진행 — libs/compact)을 붙이고 그 기록을 지운다. duty 저장은 쓰지 않는다.
@@ -12,7 +12,7 @@ hook-pre-compact: 정리 직전에 대화 기록 끝에서 두 줄을 뽑아 세
 import os
 import sys
 
-from duty.libs import checkby, compact, duties, hook, seat, store, turnend
+from duty.libs import compact, duties, hook, seat, store, turnend
 
 # 사람이 친 글이 아닌 것 — Claude Code 가 스스로 연 턴의 글머리(작업 알림·시스템 알림·로컬 명령 출력)
 AUTOMATIC = ("<task-notification", "<system-reminder", "<local-command", "<bash-input", "<bash-stdout",
@@ -52,20 +52,13 @@ def prompt():
         data["turn"] = {"at": store.now(), "human": is_human, "writes": []}
         store.mark_session(data, payload)
         store.save(home, key, data)
-        late = [d for d in data.get("duties") or [] if checkby.overdue(d)]
-        parts = []
-        if late:  # 어떤 글로 연 턴이든(깨움·작업 알림 포함) 확인 시각이 지난 자기 일 대기를 먼저 일깨운다
-            parts.append("%s 확인 시각이 지난 대기: %s — 그 일이 아직 도는지 직접 보고 옮긴다(start/done 또는 wait --check-by)." % (
-                turnend.TAG, ", ".join("%s(%s — 확인 %s)" % (duties.tag(d), d["wait"].get("who"),
-                                                           checkby.local_hm(d["wait"]["check_by"])) for d in late)))
-        if is_human and seat.named(key):
-            rows = duties.opened(data)
-            listing = ", ".join("%s(%s)" % (duties.tag(d), duties.WORD[d["state"]]) for d in rows) or "없음"
-            parts.append("%s 이 글이 지시면 duty add(앞 지시에 이어진 것이면 duty note), 아니면 duty none \"<까닭>\" — 이번 턴에 "
-                         "하나는 부른다. 열린 일: %s. 명령: python3 %s <명령>" % (turnend.TAG, listing, entry()))
-        if not parts:
+        if not (is_human and seat.named(key)):
             return 0
-        return hook.context("\n".join(parts), "UserPromptSubmit")
+        rows = duties.opened(data)
+        listing = ", ".join("%s(%s)" % (duties.tag(d), duties.WORD[d["state"]]) for d in rows) or "없음"
+        return hook.context("%s 이 글이 지시면 duty add(앞 지시에 이어진 것이면 duty note), 아니면 duty none \"<까닭>\" — 이번 턴에 "
+                            "하나는 부른다. 열린 일: %s. 명령: python3 %s <명령>" % (turnend.TAG, listing, entry()),
+                            "UserPromptSubmit")
     return _guarded("턴 시작 표시를", work)
 
 

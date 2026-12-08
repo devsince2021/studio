@@ -49,6 +49,9 @@ FAKE_ORCA = r"""#!/usr/bin/env python3
 import json, os, subprocess, sys
 d = os.path.dirname(os.path.abspath(__file__))
 args = sys.argv[1:]
+if args[:1] == ["status"]:  # 살아 있나 묻기(프리셋 alive) — 늘 살아 있다, 부름 기록(orca.argv)에는 넣지 않는다
+    print(json.dumps({"ok": True, "result": {"runtime": {"reachable": True}}}))
+    sys.exit(0)
 with open(os.path.join(d, "orca.argv"), "a") as f:
     f.write("".join(a + "\0" for a in args) + "\n")
 def lines(name):
@@ -516,6 +519,8 @@ class Base(unittest.TestCase):
         self.env = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], STUDIO_SETTINGS=self.files["settings"],
                         AGENTS_AGENT_HOME_FILE=self.files["agent-home"],
                         AGENTS_AGENT_AUTH_USAGE_FILE=self.files["usage"], **GIT_ENV)
+        # 분리된 pty·멎음 표지는 시험 자리에 — 기기의 ~/.cache/studio-pty 를 건드리지 않는다
+        self.env["STUDIO_PTY_DIR"] = os.path.join(self.top, "pty")
         # 시험을 부른 세션의 환경을 들이지 않는다 — 축 사이 약속(STUDIO_*)은 진짜 에이전트·진짜 입구를 가리킨다(새면 기록이 틀리고,
         # 진짜 세션에 닿을 수 있다). 세션 안에서 돌려도 시험의 세계는 늘 비어 있게.
         for key in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "STUDIO_AGENT", "STUDIO_PARENT", "STUDIO_SEND",

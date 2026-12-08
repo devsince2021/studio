@@ -738,6 +738,206 @@ class TabCloseTest(unittest.TestCase):
         self.assertIn("tty", stopped)
 
 
+# 가짜 orca(긱 쪽) — 진짜 프리셋(src/presets/terminals.json 의 orca)이 부르는 꼴 그대로 답한다. 받은 인자는 orca.argv 에 한 줄씩.
+# 멎은 Orca 흉내는 bin/orca.mode: hang(어떤 명령이든 오래 멎음 — status 도), timeout(runtime_timeout 답), open-hang(status 는
+# 살았다 하고 탭 열기만 멎음). terminal create 는 진짜 탭 대신 --command 를 뒤에서 돌린다.
+FAKE_ORCA_GIG = r"""#!/bin/sh
+d=$(dirname "$0")
+printf '%s\n' "$*" >> "$d/orca.argv"
+mode=$(cat "$d/orca.mode" 2>/dev/null)
+case "$mode" in
+  hang) sleep 60; exit 0 ;;
+  timeout) echo '{"ok":false,"error":{"code":"runtime_timeout"}}'; exit 1 ;;
+esac
+case "$1 $2" in
+  "status --json") echo '{"ok":true,"result":{"runtime":{"reachable":true}}}' ;;
+  "repo show")
+    if [ "$mode" = screen ]; then echo '{"ok":true,"result":{"repo":{"note":"runtime_timeout runtime_unavailable"}}}'
+    else echo '{"ok":true,"result":{"repo":{}}}'; fi ;;
+  "terminal create")
+    [ "$mode" = open-hang ] && { sleep 60; exit 0; }
+    while [ $# -gt 0 ]; do [ "$1" = --command ] && cmd=$2; shift; done
+    nohup sh -c "$cmd" >/dev/null 2>&1 &
+    [ "$mode" = open-late ] && { sleep 60; exit 0; }
+    echo '{"ok":true,"result":{"terminal":{"handle":"term-fake"}}}' ;;
+  "terminal close") echo '{"ok":true}' ;;
+  "terminal read") echo '{"ok":true,"result":{"screen":"> ready"}}' ;;
+  *) echo '{"ok":true}' ;;
+esac
+"""
+
+
+class OrcaDownTest(unittest.TestCase):
+    """Orca 가 멎거나 없어도 긱은 뜨고 닫힌다 — 분리된 pty(detached)로 넘어간다. 진짜 프리셋 파일을 쓰고 orca 만 가짜."""
+    setUp_, tearDown_, run_gig, make, launch = GigTest.setUp, GigTest.tearDown, GigTest.run_gig, GigTest.make, GigTest.launch
+
+    def setUp(self):
+        self.setUp_()
+        self.bin = os.path.join(self.tmp, "bin")
+        os.makedirs(self.bin)
+        self.orca = os.path.join(self.bin, "orca")
+        with open(self.orca, "w") as f:
+            f.write(FAKE_ORCA_GIG)
+        os.chmod(self.orca, 0o755)
+        self.pty = os.path.join(self.tmp, "pty")
+        self.env.update(CODING_TOOLS_GIG_TERMINALS_FILE=os.path.join(SRC, "presets", "terminals.json"),
+                        STUDIO_PTY_DIR=self.pty, PATH=self.bin + ":/usr/bin:/bin")
+        self.addCleanup(self.close_ptys)
+
+    def tearDown(self):
+        self.tearDown_()
+
+    def close_ptys(self):
+        host = os.path.join(SCRIPTS, "libs", "ptyhost.py")
+        for name in os.listdir(self.pty) if os.path.isdir(self.pty) else []:
+            if re.match(r"^[0-9a-f]{12}$", name):
+                subprocess.run([sys.executable, host, "close", os.path.join(self.pty, name)],
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def mode(self, text):
+        with open(os.path.join(self.bin, "orca.mode"), "w") as f:
+            f.write(text)
+
+    def orca_calls(self):
+        path = os.path.join(self.bin, "orca.argv")
+        return open(path).read().splitlines() if os.path.exists(path) else []
+
+    def launches(self):
+        path = os.path.join(self.home, "fake-launch.log")
+        return open(path).read().splitlines() if os.path.exists(path) else []
+
+    def launched_detached(self, got):
+        self.assertEqual(got["terminal"], "detached")
+        self.assertTrue(got["handle"].startswith(self.pty + os.sep), got["handle"])
+        self.assertEqual(got["state"], "idle")
+        self.assertTrue(got["login_checked"])
+        text = "\n".join(got["notices"])
+        self.assertIn("orca", text)
+        self.assertIn("attach " + got["handle"], text)
+        self.assertEqual(len(self.launches()), 1)
+
+    def stop_and_close(self, got):
+        code, stopped, _ = self.run_gig("stop", "--home", self.home, "--worktree", self.wt, "--name", "l1 gig f1")
+        self.assertEqual(code, 0, stopped)
+        code, closed, _ = self.run_gig("close", "--terminal", got["terminal"], "--handle", got["handle"],
+                                       *(["--tty", stopped["tty"]] if stopped.get("tty") else []))
+        self.assertEqual(code, 0, closed)
+        self.assertTrue(closed["closed"] or closed["gone"], closed)  # claude 가 내리면 그 셸도 끝나 pty 가 먼저 없어질 수 있다
+        self.assertTrue(wait_until(lambda: not os.path.exists(got["handle"]), 10))
+
+    def test_hung_orca_launches_detached_and_closes(self):
+        self.make()
+        self.mode("hang")
+        began = time.time()
+        code, got, _ = self.launch()
+        self.assertEqual(code, 0, got)
+        self.assertLess(time.time() - began, 20)  # 멎은 Orca 를 끝없이 기다리지 않는다
+        self.launched_detached(got)
+        self.assertTrue(os.path.exists(os.path.join(self.pty, "down.orca")))
+        self.assertEqual(self.orca_calls(), ["status --json"])  # 표지가 남아 그 뒤로는 묻지 않는다
+        self.stop_and_close(got)
+
+    def test_runtime_timeout_answer_launches_detached(self):
+        self.make()
+        self.mode("timeout")
+        code, got, _ = self.launch()
+        self.assertEqual(code, 0, got)
+        self.launched_detached(got)
+        self.stop_and_close(got)
+
+    def test_missing_orca_launches_detached(self):
+        self.make()
+        os.remove(self.orca)
+        code, got, _ = self.launch()
+        self.assertEqual(code, 0, got)
+        self.launched_detached(got)
+        self.stop_and_close(got)
+
+    def test_open_that_hangs_falls_back_and_a_late_orca_tab_starts_nothing(self):
+        self.make()
+        self.mode("open-hang")
+        env = dict(self.env, CODING_TOOLS_GIG_TERMINAL_SECONDS="1")
+        code, got, _ = self.launch(env=env)
+        self.assertEqual(code, 0, got)
+        self.launched_detached(got)
+        self.assertIn("멎었다", "\n".join(got["notices"]))
+        # 멎었던 Orca 가 늦게 그 탭을 띄워도 같은 한 줄은 두 번째 claude 를 띄우지 않는다(한 번 잠금)
+        create = [line for line in self.orca_calls() if line.startswith("terminal create")][0]
+        line = create.split(" --command ", 1)[1].rsplit(" --json", 1)[0]
+        late = subprocess.run(["sh", "-c", line], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True, timeout=10)
+        self.assertEqual(late.returncode, 0, late.stderr)
+        self.assertEqual(len(self.launches()), 1)
+        self.stop_and_close(got)
+
+    def test_an_orca_tab_that_already_started_the_gig_is_not_doubled(self):
+        # 멎은 Orca 가 탭을 띄워 긱을 이미 돌린 뒤에야 여는 명령이 한계를 넘기면 — 다시 열지 않는다(한 번 잠금을 먼저 잡는다)
+        self.make()
+        self.mode("open-late")
+        env = dict(self.env, CODING_TOOLS_GIG_TERMINAL_SECONDS="2")
+        code, err, _ = self.launch(env=env)
+        self.assertNotEqual(code, 0)
+        self.assertIn("이미 긱을 띄웠다", err)
+        self.assertTrue(wait_until(lambda: len(self.launches()) == 1, 10))
+        self.assertEqual(os.listdir(self.pty) if os.path.isdir(self.pty) else [], ["down.orca"])
+
+    def test_fallback_reclaims_the_once_lock_and_opens_with_a_new_one(self):
+        self.make()
+        self.mode("open-hang")
+        env = dict(self.env, CODING_TOOLS_GIG_TERMINAL_SECONDS="1")
+        code, got, _ = self.launch(env=env)
+        self.assertEqual(code, 0, got)
+        self.launched_detached(got)
+        create = [line for line in self.orca_calls() if line.startswith("terminal create")][0]
+        old = re.search(r"mkdir (\S+) 2>/dev/null", create).group(1)
+        self.assertTrue(os.path.isdir(old))  # 옛 칸은 이쪽이 잡았다
+        locks = os.listdir(os.path.dirname(old))
+        self.assertEqual(len(locks), 2, locks)  # 다시 연 탭은 새 칸으로
+        self.stop_and_close(got)
+
+    def test_a_fresh_mark_is_not_stamped_again_and_orca_comes_back(self):
+        mark = os.path.join(self.pty, "down.orca")
+        self.mode("hang")
+        code, got, _ = self.run_gig("ready", "--root", self.lead)
+        self.assertEqual((code, got["terminal"]), (0, "detached"), got)
+        self.assertTrue(os.path.isfile(mark))
+        self.mode("")  # Orca 가 돌아왔다
+        aged = time.time() - 30
+        os.utime(mark, (aged, aged))
+        for _ in range(3):
+            code, got, _ = self.run_gig("ready", "--root", self.lead)
+            self.assertEqual((code, got["terminal"]), (0, "detached"), got)  # 표지 안 — 묻지 않는다
+            self.assertAlmostEqual(os.path.getmtime(mark), aged, delta=1)  # 다시 찍지 않는다
+        old = time.time() - 600
+        os.utime(mark, (old, old))
+        code, got, _ = self.run_gig("ready", "--root", self.lead)
+        self.assertEqual((code, got["terminal"]), (0, "orca"), got)
+
+    def test_a_successful_answer_with_an_error_word_keeps_orca(self):
+        # 종료 0 인 답에 runtime_timeout 같은 글이 실려 와도 멎은 것이 아니다
+        self.mode("screen")
+        code, got, _ = self.run_gig("ready", "--root", self.lead)
+        self.assertEqual((code, got["terminal"], got["prepared"]), (0, "orca", "present"), got)
+        self.assertFalse(os.path.exists(os.path.join(self.pty, "down.orca")))
+
+    def test_detached_goes_back_to_orca_when_it_is_alive(self):
+        self.make()
+        code, got, _ = self.launch(extra=("--terminal", "detached"))
+        self.assertEqual(code, 0, got)
+        self.assertEqual((got["terminal"], got["handle"]), ("orca", "term-fake"))
+        self.assertEqual(os.listdir(self.pty) if os.path.isdir(self.pty) else [], [])
+
+    def test_close_on_hung_orca_is_a_notice_not_a_hang(self):
+        self.mode("hang")
+        began = time.time()
+        code, got, _ = self.run_gig("close", "--terminal", "orca", "--handle", "term-fake", "--tty", "/dev/no-such-tty")
+        self.assertEqual(code, 0, got)
+        self.assertLess(time.time() - began, 10)
+        self.assertFalse(got["closed"])
+        self.assertIn("응답하지 않아", got["notices"][0])
+        self.assertEqual(self.orca_calls(), ["status --json"])  # 닫기 명령은 부르지 않았다
+
+
 def wait_until(check, seconds=20.0):
     end = time.time() + seconds
     while time.time() < end:
@@ -753,7 +953,10 @@ class TuningTest(unittest.TestCase):
     PRODUCTION = {"CODING_TOOLS_GIG_LOGIN_CHECK_SECONDS": 6.0,  # 코드 상수 LOGIN_CHECK 에서 옮김
                   "CODING_TOOLS_GIG_OPEN_RETRY_SECONDS": 30.0,  # 5초에서 늘림(다른 기기에서 잇단 셋째 긱이 5초 안에 못 열림)
                   "CODING_TOOLS_GIG_OPEN_RETRY_STEP_SECONDS": 1.0,  # 새로 정함
-                  "CODING_TOOLS_GIG_POLL_SECONDS": 0.5, "CODING_TOOLS_GIG_TOKEN_STEP_SECONDS": 0.2}  # 코드 상수에서 옮김
+                  "CODING_TOOLS_GIG_POLL_SECONDS": 0.5, "CODING_TOOLS_GIG_TOKEN_STEP_SECONDS": 0.2,
+                  # 터미널이 멎어도 돌게(Orca 없이) — 터미널 명령 한계·살았나 묻는 한계·멎음 표지를 믿는 동안
+                  "CODING_TOOLS_GIG_TERMINAL_SECONDS": 30.0, "CODING_TOOLS_GIG_ALIVE_SECONDS": 5.0,
+                  "CODING_TOOLS_GIG_DOWN_SECONDS": 120.0}  # 코드 상수에서 옮김
 
     def files(self):
         # 플러그인 한 벌 .env.* 에서 이 패키지 몫(열쇠 앞머리 CODING_TOOLS_GIG_)만
@@ -801,10 +1004,10 @@ class SourceTest(unittest.TestCase):
             self.assertNotRegex(text, r"terminal send", name)
         with open(os.path.join(SRC, "presets", "terminals.json")) as f:
             for preset in json.load(f)["presets"].values():
-                self.assertEqual(sorted(k for k in preset if k != "retry"),
+                self.assertEqual(sorted(k for k in preset if k not in ("retry", "alive", "back", "notice")),
                                  ["close", "gone", "handle", "open", "prepare", "read", "tool", "tty"])
-                self.assertTrue(preset["read"][:3] == ["orca", "terminal", "read"] or preset["read"][1] == "capture-pane",
-                                preset["read"])  # 읽기만
+                self.assertTrue(preset["read"][:3] == ["orca", "terminal", "read"] or preset["read"][1] == "capture-pane"
+                                or preset["read"] == ["python3", "{ptyhost}", "read", "{handle}"], preset["read"])  # 읽기만
 
     def test_no_kill_or_force(self):
         for name, text in self.sources():

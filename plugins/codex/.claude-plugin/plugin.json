@@ -1,7 +1,7 @@
 {
   "name": "codex",
   "description": "Codex 하위 — Claude 부모 세션이 자기 아래 Codex 세션을 알고 명령을 주고받는다. Codex 쪽이 부모에게 \"하위로 둬 달라\"(탭 손잡이·세션 id)를 보내면 부모가 accept 로 적고, send 로 그 Orca 탭에 글+엔터, list 로 하위와 대략 상태(대화 기록 끝·탭 살아 있음), resume 으로 codex resume 을 띄운다. 부모 세션에 밀어 넣는 훅은 없고 다른 플러그인을 부르지 않는다. 플러그인은 Claude 세션에서 돈다. 스킬: codex.",
-  "version": "0.9.20",
+  "version": "0.9.24",
   "skills": "./src/skills",
   "author": {
     "name": "devsince2021"

@@ -1991,6 +1991,39 @@ class VerifyTurnTest(Base):
         self.assertIn(self.log, t["action"])
         self.assertBlocked(self.lead_stop(), "검증 실패")
 
+    def fix_sent(self, sha):
+        """리드가 검증 실패 뒤 coding-job send 로 긱에게 고치라고 보냈다 — 흐름 기록(record.json)의 fix_sent 칸(그때의 check 커밋)."""
+        self.repo.write(self.repo.lead, ".agents/coding-jobs/.local/l1/f1/record.json", json.dumps({"fix_sent": sha}))
+
+    def test_failed_then_fix_sent_is_the_gigs_turn(self):
+        # 검증 실패 뒤 send 로 고치게 했고(긱 busy) 긱이 고치는 중일 때, 긱의 다음 커밋까지 리드 턴 끝이
+        # '검증 실패 — 긱에게 고치게 할지 정한다'로 막히면 안 된다. send 가 받아졌으면 긱 차례 — 리드는 기한 있는 기다림
+        self.record(pid=self.dead_pid(), ended=time.time(), ended_at="t", exit_code=3)
+        check = git(self.repo.gig, "rev-parse", "HEAD").strip()
+        self.fix_sent(check)
+        self.repo.session("l1 gig f1", "busy")
+        t = self.turns()
+        self.assertEqual((t["turn"], t["verify"]["state"], t["fix_sent"]), ("work", "failed", True))
+        self.assertAllowed(self.lead_stop())
+        # 긱이 고치지 않고 쉬면 리드 차례 — 검증 실패가 아니라 쉬는 긱을 깨운다
+        self.repo.session("l1 gig f1", "idle")
+        t = self.turns()
+        self.assertEqual(t["turn"], "lead")
+        self.assertNotIn("검증 실패", t["action"])
+        # 옛 check 에 보낸 기록은 새 check 의 실패를 풀지 않는다
+        git(self.repo.gig, "commit", "-q", "--allow-empty", "-m", "f1 check: 다시 맡김", "-m", "코드 트리: %s" % self.TREE)
+        self.repo.session("l1 gig f1", "busy")
+        t = self.turns()
+        self.assertEqual((t["turn"], t["fix_sent"]), ("lead", False))
+        self.assertBlocked(self.lead_stop(), "검증 실패")
+
+    def test_failed_without_send_still_blocks_while_the_gig_works(self):
+        self.record(pid=self.dead_pid(), ended=time.time(), ended_at="t", exit_code=3)
+        self.repo.session("l1 gig f1", "busy")
+        t = self.turns()
+        self.assertEqual((t["turn"], t["fix_sent"]), ("lead", False))
+        self.assertBlocked(self.lead_stop(), "검증 실패")
+
     def test_running_is_not_lead_turn(self):
         self.record(pid=self.runner_like())
         t = self.turns()

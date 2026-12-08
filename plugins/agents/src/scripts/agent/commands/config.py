@@ -4,13 +4,13 @@
 - skeleton: 이 칸의 빈 뼈대({} — 칸 모두 골라서). 세팅 파일을 읽지 않는다(adopt 가 세팅 파일이 없을 때 쓰는 것과 같다).
 - check: 찾은 세팅 파일에서 이 칸만 검사해 JSON 으로 — sessions 의 이름마다·carry 의 자리마다·areas 의 에이전트마다 있음·꼴 틀림만(세션 가리킴의 자리
   글자는 내지 않는다), 교대 직전 인계 칸 둘(handoff_prompt 글·handoff_wait_seconds 양의 숫자)과
-  살아 있는 일을 기다리는 상한 work_wait_seconds(양의 숫자)의 꼴. 옛 칸 upward 가 남아 있으면 옮길 곳을 알린다(문제 하나).
+  살아 있는 일을 기다리는 상한 work_wait_seconds(양의 숫자)의 꼴, 기다림 꼴 명령 due({command 명령 줄, only 이름 목록})의 꼴. 옛 칸 upward 가 남아 있으면 옮길 곳을 알린다(문제 하나).
   문제가 없으면 종료 0, 있으면 1. 세팅 파일을 못 찾거나 칸이 없으면 멈춘다(2).
 """
 import json
 import sys
 
-from agent.libs import adopt, area, carry, handoff, settings, upward, work
+from agent.libs import adopt, area, carry, due, handoff, settings, upward, work
 from libs.errors import Stop
 
 EXAMPLE = {upward.KEY: {"<손 세션 이름(플러그인 밖 윗선)>": {
@@ -24,6 +24,7 @@ EXAMPLE = {upward.KEY: {"<손 세션 이름(플러그인 밖 윗선)>": {
                           "deny": {"Read": ["**/.env", "~/<홈 기준 자리>/**"], "Edit": ["<작업 경로 기준 — 홈>/settings.json"]}}}}
 EXAMPLE.update(handoff.EXAMPLE)
 EXAMPLE.update(work.EXAMPLE)
+EXAMPLE.update(due.EXAMPLE)
 
 
 def main(args):
@@ -45,7 +46,7 @@ def main(args):
         if upward.OLD in section:
             found.append(upward.moved(section[upward.OLD]))
         found += ["모르는 칸: %s" % key for key in section
-                  if key not in (upward.KEY, "carry", area.KEY, adopt.KEY, upward.OLD, handoff.PROMPT, handoff.WAIT, work.WAIT)]
+                  if key not in (upward.KEY, "carry", area.KEY, adopt.KEY, upward.OLD, handoff.PROMPT, handoff.WAIT, work.WAIT, due.KEY)]
         shown, wrong = upward.problems(section.get(upward.KEY, {}))
         found += wrong
         carried, wrong = carry.problems(section.get("carry", []))
@@ -56,6 +57,7 @@ def main(args):
         found += wrong
         found += handoff.problems(section)
         found += work.problems(section)
+        found += due.problems(section)
         report = {"file": path, "section": settings.WHERE, "ok": not found, "problems": found, upward.KEY: shown,
                   "carry": carried, area.KEY: fenced, "adopted": adopted}
         sys.stdout.write(json.dumps(report, ensure_ascii=False, indent=2) + "\n")

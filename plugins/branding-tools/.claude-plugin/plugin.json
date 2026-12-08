@@ -1,0 +1,18 @@
+{
+  "name": "branding-tools",
+  "description": "브랜드 작업 도구. foundation-job: 한 번에 하나씩 물어 브랜드 기틀(미션·브랜드 정의·고객과 시장·말투) 네 문서를 단계별 템플릿대로 쓴다. 단계를 주면 그 문서만 고친다. 다른 플러그인을 부르지 않는다. 스킬: foundation-job.",
+  "version": "0.9.24",
+  "skills": "./src/skills",
+  "author": {
+    "name": "devsince2021"
+  },
+  "homepage": "https://github.com/devsince2021/studio/tree/main/plugins/branding-tools",
+  "repository": "https://github.com/devsince2021/studio",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "brand",
+    "branding",
+    "foundation"
+  ]
+}

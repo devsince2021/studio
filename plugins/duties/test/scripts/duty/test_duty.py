@@ -1,5 +1,6 @@
 """duty — 맡은 일(duty)의 기록 파일이 원본이고 에이전트는 명령으로만 고친다. 훅 셋이 그 파일을 본다:
-UserPromptSubmit(이번 턴 시작 표시)·Stop(기록 관문·랄프 루프·오래된 대기·헛돌기 안전판·네 줄 보여 주기)·SessionStart(열린 duty 넣기).
+UserPromptSubmit(이번 턴 시작 표시)·Stop(기록 관문·기한 없는 대기 — 장부와 답 끝 `대기:` 줄, 네 줄 보여 주기)·SessionStart(열린 duty 넣기)·
+PreCompact(정리 전 기록). 걷은 턴 끝 판정(랄프 루프·헛돌기·오래된 대기·자기 일 대기 다섯)은 막지 않는지만 본다.
 
 명령과 훅 모두 실제 입구(src/scripts/duty/main.py)를 하위 프로세스로 부르고, 훅은 표준 입력에 Claude Code 훅 입력 꼴 JSON 을 그대로
 넣는다. Claude 홈은 시험마다 새 임시 폴더(CLAUDE_CONFIG_DIR), HOME 도 임시 폴더, STUDIO_SETTINGS 는 없는 경로(기본값).
@@ -61,6 +62,11 @@ ORDERS = """# 지시 장부
 """
 
 
+def hm(text):
+    """UTC ISO → 이 기기 HH:MM(없으면 00:00 — 시험 답 끝 줄의 꼴만 맞춘다)."""
+    return datetime.datetime.fromisoformat(text).astimezone().strftime("%H:%M") if text else "00:00"
+
+
 def ago(days):
     return (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)).replace(
         microsecond=0).isoformat()
@@ -103,7 +109,7 @@ class Case(unittest.TestCase):
         return self.context(done)
 
     def stop(self, session="s1", active=False, env=None, **extra):
-        """last_assistant_message 를 안 주면 저장을 보고 맞는 답 끝 세 줄을 단 답(지키는 에이전트 흉내)."""
+        """last_assistant_message 를 안 주면 저장을 보고 맞는 답 끝 세 줄(대기 항목마다 확인 시각)을 단 답(지키는 에이전트 흉내)."""
         payload = {"session_id": session, "transcript_path": self.transcript, "cwd": self.top,
                    "permission_mode": "default", "hook_event_name": "Stop", "stop_hook_active": active,
                    "last_assistant_message": self.right_answer(session, env), "background_tasks": [],
@@ -122,7 +128,7 @@ class Case(unittest.TestCase):
             with open(path, encoding="utf-8") as f:
                 rows = json.load(f).get("duties") or []
         left = ["#%d %s" % (d["n"], d["name"]) for d in rows if d["state"] != "done"]
-        waits = ["#%d %s" % (d["n"], d["name"]) for d in rows if d["state"] == "waiting"]
+        waits = ["#%d %s (확인 %s)" % (d["n"], d["name"], hm(d["wait"].get("check_by"))) for d in rows if d["state"] == "waiting"]
         return "했다.\n\n지시: 없음\n남은 지시: %s\n대기: %s" % (", ".join(left) or "없음", ", ".join(waits) or "없음")
 
     def start(self, source="startup", session="s1", env=None):
@@ -185,7 +191,7 @@ class CommandTest(Case):
     def test_state_moves(self):
         self.duty("add", "시험")
         self.assertEqual(self.duty("start", "1")["duty"]["state"], "active")
-        got = self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")["duty"]
+        got = self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")["duty"]
         self.assertEqual((got["state"], got["wait"]["who"], got["wait"]["why"]), ("waiting", "사용자", "판 확인"))
         self.assertTrue(got["wait"]["at"])
         self.assertEqual(self.duty("note", "1", "machine-b 대신 machine-a")["duty"]["notes"][0]["text"], "machine-b 대신 machine-a")
@@ -222,6 +228,79 @@ class CommandTest(Case):
         env.pop("CLAUDE_CODE_SESSION_ID")
         done = self.run_entry(["add", "x"], env=env)
         self.assertEqual(done.returncode, 2)
+
+
+class DueTest(Case):
+    """due — 바깥 살핌이 읽는 그 에이전트의 기다림 꼴(축 사이 약속 "기다림 꼴"). 세션 밖에서(STUDIO_AGENT 없이) --agent·--home 으로
+    읽고 아무것도 쓰지 않는다."""
+
+    def due(self, agent="lead1", home=None):
+        env = dict(self.env)
+        env.pop("STUDIO_AGENT")
+        env.pop("CLAUDE_CODE_SESSION_ID")
+        args = ["due", "--agent", agent] + (["--home", home] if home else [])
+        return self.duty(*args, env=env)
+
+    def test_no_store_is_empty_and_idle_ok(self):
+        got = self.due("nobody", home=self.home)
+        self.assertEqual((got["agent"], got["waits"], got["open"], got["idle_ok"]), ("nobody", [], 0, True))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "studio", "duties", "agents", "nobody.json")))
+
+    def test_waits_with_lateness_and_counterpart(self):
+        for name in ("리뷰 받기", "시험", "사용자 답", "남은 일"):
+            self.duty("add", name)
+        self.duty("wait", "1", "--who", "billing-lead (리뷰 답)", "--why", "설계 검토", "--check-by", "30")
+        self.duty("wait", "2", "--who", "4차 시험", "--why", "끝", "--check-by", "60")
+        self.duty("wait", "3", "--who", "사용자", "--why", "판 확인", "--check-by", "90")
+
+        def late(data):
+            data["duties"][0]["wait"]["check_by"] = ago(1 / 24.0)  # 한 시간 지남
+        self.rewrite(late)
+        before = self.saved()
+        got = self.due(home=self.home)
+        self.assertEqual(self.saved(), before)  # 쓰지 않는다
+        self.assertEqual((got["open"], got["idle_ok"]), (4, True))
+        rows = {w["id"]: w for w in got["waits"]}
+        self.assertEqual(sorted(rows), [1, 2, 3])
+        self.assertEqual((rows[1]["who"], rows[1]["why"], rows[1]["name"], rows[1]["counterpart"]),
+                         ("billing-lead (리뷰 답)", "설계 검토", "리뷰 받기", "billing-lead"))
+        self.assertTrue(3500 <= rows[1]["late_seconds"] <= 3700, rows[1])
+        self.assertTrue(rows[2]["late_seconds"] < 0 and rows[2]["counterpart"] is None)  # 자기 일은 상대 없음
+        self.assertIsNone(rows[3]["counterpart"])  # 이름 꼴이 아니다
+        self.assertTrue(rows[3]["check_by"].endswith("+00:00"))
+
+    def test_open_without_deadline_is_not_idle_ok(self):
+        self.duty("add", "남은 일")
+        self.duty("add", "옛 대기")
+        self.duty("wait", "2", "--who", "lead2", "--why", "답", "--check-by", "30")
+
+        def legacy(data):
+            data["duties"][1]["wait"]["check_by"] = None
+        self.rewrite(legacy)
+        got = self.due(home=self.home)
+        self.assertEqual((got["open"], got["idle_ok"]), (2, False))
+        self.assertEqual((got["waits"][0]["late_seconds"], got["waits"][0]["counterpart"]), (None, "lead2"))
+        self.duty("done", "1", "--evidence", "끝")
+        self.duty("done", "2", "--evidence", "취소: 필요 없음")
+        self.assertEqual(self.due(home=self.home)["idle_ok"], True)
+
+    def test_counterpart_names_with_run_check_job_and_not_self(self):
+        """상대는 글머리 이름 꼴로만 — 이름에 run·check·job 이 들어도 상대(자기 일 낱말을 보지 않는다), 자기 이름만 뺀다. 자기
+        이름 뒤가 `-`면 다른 이름이다(`lead1-helper` — 이름 꼴 글자 . _ - 는 이름의 일부)."""
+        whos = ("shop 리드", "checker-lead", "coding-job-lead (리뷰)", "lead1 시험 돌림", "lead1-helper", "4차 시험")
+        for n, who in enumerate(whos, 1):
+            self.duty("add", "일%d" % n)
+            self.duty("wait", str(n), "--who", who, "--why", "답", "--check-by", "30")
+        rows = {w["id"]: w["counterpart"] for w in self.due(home=self.home)["waits"]}
+        self.assertEqual(rows, {1: "shop", 2: "checker-lead", 3: "coding-job-lead", 4: None, 5: "lead1-helper", 6: None})
+
+    def test_home_from_environment_and_bad_name(self):
+        self.duty("add", "일")
+        self.assertEqual(self.due()["open"], 1)  # --home 없으면 CLAUDE_CONFIG_DIR
+        for bad in (["due"], ["due", "--agent", "../x"]):
+            done = self.run_entry(bad)
+            self.assertEqual(done.returncode, 2, bad)
+            self.assertTrue(done.stderr.startswith("duty: "), done.stderr)
 
 
 class ImportTest(Case):
@@ -299,7 +378,9 @@ class GateTest(Case):
         self.assertIn("두 번째", again.stderr)
 
 
-class LoopTest(Case):
+class NoLoopTest(Case):
+    """랄프 루프·헛돌기는 걷었다 — 열림·진행 duty 가 남아도 턴 끝을 막지 않고 네 줄을 보인다(기한 없는 쉼은 바깥 살핌이 본다)."""
+
     def setUp(self):
         super().setUp()
         self.prompt()
@@ -307,21 +388,24 @@ class LoopTest(Case):
         self.duty("add", "교대 인계")
         self.duty("start", "1")
 
-    def test_open_or_active_blocks(self):
+    def test_open_or_active_do_not_block(self):
         done = self.stop()
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("#1 machine-b 시험(진행)", done.stderr)
-        self.assertIn("#2 교대 인계(열림)", done.stderr)
-        self.assertIn("이어 하거나", done.stderr)
-        self.assertIn("(duties-key: loop=1,2)", done.stderr)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.shown(done), "지시: #1 machine-b 시험, #2 교대 인계\n진행 중: #1 machine-b 시험\n"
+                                           "남은 지시: #2 교대 인계\n대기: 없음")
+        self.assertNotIn("duties-key", done.stderr)
+        again = self.stop(active=True)  # 이어 도는 중에도 막지 않고 표지·부모 알림도 없다
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertNotIn("spins", self.saved()["duties"][0])
 
     def test_waiting_or_done_lets_stop_and_shows_lines(self):
-        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
         self.duty("done", "2", "--evidence", "388c3ac")
         done = self.stop()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.shown(done),
-                         "지시: #1 machine-b 시험, #2 교대 인계\n진행 중: 없음\n남은 지시: 없음\n대기: 사용자 — #1 machine-b 시험")
+        self.assertRegex(self.shown(done),  # 대기 줄 끝은 확인 시각
+                         r"^지시: #1 machine-b 시험, #2 교대 인계\n진행 중: 없음\n남은 지시: 없음\n대기: 사용자 — #1 machine-b 시험 "
+                         r"\(확인 \d\d:\d\d\)$")
 
     def test_no_duties_nothing(self):
         env = dict(self.env, STUDIO_AGENT="lead2")
@@ -331,74 +415,56 @@ class LoopTest(Case):
         self.assertEqual(done.returncode, 0)
         self.assertEqual(self.shown(done), "지시: 없음 — 답만\n진행 중: 없음\n남은 지시: 없음\n대기: 없음")
 
-    def test_spinning_passes_marks_and_tells_parent(self):
-        first = self.stop()
-        self.assertEqual(first.returncode, 2)
-        send = self.write(os.path.join(self.top, "bin", "send.py"), FAKE_SEND)
-        log = os.path.join(self.top, "send.json")
-        env = dict(self.env, STUDIO_SEND="%s %s" % (sys.executable, send), STUDIO_PARENT="mgr", FAKE_SEND_LOG=log)
-        self.transcript_with("{}", json.dumps({"content": first.stderr}),
-                             json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "끝"}]}}))
-        done = self.stop(active=True, env=env)
-        self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("헛돌기", self.shown(done))
-        with open(log, encoding="utf-8") as f:
-            calls = json.load(f)
-        self.assertEqual(calls[0][0], "mgr")
-        self.assertIn("lead1", calls[0][1])
-        self.assertIn("#1 machine-b 시험", calls[0][1])
-        self.assertEqual(calls[0][2:], ["--from", "lead1"])
-        spun = dict((d["n"], d["spins"]) for d in self.saved()["duties"])
-        self.assertEqual((len(spun[1]), len(spun[2])), (1, 1))
 
-    def test_tool_used_after_block_blocks_again(self):
-        first = self.stop()
-        self.transcript_with("{}", json.dumps({"content": first.stderr}),
-                             json.dumps({"type": "assistant", "message": {"content": [
-                                 {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}]}}))
-        self.assertEqual(self.stop(active=True).returncode, 2)
+class NoDueWaitTest(Case):
+    """기한 없는 대기 — 장부의 대기에 확인 시각(wait.check_by)이 없으면 막는다. 오래된 대기(건 날짜 문턱)는 걷었다."""
 
-    def test_spinning_without_parent_marks_and_says(self):
-        first = self.stop()
-        self.transcript_with("{}", json.dumps({"content": first.stderr}))
-        done = self.stop(active=True)
-        self.assertEqual(done.returncode, 0)
-        self.assertIn("부모", done.stderr)
-        self.assertEqual(len(self.saved()["duties"][0]["spins"]), 1)
-
-
-class StaleWaitTest(Case):
     def setUp(self):
         super().setUp()
         self.prompt()
         self.duty("add", "판 확인")
-        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
 
-    def age(self, days):
-        def change(data):
-            data["duties"][0]["wait"]["at"] = ago(days)
+    def legacy(self):
+        def change(data):  # 확인 시각을 꼭 받기 전에 적은 대기
+            data["duties"][0]["wait"]["check_by"] = None
         self.rewrite(change)
 
-    def test_old_wait_blocks_once(self):
-        self.age(4)
+    def test_wait_without_check_by_blocks_once(self):
+        self.legacy()
         done = self.stop()
         self.assertEqual(done.returncode, 2)
-        self.assertIn("아직 기다리는 게 맞나", done.stderr)
-        self.assertIn("(duties-key: stale=1)", done.stderr)
+        self.assertIn("확인 시각 없는 대기: #1 판 확인(사용자)", done.stderr)
+        self.assertIn("--check-by", done.stderr)
+        self.assertIn("(duties-key: nodue=1)", done.stderr)
         self.transcript_with(json.dumps({"content": done.stderr}))
-        self.assertEqual(self.stop(active=True).returncode, 0)
-        self.duty("wait", "1", "--who", "사용자", "--why", "다시 물음")
+        again = self.stop(active=True)
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("두 번째", again.stderr)
+        self.duty("wait", "1", "--who", "사용자", "--why", "다시 물음", "--check-by", "60")
         self.assertEqual(self.stop().returncode, 0)
 
-    def test_fresh_wait_passes(self):
-        self.age(2)
-        self.assertEqual(self.stop().returncode, 0)
+    def test_imported_waits_block(self):
+        path = self.write(os.path.join(self.top, "orders.md"), ORDERS)
+        self.duty("import", "--orders", path)
+        done = self.stop()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("(duties-key: nodue=3,4)", done.stderr)
 
-    def test_settings_threshold(self):
-        self.age(4)
+    def test_old_wait_with_check_by_passes(self):
+        def change(data):
+            data["duties"][0]["wait"]["at"] = ago(30)
+        self.rewrite(change)
+        done = self.stop()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("duties-key", done.stderr)
+
+    def test_old_setting_says_remove(self):
         settings = self.write(os.path.join(self.top, "studio.local.json"),
                               json.dumps({"duties": {"duty": {"stale_wait_days": 10}}}))
-        self.assertEqual(self.stop(env=dict(self.env, STUDIO_SETTINGS=settings)).returncode, 0)
+        done = self.stop(env=dict(self.env, STUDIO_SETTINGS=settings))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("stale_wait_days 는 걷었다 — 지운다", done.stderr)
 
 
 def ahead(seconds):
@@ -407,7 +473,7 @@ def ahead(seconds):
 
 
 class SelfWaitTest(Case):
-    """자기 일 대기 — 확인 시각을 꼭 받고, 그 시각에 세션을 깨우고, 지나면 턴 끝·턴 시작에 다시 보게 한다."""
+    """자기 일 대기 — 확인 시각을 꼭 받고, 그 시각에 세션을 깨운다. 지난 확인 시각은 턴 끝·턴 시작이 말하지 않는다(바깥 살핌)."""
 
     def setUp(self):
         super().setUp()
@@ -440,12 +506,20 @@ class SelfWaitTest(Case):
             subprocess.run([sys.executable, "-c", "import time; time.sleep(0.1)"])
         return False
 
-    def test_self_wait_needs_check_by(self):
-        done = self.run_entry(["wait", "1", "--who", "백그라운드 시험", "--why", "끝 기다림"])
-        self.assertNotEqual(done.returncode, 0)
-        self.assertIn("--check-by", done.stderr)
+    def test_every_wait_needs_check_by(self):
+        for who in ("백그라운드 시험", "사용자", "lead2"):  # 자기 일이든 남이든 확인 시각은 꼭
+            done = self.run_entry(["wait", "1", "--who", who, "--why", "끝 기다림"])
+            self.assertNotEqual(done.returncode, 0, who)
+            self.assertIn("--check-by", done.stderr, who)
         self.assertEqual(self.saved()["duties"][0]["state"], "active")
-        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")  # 남을 기다리면 확인 시각 없어도 된다
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
+
+    def test_other_wait_check_by_without_wake_path_does_not_block(self):
+        """남(사람·다른 세션) 대기의 확인 시각은 깨울 길이 없어도 턴 끝을 막지 않는다 — 지나면 바깥 살핌(due)이 본다."""
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
+        done = self.stop()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("duties-key: wake", done.stderr)
 
     def test_bad_check_by_refused(self):
         for text in ("곧", "0", "25h", "99:00"):
@@ -486,48 +560,55 @@ class SelfWaitTest(Case):
         self.assertTrue(self.until(lambda: "바뀌었다" in self.wake_log()), self.wake_log())
         self.assertFalse(os.path.exists(self.log))
 
-    def test_overdue_blocks_stop_and_prompt_reminds(self):
+    def test_overdue_and_background_work_do_not_block(self):
+        """지난 확인 시각·도는 백그라운드 일·깨울 길 없는 확인 시각은 턴 끝이 막지 않는다(바깥 살핌이 본다), 턴 시작도 말하지 않는다."""
         self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "30")
+        done = self.stop(background_tasks=[{"id": "b1"}])  # 깨울 길 없음(wake null) + 도는 일
+        self.assertEqual(done.returncode, 0, done.stderr)
 
         def late(data):
             data["duties"][0]["wait"]["check_by"] = ago(0.001)
-            data["duties"][0]["wait"]["wake"] = {"how": "send", "pid": 0}
         self.rewrite(late)
-        done = self.stop()
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("확인 시각이 지났다", done.stderr)
-        self.assertIn("(duties-key: overdue=1@", done.stderr)
-        self.transcript_with(json.dumps({"content": done.stderr}))
-        self.assertEqual(self.stop(active=True).returncode, 0)  # 같은 까닭 두 번째는 지나간다
-        self.assertIn("확인 시각이 지난 대기", self.prompt("[duties] 깨움"))
-
-    def test_background_work_without_check_by_blocks(self):
-        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")
         done = self.stop(background_tasks=[{"id": "b1"}])
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("백그라운드 일 1개", done.stderr)
-        self.assertIn("(duties-key: self)", done.stderr)
-        self.assertEqual(self.stop().returncode, 0)  # 도는 일이 없으면 막지 않는다
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("duties-key", done.stderr)
+        self.assertNotIn("확인 시각이 지난", self.prompt("[duties] 깨움"))
 
-    def test_check_by_without_wake_path_blocks_once(self):
-        self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "30")
-        done = self.stop(background_tasks=[{"id": "b1"}])
-        self.assertEqual(done.returncode, 2)
-        self.assertNotIn("(duties-key: self)", done.stderr)
-        self.assertIn("run_in_background", done.stderr)
-        self.assertIn("(duties-key: wake=1)", done.stderr)
 
-    def test_check_by_with_wake_passes(self):
-        out = self.duty("wait", "1", "--who", "시험", "--why", "끝 기다림", "--check-by", "30", env=self.sending)
-        self.addCleanup(self.reap, out["duty"]["wait"]["wake"])
-        self.assertEqual(self.stop(background_tasks=[{"id": "b1"}]).returncode, 0)
+class IdleSelfWaitTest(Case):
+    """자기 자신 대기 — 명령 입력 검사로 거절한다(턴 끝 판정 idle 은 걷었다)."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompt()
+        self.duty("add", "전체 시험")
+        self.duty("start", "1")
+
+    def tail(self, wait_line):
+        return "했다.\n\n지시: 없음\n남은 지시: #1 전체 시험\n대기: %s" % wait_line
+
+    def test_wait_refuses_bare_self(self):
+        for who in ("저", "저(4차 이어 돌리기)", "나 — 다음 묶음", "제가", "자기", "본인", "self", "Me", "myself", "lead1",
+                    "lead1(이어서)"):
+            done = self.run_entry(["wait", "1", "--who", who, "--why", "이어 돌리기", "--check-by", "30"])
+            self.assertNotEqual(done.returncode, 0, who)
+            self.assertIn("자기 자신", done.stderr, who)
+        self.assertEqual(self.saved()["duties"][0]["state"], "active")
+        for who in ("저(4차 시험)", "저장소 정리", "나머지 검토 — reviewer", "lead2"):  # 자기 일 낱말·남·다른 에이전트
+            self.duty("wait", "1", "--who", who, "--why", "끝", "--check-by", "30")
+
+    def test_self_wait_without_background_work_passes(self):
+        """자기 자신·자기 일 대기인데 도는 일이 없어도 막지 않는다(idle·idle-tail 은 걷었다) — 답 끝 항목에 확인 시각만 있으면 된다."""
+        self.duty("wait", "1", "--who", "4차 시험", "--why", "끝 기다림", "--check-by", "30")
+        done = self.stop(background_tasks=[], last_assistant_message=self.tail("저(4차 시험 — 확인 10:00)"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("duties-key", done.stderr)
 
 
 class PromptAndStartTest(Case):
     def test_prompt_reminds_with_open_list(self):
         self.prompt()
         self.duty("add", "machine-b 시험")
-        self.assertEqual(self.stop().returncode, 2)  # 열린 일
         text = self.prompt("다음")
         self.assertIn("duty", text)
         self.assertIn("#1 machine-b 시험", text)
@@ -537,7 +618,7 @@ class PromptAndStartTest(Case):
         self.duty("add", "machine-b 시험", "--from", "사용자", "--text", "0.7.3 전체 시험")
         self.duty("add", "판 확인")
         self.duty("add", "끝난 일")
-        self.duty("wait", "2", "--who", "사용자", "--why", "판 번호")
+        self.duty("wait", "2", "--who", "사용자", "--why", "판 번호", "--check-by", "60")
         self.duty("done", "3", "--evidence", "abc")
         for i in range(12):
             self.duty("note", "1", "덧붙임 %d" % i)
@@ -771,7 +852,7 @@ class TuningTest(unittest.TestCase):
 
 
 class TailTest(Case):
-    """답 끝 줄 — 마지막 답의 끝이 `지시:`·[`진행 중:`]·`남은 지시:`·`대기:`이고 열린 duty 장부와 맞아야 한다."""
+    """답 끝 `대기:` 줄 — 열린 duty 가 있으면 항목마다 확인 시각(HH:MM)이 있어야 한다. 줄의 있음·차례·장부 맞춤은 걷었다."""
 
     def setUp(self):
         super().setUp()
@@ -779,97 +860,83 @@ class TailTest(Case):
 
     def waiting_one(self):
         self.duty("add", "판 확인")
-        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인")
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
 
-    def test_missing_lines_block(self):
-        self.duty("none", "답만")
-        done = self.stop(last_assistant_message="했다.")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("답 끝", done.stderr)
-        self.assertIn("(duties-key: tail=lines)", done.stderr)
-        half = self.stop(last_assistant_message="했다.\n지시: 없음\n대기: 없음")  # 남은 지시 줄이 빠짐
-        self.assertEqual(half.returncode, 2)
-        self.assertIn("(duties-key: tail=lines)", half.stderr)
-
-    def test_open_duty_with_remaining_none_blocks(self):
+    def test_undated_wait_item_blocks(self):
         self.waiting_one()
-        done = self.stop(last_assistant_message="했다.\n\n지시: #1 판 확인\n남은 지시: 없음\n대기: 사용자 — #1 판 확인")
+        done = self.stop(last_assistant_message="했다.\n\n지시: #1 판 확인\n남은 지시: #1 판 확인\n대기: 사용자 — #1 판 확인")
         self.assertEqual(done.returncode, 2)
-        self.assertIn("남은 지시", done.stderr)
-        self.assertIn("#1", done.stderr)
-        self.assertIn("(duties-key: tail=remaining)", done.stderr)
+        self.assertIn("확인 시각 없는 항목: 사용자 — #1 판 확인", done.stderr)
+        self.assertIn("(duties-key: nodue-tail)", done.stderr)
 
-    def test_waiting_duty_with_wait_none_blocks(self):
+    def test_only_undated_items_named(self):
+        self.duty("add", "일")
+        done = self.stop(last_assistant_message="했다.\n\n지시: 없음\n남은 지시: #1 일\n"
+                                                "대기: lead2 — 리뷰 (확인 14:30), 하위 에이전트 결과")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("확인 시각 없는 항목: 하위 에이전트 결과.", done.stderr)
+        self.assertNotIn("lead2 — 리뷰", done.stderr)
+
+    def test_dated_or_none_or_missing_lines_pass(self):
+        """기한 있는 항목·`대기: 없음`(대기 duty 가 있어도)·끝 줄 없음·`남은 지시` 어긋남은 막지 않는다."""
         self.waiting_one()
-        done = self.stop(last_assistant_message="했다.\n\n지시: #1 판 확인\n남은 지시: #1 판 확인\n대기: 없음")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("대기", done.stderr)
-        self.assertIn("#1", done.stderr)
-        self.assertIn("(duties-key: tail=wait)", done.stderr)
-
-    def test_no_open_duty_remaining_must_be_none(self):
-        self.duty("none", "답만")
-        done = self.stop(last_assistant_message="했다.\n\n지시: 없음\n남은 지시: 문서 고치기\n대기: 없음")
-        self.assertEqual(done.returncode, 2)
-        self.assertIn("duty add", done.stderr)
-        self.assertIn("(duties-key: tail=unrecorded)", done.stderr)
-
-    def test_right_answers_pass(self):
-        self.waiting_one()
-        for text in ("했다.\n\n지시: #1 판 확인\n남은 지시: #1 판 확인\n대기: 사용자 — #1 판 확인",
-                     "했다.\n\n지시: 없음\n진행 중: 없음\n남은 지시: #1\n대기: 사용자 — #1\n\n",
-                     "했다.\n\n- **지시:** 없음\n- **남은 지시:** #1 판 확인\n- **대기:** 사용자 — #1"):
+        for text in ("했다.\n\n지시: #1 판 확인\n남은 지시: #1 판 확인\n대기: 사용자 — #1 판 확인 (확인 09:05)",
+                     "했다.\n\n- **지시:** 없음\n- **남은 지시:** 없음\n- **대기:** 사용자 — #1 (확인 23:59), lead2 9:00 까지",
+                     "했다.\n\n지시: #1 판 확인\n남은 지시: #1 판 확인\n대기: 없음",
+                     "했다.", "했다.\n지시: 없음\n대기: 없음"):
             done = self.stop(last_assistant_message=text)
             self.assertEqual(done.returncode, 0, text + "\n" + done.stderr)
 
-    def test_no_open_duty_and_none_passes(self):
+    def test_no_open_duty_not_checked(self):
         self.duty("none", "답만")
-        done = self.stop(last_assistant_message="답.\n\n지시: 없음 — 질문\n남은 지시: 없음\n대기: 하위 에이전트 결과")
+        done = self.stop(last_assistant_message="답.\n\n지시: 없음 — 질문\n남은 지시: 문서 고치기\n대기: 하위 에이전트 결과")
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_switched_off_by_setting(self):
         self.waiting_one()
         settings = self.write(os.path.join(self.top, "studio.local.json"),
                               json.dumps({"duties": {"duty": {"tail_lines": False}}}))
-        done = self.stop(env=dict(self.env, STUDIO_SETTINGS=settings), last_assistant_message="했다.")
+        done = self.stop(env=dict(self.env, STUDIO_SETTINGS=settings), last_assistant_message="했다.\n대기: 사용자")
         self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_bad_setting_keeps_it_on_and_says(self):
-        self.duty("none", "답만")
+        self.waiting_one()
         settings = self.write(os.path.join(self.top, "studio.local.json"),
                               json.dumps({"duties": {"duty": {"tail_lines": "off"}}}))
-        done = self.stop(env=dict(self.env, STUDIO_SETTINGS=settings), last_assistant_message="했다.")
+        done = self.stop(env=dict(self.env, STUDIO_SETTINGS=settings), last_assistant_message="했다.\n대기: 사용자")
         self.assertEqual(done.returncode, 2)
         self.assertIn("tail_lines", done.stderr)
 
     def test_reads_transcript_when_no_message(self):
-        self.duty("none", "답만")
-        self.transcript_with(human_line("해 줘"), said_line("했다.\n\n지시: 없음\n남은 지시: 없음\n대기: 없음"))
+        self.waiting_one()
+        self.transcript_with(human_line("해 줘"), said_line("했다.\n\n대기: 사용자 (확인 10:00)"))
         self.assertEqual(self.stop(last_assistant_message=None).returncode, 0)
-        self.transcript_with(human_line("해 줘"), said_line("지시: 없음\n남은 지시: 없음\n대기: 없음"),
-                             tool_line(), said_line("했다."))
+        self.transcript_with(human_line("해 줘"), said_line("했다.\n\n대기: 사용자 (확인 10:00)"),
+                             tool_line(), said_line("했다.\n대기: 사용자"))
         self.assertEqual(self.stop(last_assistant_message=None).returncode, 2)
 
     def test_no_answer_to_read_passes_with_note(self):
-        self.duty("none", "답만")
+        self.waiting_one()
         done = self.stop(last_assistant_message=None, transcript_path=None)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertIn("답 끝", done.stderr)
 
     def test_second_same_tail_passes(self):
-        self.duty("none", "답만")
-        first = self.stop(last_assistant_message="했다.")
+        self.waiting_one()
+        first = self.stop(last_assistant_message="했다.\n대기: 사용자")
         self.assertEqual(first.returncode, 2)
         self.transcript_with("{}", json.dumps({"content": first.stderr}))
-        again = self.stop(active=True, last_assistant_message="했다!")
+        again = self.stop(active=True, last_assistant_message="했다!\n대기: 사용자")
         self.assertEqual(again.returncode, 0)
         self.assertIn("두 번째", again.stderr)
 
     def test_with_gate_both_said(self):
-        done = self.stop(last_assistant_message="했다.")  # 사람 글 턴에 쓰기 없음 + 답 끝 줄 없음
+        self.duty("add", "일")
+        self.prompt("다음 지시")
+        done = self.stop(last_assistant_message="했다.\n대기: 사용자")  # 사람 글 턴에 쓰기 없음 + 기한 없는 대기 항목
         self.assertEqual(done.returncode, 2)
         self.assertIn("(duties-key: gate)", done.stderr)
-        self.assertIn("(duties-key: tail=lines)", done.stderr)
+        self.assertIn("(duties-key: nodue-tail)", done.stderr)
 
 
 class SwitchTest(Case):
