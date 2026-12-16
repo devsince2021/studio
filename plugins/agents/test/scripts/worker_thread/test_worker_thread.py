@@ -317,8 +317,10 @@ class Base(unittest.TestCase):
         return self.launch_args("resume", *extra, **kw)
 
     def run_tab(self, command, cwd=None, **env):
-        """탭이 하는 일을 흉내: 탭에 넣은 한 줄을 뒤에서 돌린다(띄움 스크립트는 스스로 끝나지 않는다)."""
-        proc = subprocess.Popen(["sh", "-c", command], env=dict(self.env, PATH=self.path, **env), cwd=cwd,
+        """탭이 하는 일을 흉내: 탭에 넣은 한 줄을 뒤에서 돌린다(띄움 스크립트는 스스로 끝나지 않는다).
+        exec 로 sh -c 층을 없앤다 — 맥 sh(bash)는 마지막 명령을 스스로 exec 하지만 리눅스 dash 는 층이 남아
+        proc.pid 가 띄움 스크립트가 적는 pid 와 달라진다."""
+        proc = subprocess.Popen(["sh", "-c", "exec " + command], env=dict(self.env, PATH=self.path, **env), cwd=cwd,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(self.end, proc)
         return proc
@@ -1352,7 +1354,7 @@ def open_tty(test, argv, env=None):
 
 def tty_args(tty):
     """그 tty 에 붙은 프로세스들의 명령 줄(좀비 빼고)."""
-    done = subprocess.run(["ps", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
+    done = subprocess.run(["ps", "-ww", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
                           universal_newlines=True)
     return [row.split(None, 1)[1] for row in done.stdout.splitlines()
             if row.split() and not row.split()[0].startswith("Z") and len(row.split(None, 1)) > 1]

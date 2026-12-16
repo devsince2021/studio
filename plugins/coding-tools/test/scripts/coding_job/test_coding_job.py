@@ -231,7 +231,7 @@ def open_tty(test, argv, env=None):
 
 
 def tty_args(tty):
-    done = subprocess.run(["ps", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
+    done = subprocess.run(["ps", "-ww", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
                           universal_newlines=True)
     return [row.split(None, 1)[1] for row in done.stdout.splitlines()
             if row.split() and not row.split()[0].startswith("Z") and len(row.split(None, 1)) > 1]
@@ -263,12 +263,13 @@ class FlowCase(unittest.TestCase):
         git(self.lead, "commit", "-qm", "init")
         self.req = self.write(self.tmp, "req.md", REQ)
         self.settings = self.write(self.tmp, "settings.json",
-                                   json.dumps({"terminal": "fake", "verify": {"submit": ["true"], "confirm": ["true"]}}))
+                                   json.dumps({"terminal": "fake", "verify": {"submit": ["true"], "confirm": ["true"],
+                                                                         "reuse_never": ["*"]}}))  # 재사용은 ReuseTest 에서
         self.env = dict(os.environ, CLAUDE_CONFIG_DIR=self.home, CODING_TOOLS_CODING_JOB_SETTINGS=self.settings,
                         CODING_TOOLS_GIG_CLAUDE="%s %s" % (sys.executable, os.path.join(TESTS, "fake-claude")),
                         CODING_TOOLS_GIG_TERMINALS_FILE=os.path.join(TESTS, "fake-terminals.json"))
         self.env.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
-        for key in ("STUDIO_AGENT", "STUDIO_SEND"):  # 시험을 돌리는 세션의 환경이 리드 이름을 정하지 않게
+        for key in ("STUDIO_AGENT", "STUDIO_SEND", "STUDIO_REACH"):  # 시험을 돌리는 세션의 환경이 리드 이름·긱 기기를 정하지 않게
             self.env.pop(key, None)
         self.write(self.home, ".credentials.json", "{}")  # 홈 로그인 표지(시험용 빈 파일) — 없는 경우는 따로 본다
         self.folder = os.path.join(self.gig, ".agents", "coding-jobs", "l1", "f1")
@@ -402,7 +403,7 @@ class OpenTest(FlowCase):
         self.assertIn("work-brief.md", launched["argv"][-1])
         brief = open(os.path.join(local, "work-brief.md"), encoding="utf-8").read()
         for word in ("되돌릴 수 없는 일", "규칙끼리 부딪", "요구사항이 뒤집힐", "asks.md", "f1 ask:",
-                     "[l1 → l1 gig f1]", "step plan", "model: opus"):
+                     "[l1 → l1 gig f1]", "step plan", "`reviewer`·`opus`", "`runner`·`sonnet`"):
             self.assertIn(word, brief)
         self.assertNotIn("SendMessage", brief)  # 긱은 리드에게 직접 보내지 않는다(묻는 글은 기록에)
         os.makedirs(os.path.join(self.home, "fake-status"))
@@ -451,6 +452,20 @@ class OpenTest(FlowCase):
         self.assertEqual(done.returncode, 2, done.stderr)
         self.assertIn("push", done.stderr)
 
+    def test_gig_subagent_roles(self):
+        """긱을 띄울 때 규칙의 역할 표(subagents.roles)를 claude --agents 로 싣는다 — 이름·description·prompt·model. 지시 글은 역할
+        이름으로 부르게 한다(리뷰어 reviewer, 시험 돌리기 runner)."""
+        self.open_()
+        with open(os.path.join(SRC, "rules", "coding-job.json"), encoding="utf-8") as f:
+            roles = json.load(f)["subagents"]["roles"]
+        want = dict((name, {"description": r["description"], "prompt": r["prompt"], "model": r["model"]})
+                    for name, r in roles.items())
+        with open(os.path.join(self.home, "fake-launch.log")) as f:
+            argv = json.loads(f.readline())["argv"]
+        self.assertEqual(json.loads(argv[argv.index("--agents") + 1]), want)
+        self.assertEqual(want["reviewer"]["model"], "opus")
+        self.assertEqual(want["runner"]["model"], "sonnet")
+
     def test_models_from_settings(self):
         self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "model": {
             "work": "sonnet", "review": "claude-opus-5-5"}, "verify": {"submit": ["true"], "confirm": ["true"]}}))
@@ -464,6 +479,42 @@ class OpenTest(FlowCase):
         for role, model in (("work", "sonnet"), ("review", "claude-opus-5-5")):
             with open(os.path.join(local, role + "-settings.json")) as f:
                 self.assertEqual(json.load(f)["model"], model)
+
+    def test_size_picks_work_model(self):
+        """open --size small 이면 작업 긱을 model.work_small 로 띄우고(실행 줄·긱 설정·흐름 기록), 리뷰 긱은 그대로. 칸이 없거나
+        normal 이면 model.work(없으면 opus)."""
+        local = os.path.join(self.lead, ".agents", "coding-jobs", ".local", "l1", "f1")
+        self.open_()  # 칸 없음·크기 안 줌 → opus
+        record = json.load(open(os.path.join(local, "record.json")))
+        self.assertEqual((record["size"], record["model"]), ("normal", "opus"))
+        self.js("abandon", "f1", "다시")
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "model": {"work_small": "sonnet"},
+                                                          "verify": {"submit": ["true"], "confirm": ["true"]}}))
+        self.gig = self.lead + "-gig-f2"
+        self.js("open", "f2", "--requirements", self.req, "--lead", "l1")  # 칸이 있어도 normal 이면 model.work
+        self.gig = self.lead + "-gig-f3"
+        self.js("open", "f3", "--requirements", self.req, "--lead", "l1", "--size", "small")
+        with open(os.path.join(self.home, "fake-launch.log")) as f:
+            runs = [json.loads(line)["argv"] for line in f.read().splitlines()]
+        self.assertEqual([a[a.index("--model") + 1] for a in runs], ["opus", "opus", "sonnet"])
+        small = os.path.join(self.lead, ".agents", "coding-jobs", ".local", "l1", "f3")
+        with open(os.path.join(small, "work-settings.json")) as f:
+            self.assertEqual(json.load(f)["model"], "sonnet")
+        record = json.load(open(os.path.join(small, "record.json")))
+        self.assertEqual((record["size"], record["model"], record["gigs"]["work"]["model"]), ("small", "sonnet", "sonnet"))
+        bad = self.flow("open", "f4", "--requirements", self.req, "--lead", "l1", "--size", "big", ok=False)
+        self.assertEqual(bad.returncode, 2)
+
+    def test_fable_in_work_small_refused(self):
+        for size in ("small", "normal"):
+            with self.subTest(size=size):
+                self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "model": {"work_small": "fable"},
+                                                                  "verify": {"submit": [], "confirm": []}}))
+                done = self.flow("open", "f1", "--requirements", self.req, "--lead", "l1", "--size", size, ok=False)
+                self.assertEqual(done.returncode, 2)
+                self.assertIn("model.work_small", done.stderr)
+                self.assertIn("fable은 띄우지 않는다", done.stderr)
+                self.assertFalse(os.path.exists(self.gig))
 
     def test_fable_refused_before_anything(self):
         for model in ("fable", "Claude-FABLE-5"):
@@ -1538,7 +1589,8 @@ class VerifyExcludeTest(FlowCase):
     TASK = ".agents/tasks/l1/1-x/history.md"
 
     def conf(self, exclude):
-        verify = {"submit": ["true"], "confirm": ["true"]}
+        # reuse_never ["*"] — 리베이스 뒤 앞 통과 재사용(ReuseTest)을 끄고 코드 트리 정의만 본다
+        verify = {"submit": ["true"], "confirm": ["true"], "reuse_never": ["*"]}
         if exclude is not None:
             verify["exclude"] = exclude
         self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "verify": verify}))
@@ -1702,9 +1754,17 @@ machine = args[0]
 branch = args[args.index("--branch") + 1] if "--branch" in args else None
 with open(%(log)r, "a") as f:
     f.write(" ".join(args) + "\n")
+picked = None
+if machine == "--pick":  # 고르기 — FAKE_PICK 의 기기를 고른 꼴(fail 이면 실패)
+    machine = os.environ.get("FAKE_PICK", "me")
+    if machine == "fail":
+        sys.stderr.write("agent: 모르는 인자 --pick\n")
+        sys.exit(2)
+    picked = "덜 바쁜 기기 %%s 를 골랐다 — me 0.80(부하 3.20/4), far 0.10(부하 0.40/4)" %% machine
 if machine == "me":
     print(json.dumps({"machine": "me", "local": True, "exec_prefix": [], "root": %(lead)r, "marketplace": %(kit)r,
-                      "prepared": {"root": "present", "settings": None, "marketplace": None, "branch": None}}))
+                      "prepared": {"root": "present", "settings": None, "marketplace": None, "branch": None},
+                      "notices": [picked] if picked else []}))
     sys.exit(0)
 if machine != "far":
     sys.stderr.write("agent: 설정에 없는 기기: %%s\n" %% machine)
@@ -1728,7 +1788,8 @@ if branch:
 print(json.dumps({"machine": "far", "local": False, "exec_prefix": [%(ssh)r, "far-host"], "root": root,
                   "marketplace": %(kit)r, "prepared": {"root": made, "settings": "present", "marketplace": "present",
                                                         "branch": moved},
-                  "notices": ["그 기기의 모음(%(kit)s)은 우리가 보낸 사본이 아니라 그대로 쓴다 — 판이 다를 수 있다"]}))
+                  "notices": ["그 기기의 모음(%(kit)s)은 우리가 보낸 사본이 아니라 그대로 쓴다 — 판이 다를 수 있다"]
+                             + ([picked] if picked else [])}))
 """
 
 
@@ -1854,6 +1915,44 @@ class FarOpenTest(FarCase):
         done = self.flow("send", "f1", "x", ok=False)
         self.assertEqual(done.returncode, 2)
         self.assertIn("다른 기기에 닿는 길", done.stderr)
+
+
+class FarPickTest(FarCase):
+    """open 에 --machine 이 없으면 닿는 법 명령에 기기를 고르게 한다(`<명령 줄> --pick --need claude --branch <리드 가지>`) — 고른
+    까닭은 그 명령의 알림 한 줄. 고르기가 실패하면 이 기기(알림 한 줄), --machine 을 주면 고르지 않는다(FarOpenTest)."""
+
+    def open_here(self):
+        return self.js("open", "f1", "--requirements", self.req, "--lead", "l1")
+
+    def test_open_without_machine_picks_the_less_busy_machine(self):
+        self.env["FAKE_PICK"] = "far"
+        got = self.open_here()
+        self.assertEqual((got["machine"], got["worktree"]), ("far", self.gig))
+        self.assertEqual(self.reaches(), ["--pick --need claude --branch main"])
+        self.assertIn("덜 바쁜 기기 far 를 골랐다 — me 0.80(부하 3.20/4), far 0.10(부하 0.40/4)", got["notices"])
+        self.assertEqual(self.record()["machine"], "far")
+        self.assertFalse(os.path.exists(self.lead_gig))
+
+    def test_picked_this_machine_is_the_plain_path(self):
+        got = self.open_here()  # FAKE_PICK 없음 — 이 기기를 골랐다
+        self.assertEqual((got["machine"], got["worktree"]), (None, self.lead_gig))
+        self.assertIsNone(self.record().get("machine"))
+        self.assertTrue(any("골랐다" in n for n in got["notices"]), got["notices"])
+
+    def test_pick_failing_falls_back_here_with_one_notice(self):
+        self.env["FAKE_PICK"] = "fail"
+        got = self.open_here()
+        self.assertEqual((got["machine"], got["worktree"]), (None, self.lead_gig))
+        said = [n for n in got["notices"] if "기기를 고르지 못해" in n]
+        self.assertEqual(len(said), 1, got["notices"])
+        self.assertIn("모르는 인자 --pick", said[0])
+
+    def test_no_lead_token_does_not_pick(self):
+        self.env.pop("CLAUDE_CODE_OAUTH_TOKEN")
+        got = self.open_here()
+        self.assertEqual(got["worktree"], self.lead_gig)
+        self.assertFalse(os.path.exists(self.reach_log))  # 닿는 법 명령을 부르지 않았다
+        self.assertTrue(any("토큰" in n and "이 기기" in n for n in got["notices"]), got["notices"])
 
 
 class FarFlowTest(FarCase):
@@ -3081,8 +3180,10 @@ class LeadSettingsTest(FlowCase):
         self.put(self.mine, {"verify": {"run": ["make", "l1"]}})
         got = self.conf()
         self.assertEqual(got["_file"], self.mine)
+        with open(os.path.join(SRC, "presets", "settings.json"), encoding="utf-8") as f:
+            never = json.load(f)["verify"]["reuse_never"]  # 칸이 없으면 플러그인 기본
         self.assertEqual(got["verify"], {"run": ["make", "l1"], "submit": [], "confirm": [], "status": [], "at": "gig",
-                                         "exclude": []})
+                                         "exclude": [], "reuse_never": never, "narrow": []})
         self.assertNotIn("terminal", got)
         self.assertNotIn("model", got)
 
@@ -3471,7 +3572,7 @@ class OutsideStatusTest(WatchCase):
         pid = self.watcher()["pid"]
         os.kill(pid, 15)  # 지켜보기가 끝난 뒤에는 끊긴 상태 명령의 자식(sleep)도 남지 않는다
         until(lambda: not self.alive(pid), seconds=5)
-        ps = lambda:subprocess.run(["ps", "-A", "-o", "command="], stdout=subprocess.PIPE, universal_newlines=True).stdout
+        ps = lambda:subprocess.run(["ps", "-ww", "-A", "-o", "command="], stdout=subprocess.PIPE, universal_newlines=True).stdout
         until(lambda: ("sleep %s" % mark) not in ps(), seconds=5)
 
     def test_stop_while_status_hangs_leaves_no_second_watcher(self):
@@ -4099,6 +4200,88 @@ class RebaseTest(FlowCase):
         self.assertIn("git rebase --continue", brief)
         self.assertIn("스스로 리베이스를 시작하지 않는다", brief)
         self.assertIn("스스로 리베이스를 시작하지 않는다", self.flow("step", "plan", cwd=self.gig).stdout)
+
+
+FAR_DOWN_SSH = """#!/bin/sh
+for a; do last=$a; done
+case "$last" in
+  git\\ *|*"&& git "*) echo "ssh: connect to host far-host port 22: Operation timed out" >&2; exit 255;;
+esac
+export FAKE_AT=far
+exec sh -c "$last"
+"""  # 그 기기가 잠든 흉내 — 패키지 부르기(python3 …)는 닿고 git 한 줄은 ssh 가 닿지 못한다(끝 확인 도중 잠든 꼴)
+
+
+class FarFixedHashTest(FarCase):
+    """다른 기기 긱의 '고침' 근거 해시 — 끝 확인 도중 그 기기에 닿지 않으면 review.md 를 고치라 하지 않고 멈춘다(짝 표가 있었는데
+    긱 기기가 잠들어 git 이 돌지 않자 '후보를 못 찾았다 — review.md 를 고쳐 done 을 다시'로 막힌 사례). 옛 객체가 긱 기기에
+    없어도 리드 저장소(check 가 가져온 긱 커밋)에 있으면 patch-id 로 리드 쪽에서 판정한다. 코드가 실제로 달라졌으면 그대로 막는다."""
+
+    fixed_after_review = RebaseTest.fixed_after_review
+    new_of = RebaseTest.new_of
+    inspect4 = RebaseTest.inspect4
+    lead_commit = RebaseTest.lead_commit
+
+    def forget_far(self, sha):
+        """옛 커밋 객체를 그 기기의 저장소에서 없앤다."""
+        git(self.far_root, "reflog", "expire", "--expire=now", "--all")
+        subprocess.run(["git", "-C", self.gig, "update-ref", "-d", "ORIG_HEAD"], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL)
+        git(self.far_root, "gc", "-q", "--prune=now")
+        self.assertNotEqual(subprocess.run(["git", "-C", self.far_root, "cat-file", "-e", sha + "^{commit}"],
+                                           stderr=subprocess.DEVNULL).returncode, 0)
+
+    def brought(self):
+        """check 가 긱 커밋을 리드 저장소의 고정 ref 로 가져온 꼴."""
+        git(self.lead, "fetch", "-q", self.far_root, "+refs/heads/gig/l1/f1:refs/coding-job/gig/l1/f1")
+
+    def hand_rebase(self, drop=None):
+        """흐름 밖 도구의 리베이스 — 짝 표 없는 rebase 기록. drop: 옮기지 않는(잃은) 커밋."""
+        git(self.far_root, "fetch", "-q", self.lead, "+refs/heads/main:refs/heads/main")
+        cut = git(self.gig, "log", "--format=%H", "--grep", "^f1 req:", "-1") + "^"
+        rows = git(self.gig, "log", "--reverse", "--format=%H", cut + "..HEAD").split()
+        git(self.gig, "reset", "-q", "--hard", "main")
+        for sha in rows:
+            if sha != drop:
+                git(self.gig, "cherry-pick", "--allow-empty", "--keep-redundant-commits", sha)
+        self.gig_commit("f1 rebase: a → b")
+
+    def test_far_unreachable_during_end_check_stops_without_review_fix(self):
+        fixed = self.fixed_after_review()
+        self.lead_commit("lead.txt", "x")
+        self.assertTrue(self.js("rebase", "f1")["rebased"])
+        self.forget_far(fixed)
+        _, problems = self.inspect4(True)  # 닿으면 짝 표로 통과한다
+        self.assertEqual(problems, [])
+        with open(os.path.join(self.bin, "fake-ssh"), "w") as f:
+            f.write(FAR_DOWN_SSH)
+        done = self.flow("inspect", "f1", ok=False)
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        for word in ("far 기기", "Operation timed out", "review.md 는 고치지 않는다"):
+            self.assertIn(word, done.stderr)
+        self.assertNotIn("고쳐 커밋", done.stdout + done.stderr)
+
+    def test_old_object_only_on_lead_side_found_by_patch_id(self):
+        fixed = self.fixed_after_review()
+        self.brought()
+        self.lead_commit("lead.txt", "x")
+        self.hand_rebase()
+        new = self.new_of("f1 fix: B1 고침")
+        self.assertNotEqual(new, fixed)
+        self.forget_far(fixed)
+        got, problems = self.inspect4(True)
+        self.assertEqual(problems, [])
+        self.assertTrue(any("리드 저장소" in w and new[:11] in w for w in got["warnings"]), got["warnings"])
+
+    def test_fix_lost_in_hand_rebase_is_still_refused(self):
+        """리드 저장소의 옛 객체로 보니 고친 커밋의 변경이 가지에 없다 — 코드가 실제로 달라졌으니 막는다."""
+        fixed = self.fixed_after_review()
+        self.brought()
+        self.lead_commit("lead.txt", "x")
+        self.hand_rebase(drop=fixed)
+        self.forget_far(fixed)
+        _, problems = self.inspect4(False)
+        self.assertTrue(any("B1" in p and "이 브랜치의 커밋 해시로 시작해야 한다" in p for p in problems), problems)
 
 
 class TrustedScriptsTest(FlowCase):
@@ -4818,6 +5001,186 @@ class ResumeTest(FlowCase):
         self.assertTrue(self.record()["gigs"]["work"]["resumed_at"])
         self.assertEqual(self.js("status")["coding_jobs"][0]["work"], "idle")
         self.assertEqual(open(os.path.join(self.gig, "half.txt")).read(), "작업 중\n")
+
+    def test_relaunch_keeps_flow_model_and_size_flips_it(self):
+        """작은 흐름(open --size small)은 다시 띄워도 기록한 모델 그대로(설정이 바뀌어도). coding-job size <흐름> normal 은 기록의
+        크기·모델만 고치고 다시 띄워야 한다고 알린다 — 다음 resume 부터 그 모델."""
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "model": {"work_small": "sonnet"},
+                                                          "verify": {"submit": ["true"], "confirm": ["true"]}}))
+        self.js("open", "f1", "--requirements", self.req, "--lead", "l1", "--size", "small")
+        self.gig_commit("f1 plan: 설계", {self.rec("plan.md"): plan_text()})
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "model": {"work_small": "haiku"},
+                                                          "verify": {"submit": ["true"], "confirm": ["true"]}}))
+        self.down()
+        self.js("resume", "f1")
+        last = self.launches()[-1]["argv"]
+        self.assertEqual(last[last.index("--model") + 1], "sonnet")
+        got = self.js("size", "f1", "normal")
+        self.assertEqual((got["size"], got["model"], got["before"]), ("normal", "opus", {"size": "small", "model": "sonnet"}))
+        self.assertTrue(got["relaunch_needed"])
+        self.assertTrue(any("pause f1" in n for n in got["notices"]))
+        self.assertEqual((self.record()["size"], self.record()["model"]), ("normal", "opus"))
+        before = len(self.launches())
+        self.js("pause", "f1")
+        self.js("resume", "f1")
+        self.assertEqual(len(self.launches()), before + 1)
+        last = self.launches()[-1]["argv"]
+        self.assertEqual(last[last.index("--model") + 1], "opus")
+        with open(os.path.join(self.lead, ".agents", "coding-jobs", ".local", "l1", "f1", "work-settings.json")) as f:
+            self.assertEqual(json.load(f)["model"], "opus")
+        self.assertEqual(self.record()["gigs"]["work"]["model"], "opus")
+        self.assertIn("이미 normal", self.flow("size", "f1", "normal", ok=False).stderr)
+        self.assertEqual(git(self.gig, "log", "-1", "--format=%s"), "f1 size: normal — 빠진 설계 검토·둘째 리뷰어를 돌린다")
+
+    def small_settings(self, **extra):
+        data = {"terminal": "fake", "model": {"work_small": "sonnet"}, "verify": {"submit": ["true"], "confirm": ["true"]}}
+        data.update(extra)
+        self.write(self.tmp, "settings.json", json.dumps(data))
+
+    def test_small_flow_skips_plan_review_and_uses_one_reviewer(self):
+        """작은 흐름: req 커밋 본문에 '크기: small', 첫 지시에 작은 흐름 안내, plan 뒤 바로 step test, step review 는 리뷰어 하나
+        (single), 리드의 review(설계 검토)는 거절한다. 기록 models 는 plan·impl 모두 work_small."""
+        self.small_settings()
+        self.js("open", "f1", "--requirements", self.req, "--lead", "l1", "--size", "small")
+        req = git(self.gig, "log", "--format=%s%n%b", "--grep", "f1 req:")
+        self.assertIn("크기: small", req)
+        self.assertIn("작은 흐름(size small)", self.launches()[0]["argv"][-1] + open(
+            os.path.join(self.lead, ".agents", "coding-jobs", ".local", "l1", "f1", "work-brief.md"), encoding="utf-8").read())
+        self.assertEqual(self.record()["models"], {"plan": "sonnet", "impl": "sonnet"})
+        self.assertIn("바로", self.flow("step", "plan", cwd=self.gig).stdout)
+        self.gig_commit("f1 plan: 설계", {self.rec("plan.md"): plan_text()})
+        self.assertIn("건너뛴다", self.flow("review", "f1", ok=False).stderr)
+        self.flow("step", "test", cwd=self.gig)
+        self.gig_commit("f1 test: #1 시험", {"test_calc.py": "from calc import add\n"})
+        self.gig_commit("f1 run: #1 구현", {"calc.py": "def add(a, b):\n    return a + b\n",
+                                           self.rec("plan.md"): plan_text("x")})
+        text = self.flow("step", "review", cwd=self.gig).stdout
+        fixed = open(os.path.join(SCRIPTS, "review", "reviewers", "single.md"), encoding="utf-8").read()
+        self.assertIn(fixed.rstrip("\n"), text)
+        self.assertIn("reviewers/single.md", text)
+        self.assertNotIn("reviewers/behavior.md", text)
+
+    def small_until_done(self):
+        """작은 흐름을 open 부터 done 까지 — 설계 검토가 없어 plan-review.md 도 없다."""
+        self.small_settings()
+        self.js("open", "f1", "--requirements", self.req, "--lead", "l1", "--size", "small")
+        self.gig_commit("f1 plan: 설계", {self.rec("plan.md"): plan_text()})
+        self.gig_commit("f1 test: #1 시험", {"test_calc.py": "from calc import add\n"})
+        self.gig_commit("f1 run: #1 구현", {"calc.py": "def add(a, b):\n    return a + b\n",
+                                           self.rec("plan.md"): plan_text("x")})
+        self.gig_commit("f1 review: 지적 없음", {
+            self.rec("reviewers/single.md"): "## 지적\n\n- 없음\n",
+            self.rec("review.md"): "## 지적\n\n- 없음\n\n## 처리\n\n- 없음\n"})
+        self.gig_commit("f1 done: 끝", {self.rec("retro.md"): "## 요구 대조\n\n- R1 → calc.py\n"})
+
+    def test_small_flow_inspect_skips_plan_review_check(self):
+        """작은 흐름(plan-review.md 없음)의 끝 확인 4 는 설계 검토 check 를 건너뛰어 통과하고, merge 가 끝 확인에서 멈추지 않는다.
+        코드 검토 check 는 그대로 — 처리 없는 코드 검토 지적은 여전히 막는다."""
+        self.small_until_done()
+        self.assertFalse(os.path.exists(os.path.join(self.gig, self.rec("plan-review.md"))))
+        done = self.flow("inspect", "f1", ok=False)
+        check4 = [c for c in json.loads(done.stdout)["checks"] if c["n"] == 4][0]
+        self.assertEqual(check4["problems"], [])
+        self.assertTrue(check4["ok"])
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        self.assertNotIn("끝 확인이 통과하지 않았다", self.flow("merge", "f1", ok=False).stderr)
+
+    def test_small_flow_inspect_still_checks_code_review(self):
+        self.small_until_done()
+        self.gig_commit("f1 fix: 지적 더함", {self.rec("review.md"): "## 지적\n\n- B1 · 꼭 · 버그\n\n## 처리\n\n- 없음\n"})
+        self.gig_commit("f1 done: 다시")
+        check4 = [c for c in json.loads(self.flow("inspect", "f1", ok=False).stdout)["checks"] if c["n"] == 4][0]
+        self.assertEqual(check4["problems"], ["코드 검토: 처리가 없는 지적 B1"])
+
+    def test_normal_flow_inspect_without_plan_review_fails(self):
+        """normal 흐름은 plan-review.md 가 없으면 지금처럼 끝 확인 4 가 설계 검토 '없다' 로 실패한다."""
+        self.until_done()
+        os.remove(os.path.join(self.gig, self.rec("plan-review.md")))
+        self.gig_commit("f1 fix: 설계 검토 글 지움")
+        self.gig_commit("f1 done: 다시")
+        check4 = [c for c in json.loads(self.flow("inspect", "f1", ok=False).stdout)["checks"] if c["n"] == 4][0]
+        self.assertFalse(check4["ok"])
+        self.assertTrue(any(p.startswith("설계 검토:") and "plan-review.md 가 없다" in p for p in check4["problems"]),
+                        check4["problems"])
+
+    def test_size_up_reopens_missed_plan_review(self):
+        """small 로 구현까지 간 흐름을 normal 로 올리면 'f1 size: normal' 커밋이 남고, review 가 (마지막 단계가 plan 이 아니어도)
+        빠진 설계 검토를 연다. 설계 검토 끝 글은 리뷰어 둘로 review 부터 다시 하라고 알린다."""
+        self.small_settings()
+        self.js("open", "f1", "--requirements", self.req, "--lead", "l1", "--size", "small")
+        self.gig_commit("f1 plan: 설계", {self.rec("plan.md"): plan_text()})
+        self.gig_commit("f1 test: #1 시험", {"test_calc.py": "from calc import add\n"})
+        got = self.js("size", "f1", "normal")
+        self.assertIn("coding-job review f1", got["next"])
+        self.assertEqual(git(self.gig, "log", "-1", "--format=%s"), "f1 size: normal — 빠진 설계 검토·둘째 리뷰어를 돌린다")
+        self.assertTrue(self.js("status")["coding_jobs"][0].get("upsized"))
+        self.js("review", "f1")
+        self.assertEqual(git(self.gig, "log", "-1", "--format=%s"), "f1 plan-review-ask: 설계 검토를 리뷰 긱에 맡김")
+        self.gig_commit("f1 plan-review: 통과", {self.rec("plan-review.md"): "## 지적\n\n- 없음\n"})
+        got = self.js("resume", "f1")
+        self.assertIn("리뷰어 둘", got["text"])
+        self.assertIn("이미 normal", self.flow("size", "f1", "normal", ok=False).stderr)
+        self.assertIn("small 로 내리지 않는다", self.flow("size", "f1", "small", ok=False).stderr)
+
+    def test_work_impl_swaps_model_after_plan_review(self):
+        """설정 model.work_impl 이 있으면 설계 검토 끝(resume)에 작업 긱을 그 모델로 같은 대화(--resume)에서 갈아 띄우고 설계 검토
+        글을 첫 글로 넘긴다. 기록: models {plan, impl}·phase·model — 다시 띄워도 구현 모델을 지킨다."""
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "model": {"work_impl": "sonnet"},
+                                                          "verify": {"submit": ["true"], "confirm": ["true"]}}))
+        self.open_()
+        sid = self.record()["gigs"]["work"]["session_id"]
+        self.assertEqual((self.record()["models"], self.record()["phase"]), ({"plan": "opus"}, "plan"))
+        self.gig_commit("f1 plan: 설계", {self.rec("plan.md"): plan_text()})
+        self.js("review", "f1")
+        self.gig_commit("f1 plan-review: 통과", {self.rec("plan-review.md"): "## 지적\n\n- 없음\n"})
+        before = len(self.launches())
+        got = self.js("resume", "f1")
+        self.assertTrue(got["relaunched"])
+        self.assertEqual((got["model"], got["sent"]), ("sonnet", True))
+        self.assertEqual(len(self.launches()), before + 1)
+        last = self.launches()[-1]["argv"]
+        self.assertEqual((last[last.index("--model") + 1], last[last.index("--resume") + 1]), ("sonnet", sid))
+        self.assertIn("설계 검토 끝", last[-1])
+        record = self.record()
+        self.assertEqual((record["models"], record["phase"], record["model"], record["gigs"]["work"]["model"]),
+                         ({"plan": "opus", "impl": "sonnet"}, "impl", "sonnet", "sonnet"))
+        self.down()
+        self.js("resume", "f1")
+        last = self.launches()[-1]["argv"]
+        self.assertEqual(last[last.index("--model") + 1], "sonnet")
+
+    def test_work_impl_off_keeps_model(self):
+        """model.work_impl 이 없으면 설계 검토 뒤에도 갈아 띄우지 않고 글만 보낸다(models.impl 은 설계 단계와 같은 모델)."""
+        self.open_()
+        self.gig_commit("f1 plan: 설계", {self.rec("plan.md"): plan_text()})
+        self.js("review", "f1")
+        self.gig_commit("f1 plan-review: 통과", {self.rec("plan-review.md"): "## 지적\n\n- 없음\n"})
+        before = len(self.launches())
+        got = self.js("resume", "f1")
+        self.assertFalse(got["relaunched"])
+        self.assertEqual(len(self.launches()), before)
+        self.assertEqual(self.record()["models"], {"plan": "opus", "impl": "opus"})
+
+    def test_work_impl_fable_and_small_forbid_setting(self):
+        for bad in ("fable", ""):
+            self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "model": {"work_impl": bad},
+                                                              "verify": {"submit": [], "confirm": []}}))
+            done = self.flow("open", "f1", "--requirements", self.req, "--lead", "l1", ok=False)
+            self.assertEqual(done.returncode, 2)
+            self.assertIn("model", done.stderr)
+            self.assertFalse(os.path.exists(self.gig))
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "size": {"small_forbid": "x"},
+                                                          "verify": {"submit": [], "confirm": []}}))
+        self.assertIn("size.small_forbid", self.flow("open", "f1", "--requirements", self.req, "--lead", "l1",
+                                                     ok=False).stderr)
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "size": {"small_forbid": ["*.sql"]},
+                                                          "verify": {"submit": ["true"], "confirm": ["true"]}}))
+        self.open_()
+        with open(os.path.join(self.lead, ".agents", "coding-jobs", ".local", "l1", "f1", "work-settings.json")) as f:
+            hooks = json.dumps(json.load(f)["hooks"], ensure_ascii=False)
+        self.assertIn("--small-forbid", hooks)
+        self.assertIn("*.sql", hooks)
 
     def test_outside_lead_seat_reads_right_and_refuses_relaunch(self):
         """리드가 아닌 자리(환경의 홈이 흐름 기록의 홈과 다름)에서 부른 status 는 긱 상태를 리드 자리와 같게 낸다(일하는 긱을
@@ -5696,3 +6059,212 @@ class StateTest(FlowCase):
         self.assertNotIn("notices", got)
         self.assertFalse(os.path.exists(seen))
         self.assertEqual(git(self.lead, "rev-parse", "HEAD"), head)
+
+
+class ReuseTest(FlowCase):
+    """리베이스 뒤 앞 통과 재사용(libs/reuse.py) — 바탕에 새로 들어온 파일이 흐름이 바꾼 파일과 겹치지 않고 제외 글롭
+    (verify.reuse_never — 칸이 없으면 플러그인 기본)에도 걸리지 않으면 검증을 다시 돌지 않고 check·pass 를 '재사용' 으로 남긴다."""
+
+    def conf(self, **verify):
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "verify": verify}))
+
+    def lead_commit(self, rel, text):
+        self.write(self.lead, rel, text)
+        git(self.lead, "add", "-A")
+        git(self.lead, "commit", "-qm", "lead %s" % rel)
+
+    def passed(self):
+        """기본 설정(제외 글롭 = 플러그인 기본)으로 check·pass 를 남긴 뒤, 확인 명령을 늘 실패로 바꾼다 — 뒤의 pass 는 재사용으로만 남는다."""
+        self.conf(submit=["true"], confirm=["true"])
+        self.until_done()
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        self.conf(submit=["true"], confirm=["false"])
+
+    def last_body(self, step):
+        return git(self.gig, "log", "-1", "--format=%B", "--grep", "^f1 %s:" % step)
+
+    def test_merge_reuses_when_base_change_does_not_overlap(self):
+        self.passed()
+        self.lead_commit("lead.txt", "x")
+        got = self.js("merge", "f1")
+        self.assertIn("앞 통과 재사용·check·pass 기록 커밋", got["steps"])
+        self.assertIn("fast-forward 합침", got["steps"])
+        self.assertEqual(got["reused"]["reused"]["files"], 1)
+        first = got["reused"]["reused"]["pass"]  # 리베이스로 다시 쓰인 앞 pass
+        self.assertEqual(git(self.lead, "log", "-1", "--format=%s", first), "f1 pass: 확인 명령 통과: true")
+        line = "재사용: 앞 통과 %s, 바탕 변경 1파일 겹침 없음" % first[:12]
+        subjects = git(self.lead, "log", "--format=%s", "-6").splitlines()
+        self.assertIn("f1 check: 앞 통과 재사용", subjects)
+        self.assertIn("f1 pass: %s" % line, subjects)
+        body = git(self.lead, "log", "-1", "--format=%B", "--grep", "^f1 pass: 재사용")
+        self.assertIn(line, body)
+        self.assertIn("코드 트리: ", body)
+        self.assertIn("검증한 커밋: ", body)
+
+    def test_overlap_reruns(self):
+        self.lead_commit("shared.txt", "a\n1\n2\n3\n4\n5\nb\n")
+        self.passed()
+        # 흐름이 shared.txt 첫 줄을 바꾸고 check·pass 를 다시 — 리드는 끝 줄을 바꾼다(부딪히지 않고 겹친다)
+        self.gig_commit("f1 fix: 공유", {"shared.txt": "A\n1\n2\n3\n4\n5\nb\n"})
+        self.gig_commit("f1 done: 다시")
+        self.conf(submit=["true"], confirm=["true"])
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        self.conf(submit=["true"], confirm=["false"])
+        self.lead_commit("shared.txt", "a\n1\n2\n3\n4\n5\nB\n")
+        done = self.flow("merge", "f1", ok=False)
+        self.assertIn("리베이스로 코드 트리가 바뀌어 pass 가 무효", done.stderr)
+        self.assertNotIn("재사용", git(self.gig, "log", "--format=%s"))
+
+    def notices_of_merge(self):
+        """멈춘 merge 의 멈춤 글 줄들 — 재사용하지 못한 까닭이 붙는다."""
+        done = self.flow("merge", "f1", ok=False)
+        self.assertIn("pass 가 무효", done.stderr)
+        return done.stderr.splitlines()
+
+    def test_default_never_globs_rerun(self):
+        self.passed()
+        self.lead_commit("web/package.json", "{}\n")
+        notices = self.notices_of_merge()
+        self.assertTrue(any("verify.reuse_never" in n and "web/package.json(package.json)" in n for n in notices), notices)
+
+    def test_never_globs_from_settings(self):
+        self.passed()
+        self.conf(submit=["true"], confirm=["false"], reuse_never=["docs/*"])
+        self.lead_commit("docs/a.md", "x\n")
+        self.assertTrue(any("docs/a.md(docs/*)" in n for n in self.notices_of_merge()))
+
+    def test_unverified_pass_is_not_reused(self):
+        self.conf()
+        self.until_done()
+        self.js("check", "f1")
+        self.js("pass", "f1", "--unverified", "시험")
+        self.lead_commit("lead.txt", "x")
+        self.assertTrue(any("검증 없이 넘긴" in n for n in self.notices_of_merge()))
+
+    def test_rebase_reuses_and_chains(self):
+        self.passed()
+        self.lead_commit("lead.txt", "x")
+        got = self.js("rebase", "f1")
+        self.assertIn("앞 통과 재사용·check·pass 기록 커밋", got["steps"])
+        self.lead_commit("lead2.txt", "y")  # 재사용 pass 를 근원으로 한 번 더 — 바탕 변경은 그 뒤 1파일
+        got = self.js("merge", "f1")
+        self.assertIn("fast-forward 합침", got["steps"])
+        source = got["reused"]["reused"]["pass"]
+        self.assertTrue(git(self.lead, "log", "-1", "--format=%s", source).startswith("f1 pass: 재사용: "))
+        self.assertIn("재사용: 앞 통과 %s, 바탕 변경 1파일 겹침 없음" % source[:12],
+                      git(self.lead, "log", "--format=%s", "-6"))
+
+    def test_check_reuses_after_rebase_without_reuse(self):
+        self.passed()
+        self.conf(submit=["true"], confirm=["false"], reuse_never=["*"])
+        self.lead_commit("lead.txt", "x")
+        self.js("rebase", "f1")  # 제외 '*' — 재사용하지 않는다
+        self.assertNotIn("재사용", git(self.gig, "log", "--format=%s"))
+        self.conf(submit=["false"], confirm=["false"])  # 맡기는 명령도 실패 — check 는 재사용으로만 지나간다
+        got = self.js("check", "f1")
+        self.assertFalse(got["submitted"])
+        self.assertIn("재사용", got["note"])
+        self.assertIn("pass 유효", self.js("merge", "f1")["steps"])
+
+    def test_run_way_does_not_launch_on_reuse(self):
+        mark = os.path.join(self.tmp, "ran")
+        self.conf(run=["sh", "-c", "echo x >> %s" % mark])
+        self.until_done()
+        tree = self.js("check", "f1")["tree"]
+        state = os.path.join(self.lead, ".agents", "coding-jobs", ".local", "_verify", tree, "state.json")
+        wait_until(lambda: json.load(open(state)).get("ended") is not None)
+        self.js("pass", "f1")
+        self.lead_commit("lead.txt", "x")
+        got = self.js("merge", "f1")
+        self.assertIn("앞 통과 재사용·check·pass 기록 커밋", got["steps"])
+        self.assertEqual(open(mark).read(), "x\n")  # 검증 명령은 처음 한 번만 돌았다
+
+
+class ReuseMatchTest(unittest.TestCase):
+    def test_globs(self):
+        sys.path.insert(0, SCRIPTS)
+        from coding_job.libs import reuse
+        self.assertEqual(reuse.matches("backend/build.gradle.kts", ["*.gradle.kts"]), "*.gradle.kts")
+        self.assertEqual(reuse.matches("backend/libs/x/A.java", ["libs"]), "libs")
+        self.assertEqual(reuse.matches("backend/E_interface/A.java", ["*interface*"]), "*interface*")
+        self.assertIsNone(reuse.matches("backend/app/A.java", ["libs", "*.gradle"]))
+        self.assertEqual(reuse.matches("docs/a/b.md", ["docs/*"]), "docs/*")
+        self.assertIsNone(reuse.matches("x/docs/b.md", ["docs/*"]))
+        self.assertEqual(reuse.matches("anything", ["*"]), "*")
+
+
+class NarrowTest(FlowCase):
+    """done 전 좁은 검사(coding-job narrow, 긱) — 설정 verify.narrow 에서 흐름이 바꾼 코드 파일에 맞는 항목만 돌리고 증거를 흐름 기록
+    폴더의 narrow-check.json 에 쓴다(관문 narrow-checked 가 그 증거를 본다 — guard 시험 NarrowGateTest)."""
+
+    def conf(self, narrow):
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "verify": {
+            "submit": ["true"], "confirm": ["true"], "narrow": narrow}}))
+
+    def until_review(self):
+        self.until_done()
+        git(self.gig, "reset", "-q", "--soft", "HEAD~1")  # done 커밋만 걷어 낸다(관문 앞 자리)
+        git(self.gig, "reset", "-q")
+
+    def evidence(self):
+        with open(os.path.join(self.gig, self.rec("narrow-check.json")), encoding="utf-8") as f:
+            return json.load(f)
+
+    def code_tree(self):
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(self.tmp, "narrow-index"))
+        for args in (["read-tree", "HEAD"], ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".agents/coding-jobs"]):
+            subprocess.run(["git", "-C", self.gig] + args, env=env, check=True)
+        return subprocess.run(["git", "-C", self.gig, "write-tree"], env=env, check=True, stdout=subprocess.PIPE,
+                              universal_newlines=True).stdout.strip()
+
+    def test_runs_only_matching_checks(self):
+        self.conf([{"paths": ["*.py"], "run": ["sh", "-c", "echo {flow} ok"]},
+                   {"paths": ["web/*"], "run": ["false"]}])
+        self.until_review()
+        got = self.js("narrow", cwd=self.gig)
+        self.assertTrue(got["ok"])
+        data = self.evidence()
+        self.assertEqual([c["run"] for c in data["checks"]], [["sh", "-c", "echo f1 ok"]])
+        self.assertEqual((data["checks"][0]["exit_code"], data["checks"][0]["tail"]), (0, ["f1 ok"]))
+        self.assertEqual((data["files"], data["none"], data["tree"]), (2, None, self.code_tree()))
+
+    def test_failure_exits_1(self):
+        self.conf([{"paths": ["calc.py"], "run": ["sh", "-c", "echo 틀림; exit 3"]}])
+        self.until_review()
+        done = self.flow("narrow", cwd=self.gig, ok=False)
+        self.assertEqual(done.returncode, 1)
+        self.assertFalse(json.loads(done.stdout)["ok"])
+        self.assertEqual((self.evidence()["checks"][0]["exit_code"], self.evidence()["checks"][0]["tail"]), (3, ["틀림"]))
+
+    def test_no_setting_writes_none(self):
+        self.conf([])
+        self.until_review()
+        self.assertTrue(self.js("narrow", cwd=self.gig)["ok"])
+        self.assertEqual((self.evidence()["checks"], self.evidence()["none"]), ([], "설정 verify.narrow 없음"))
+
+    def test_no_matching_check(self):
+        self.conf([{"paths": ["web/*"], "run": ["false"]}])
+        self.until_review()
+        self.assertTrue(self.js("narrow", cwd=self.gig)["ok"])
+        self.assertIn("맞는 검사 없음", self.evidence()["none"])
+
+    def test_uncommitted_code_refused(self):
+        self.conf([])
+        self.until_review()
+        self.write(self.gig, "calc.py", "x = 1\n")
+        done = self.flow("narrow", cwd=self.gig, ok=False)
+        self.assertIn("커밋 안 된 코드 변경", done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.gig, self.rec("narrow-check.json"))))
+
+    def test_outside_gig_refused(self):
+        self.conf([])
+        self.open_()
+        self.assertIn("긱 작업 경로", self.flow("narrow", ok=False).stderr)
+
+    def test_bad_setting_refused(self):
+        self.conf([])
+        self.until_review()
+        self.conf([{"paths": [], "run": ["true"]}])  # 설정을 읽는 모든 명령이 멈춘다 — 열고 나서 바꾼다
+        self.assertIn("verify.narrow", self.flow("narrow", cwd=self.gig, ok=False).stderr)

@@ -226,7 +226,7 @@ class FarWatchTest(FarBase):
         self.far_home = os.path.join(self.far_folder, ".agents", "home", "claude")
 
     def command_of(self, pid):
-        done = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
+        done = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
         return done.stdout.strip() if done.returncode == 0 else ""
 
     def test_watcher_lives_on_the_far_machine_from_its_kit_and_stop_takes_it_down_there(self):

@@ -1,6 +1,6 @@
 """토큰 풀 읽기·고쳐 쓰기 — 스튜디오 세팅 파일의 `agents.agent-auth` 칸(libs/settings.py)의 `tokens`.
 
-정책의 기본 숫자(limit·fallback·recover)는 플러그인 기본값 src/presets/policy.json. 세팅의 토큰 항목에 없거나 일부만 있으면 채운다.
+정책의 기본 숫자(limit·fallback·recover·reset_grace)는 플러그인 기본값 src/presets/policy.json. 세팅의 토큰 항목에 없거나 일부만 있으면 채운다.
 검사(problems)·오류 글에 토큰 값은 싣지 않는다.
 """
 import copy
@@ -15,6 +15,7 @@ from libs.errors import Stop
 
 POLICY_FILE = os.path.join(paths.PRESETS_DIR, "policy.json")
 PARTS = ("limit", "fallback", "recover")
+GRACE = "reset_grace"  # 리셋 유예(분) — 창마다가 아니라 토큰마다 숫자 하나
 WINDOWS = ("five_hour", "seven_day")
 ENTRY_KEYS = ("token", "account", "issued", "policy")
 NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -28,11 +29,17 @@ COPIES = ("세팅 파일을 바꿨다 — 다른 기기에 물려준 세팅 사�
 def defaults():
     with open(POLICY_FILE, encoding="utf-8") as f:
         value = json.load(f)
-    return {part: dict(value[part]) for part in PARTS}
+    out = {part: dict(value[part]) for part in PARTS}
+    out[GRACE] = value[GRACE]
+    return out
 
 
 def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100
+
+
+def _minutes(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
 
 
 def _date(value):
@@ -77,8 +84,10 @@ def _entry_problems(where, entry):
         elif not check(policy[key]):
             found.append("%s.policy.%s: %s 여야 한다" % (where, key, words))
     for key in policy:
-        if key not in ("order", "enabled") + PARTS:
+        if key not in ("order", "enabled", GRACE) + PARTS:
             found.append("%s.policy: 모르는 칸 %s" % (where, key))
+    if GRACE in policy and not _minutes(policy[GRACE]):
+        found.append("%s.policy.%s: 0 이상의 숫자(분)여야 한다" % (where, GRACE))
     for part in PARTS:
         caps = policy.get(part)
         if part not in policy:
@@ -133,6 +142,7 @@ def fill(tokens):
         policy = entry["policy"]
         for part in PARTS:
             policy[part] = dict(base[part], **(policy.get(part) or {}))
+        policy.setdefault(GRACE, base[GRACE])
     return out
 
 

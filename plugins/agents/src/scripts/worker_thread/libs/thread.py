@@ -73,7 +73,7 @@ mine || { echo "[worker-thread] 이 띄움 스크립트는 이번 주인이 아�
 old=$(cat "$dir/pid" 2>/dev/null)
 case "$old" in
   ""|*[!0123456789]*) ;;
-  *) if [ "$old" != "$$" ] && ps -o command= -p "$old" 2>/dev/null | grep -qF "$dir/launch.sh $own"; then
+  *) if [ "$old" != "$$" ] && ps -ww -o command= -p "$old" 2>/dev/null | grep -qF "$dir/launch.sh $own"; then
        echo "[worker-thread] 같은 자리의 띄움 스크립트(pid $old)가 이미 돈다 — 끝낸다"; exit 0
      fi;;
 esac
@@ -126,7 +126,7 @@ PROBE = r'''d=$1
 [ -f "$d/pid" ] || { echo absent; exit 0; }
 pid=$(cat "$d/pid")
 case "$pid" in ""|*[!0123456789]*) echo absent; exit 0;; esac
-cmd=$(ps -o command= -p "$pid" 2>/dev/null) || { echo absent; exit 0; }
+cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null) || { echo absent; exit 0; }
 case "$cmd" in *"$d/launch.sh"*) ;; *) echo absent; exit 0;; esac
 phase=$(cat "$d/phase" 2>/dev/null)
 echo "${phase:-running} $pid"'''
@@ -201,7 +201,7 @@ echo ended'''
 TTY_PS = r'''t=$1
 [ -c "$t" ] || { echo gone; exit 0; }
 echo tty
-ps -o stat=,pid=,ppid=,args= -t "${t#/dev/}" 2>/dev/null
+ps -ww -o stat=,pid=,ppid=,args= -t "${t#/dev/}" 2>/dev/null
 exit 0'''
 TTY_OF_PID = 'ps -o tty= -p "$1" 2>/dev/null; exit 0'  # 그 프로세스의 제어 터미널(없으면 ? 꼴)
 READ_TTY = 'cat "$1/tty" 2>/dev/null; exit 0'  # 띄움 스크립트가 적은 제 탭의 tty

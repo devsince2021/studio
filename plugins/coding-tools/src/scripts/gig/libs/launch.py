@@ -87,7 +87,21 @@ def _token_file(token_dir, token):
     return path
 
 
-def command_line(worktree, home, name, model, settings, prompt, token_path, session_id=None, resume=None, once=None):
+def check_agents(agents):
+    """--agents 글 — 비지 않은 JSON 객체(하위 에이전트 이름 → 정의)여야 한다. 그대로(글) 돌려준다, 없으면 None."""
+    if agents is None:
+        return None
+    try:
+        value = json.loads(agents)
+    except ValueError as error:
+        raise Stop("--agents 가 JSON 이 아니다: %s" % error)
+    if not isinstance(value, dict) or not value:
+        raise Stop("--agents 는 비지 않은 JSON 객체(하위 에이전트 이름 → 정의)다: %r" % agents[:200])
+    return agents
+
+
+def command_line(worktree, home, name, model, settings, prompt, token_path, session_id=None, resume=None, once=None,
+                 agents=None):
     claude = os.environ.get("CODING_TOOLS_GIG_CLAUDE") or "claude"
     parts = ["mkdir", shlex.quote(once), "2>/dev/null", "||", "exit", "0;"] if once else []
     parts += ["cd", shlex.quote(worktree), "&&", "CLAUDE_CONFIG_DIR=" + shlex.quote(home)]
@@ -96,6 +110,8 @@ def command_line(worktree, home, name, model, settings, prompt, token_path, sess
         parts.append('%s="$(cat %s; rm -f %s)"' % (TOKEN_ENV, q, q))
     parts += [claude, "--dangerously-skip-permissions", "--permission-mode", "bypassPermissions", "--name", shlex.quote(name),
               "--model", shlex.quote(check_model(model)), "--settings", shlex.quote(settings)]
+    if agents:
+        parts += ["--agents", shlex.quote(check_agents(agents))]  # 긱 하위 에이전트 역할(이름·description·prompt·model)
     if resume:
         parts += ["--resume", shlex.quote(resume)]
     elif session_id:
@@ -120,9 +136,11 @@ def _login_missing(terminal, handle, seconds):
 
 
 def launch(worktree, home, name, model, settings, prompt, terminal, token_dir, wait, session_id=None, resume=None,
-           given=None):
-    """given: (토큰, 그 출처) — 부르는 쪽이 표준 입력으로 건넨 토큰(--token-stdin). 없으면 마더 세션을 찾는다(account.resolve)."""
+           given=None, agents=None):
+    """given: (토큰, 그 출처) — 부르는 쪽이 표준 입력으로 건넨 토큰(--token-stdin). 없으면 마더 세션을 찾는다(account.resolve).
+    agents: claude --agents 로 실을 하위 에이전트 정의 JSON 글(없으면 싣지 않는다)."""
     model = check_model(model)
+    agents = check_agents(agents)
     for label, path in (("--worktree", worktree), ("--home", home)):
         if not path or not os.path.isabs(path) or not os.path.isdir(path):
             raise Stop("%s 는 있는 폴더의 절대 경로다: %r" % (label, path))
@@ -154,7 +172,7 @@ def launch(worktree, home, name, model, settings, prompt, terminal, token_dir, w
     try:
         trust_added = trust.add(home, worktree)
         once = once_mark(home)
-        line = command_line(worktree, home, name, model, settings, prompt, token_path, session_id, resume, once)
+        line = command_line(worktree, home, name, model, settings, prompt, token_path, session_id, resume, once, agents)
         del token
         terminal, handle, opened = tabs.open_tab(ready["terminal"], worktree, name, line, once)
     except BaseException:

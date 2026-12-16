@@ -6,8 +6,9 @@
   2. 지금 자리가 든 git 저장소의 본 저장소 자리 아래 `.claude/studio.local.json` — quick 이면 git 을 부르지 않고 파일만 읽어 찾는다
      (작업 경로의 '.git' 파일 → gitdir → commondir). 꼴이 낯설면 git 으로 넘긴다.
 
-칸의 꼴: {"agents": {"command-rules": {"rules": [규칙, …], "paths": {"<이름>": "<경로>"}}}} — rules 는 프로젝트 규칙에 더하는 기기 규칙,
-paths 는 규칙이 '@이름' 으로 가리키는 기기 값(꼴 검사는 cmdrules). 이 밖의 칸은 모르는 칸이다. 이 패키지는 세팅 파일을 읽기만 한다.
+칸의 꼴: {"agents": {"command-rules": {"rules": [규칙, …], "paths": {"<이름>": "<경로>"}, "allow_fable": false}}} — rules 는
+프로젝트 규칙에 더하는 기기 규칙, paths 는 규칙이 '@이름' 으로 가리키는 기기 값(꼴 검사는 cmdrules), allow_fable 은 하위 에이전트
+부름에 fable 을 허락하는 스위치(사용자가 허락했을 때만 true, 기본 꺼짐 — cmdrules.fable_allowed). 이 밖의 칸은 모르는 칸이다. 이 패키지는 세팅 파일을 읽기만 한다.
 
 옛 칸: 명령 규칙은 tools 플러그인 guard 에 있다가 옮겨 왔다. 0.9.0 한 판만 옛 칸 coding-tools.guard·tools.guard 의
 rules·paths 를 읽었고 0.9.1 에 걷었다 — 훅은 새 칸만 읽는다. config check 만 옛 칸에 그 둘이 남았는지 보고(leftovers — 값은 쓰지 않는다)
@@ -25,7 +26,8 @@ KEYS = ("agents", "command-rules")
 WHERE = ".".join(KEYS)
 RULES = "rules"
 PATHS = "paths"
-KNOWN = (RULES, PATHS)
+ALLOW_FABLE = "allow_fable"
+KNOWN = (RULES, PATHS, ALLOW_FABLE)
 # 옛 칸들 — 0.9.0 한 판만 읽었다. 이제 config check 가 rules·paths 가 남았는지만 본다(leftovers)
 OLD_KEYS = (("coding-tools", "guard"), ("tools", "guard"))
 SKELETON = {}  # 빈 뼈대의 이 칸 — rules·paths 는 골라서
@@ -138,7 +140,7 @@ def leftovers(path):
 
 
 def problems(value):
-    """쓸 칸의 모르는 칸(rules·paths 밖) — 문제 글 목록. rules·paths 의 꼴은 cmdrules 가 본다."""
+    """쓸 칸의 모르는 칸(rules·paths·allow_fable 밖) — 문제 글 목록. rules·paths·allow_fable 의 꼴은 cmdrules 가 본다."""
     return ["%s.%s 은 모르는 칸이다(아는 칸: %s) — 무시" % (WHERE, key, ", ".join(KNOWN))
             for key in sorted(value or {}) if key not in KNOWN]
 

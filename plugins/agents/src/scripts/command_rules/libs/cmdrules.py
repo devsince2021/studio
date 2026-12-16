@@ -4,6 +4,8 @@
 판정 종류는 코드, 내용은 설정이다(쓰는 프로젝트의 낱말은 코드에 없다). 예외 둘 — 내장 판정 rm-bare-var(bare_rm: rm 대상의 맨
 변수를 설정 없이 늘 막고 "${VAR:?}" 고친 꼴을 보인다)와 cd-file-op(cd_file_op: cd·pushd 뒤 같은 명령의 rm·mv·cp 같은 파일 바꾸기를
 막고 cd 없이 전체 경로를 쓰게 한다). 둘 다 Claude Code 가 확인 창을 띄워 세션이 멈추는 꼴이라 내용이 프로젝트마다 다르지 않다.
+셋째 내장 판정 subagent-model(subagent_model: Bash 가 아니라 하위 에이전트 부름 Agent·Task 의 model — 없거나 빈 글이면 막고, fable 은
+세팅 agents.command-rules.allow_fable 이 true 일 때만 지나간다)도 설정 없이 늘 건다.
 - deny: 명령 자리의 이름(`names` — 바탕 이름)과 인자 꼴(`args` — 인자를 빈칸 하나로 이은 글에 찾는 정규식, 없으면 아무 인자나)이
   맞으면 막는다. `sub`(하위 명령 낱말 목록)를 두면 하위 명령이 그 하나일 때만 — git 은 값을 받는 전역 옵션(`-C <자리>`·`-c k=v`·
   `--git-dir` 등)과 다른 앞 옵션을 건너뛴 첫 낱말, 다른 이름은 `-`로 시작하지 않는 첫 낱말 — 이고 `args`는 그 뒤 낱말에 찾는다.
@@ -544,6 +546,50 @@ def cd_file_op(command, cwd):
                 " 멈춘다. cd 와 이어 쓰지 말고 전체 경로로 한 명령씩 돌린다(`%s /abs/dir/file`, git 은 `git -C <dir> …`)."
                 % (CD_OP, name, name))
     return None
+
+
+
+# ── 내장 판정 subagent-model(설정 없이 늘 건다 — 하위 에이전트 부름 Agent·Task) ──
+# 규칙: 하위 에이전트는 model 을 적어 부른다(opus·sonnet). 빼면 부른 세션의 모델을 물려받아, 메인이 fable 인 세션의 하위가 말없이
+# fable 로 돈다. fable 은 사용자 허락이 있을 때만 — 세팅 agents.command-rules.allow_fable 이 true 일 때만 지나간다(기본 꺼짐).
+# 정본은 여기 한 자리다. coding-tools 긱 울타리(guard)는 이 판정을 다시 하지 않고 역할 표(subagent_type·model)만 본다 — 역할 표의
+# 모델이 opus·sonnet 이라 빈 값·fable 은 거기서도 지나가지 못한다(플러그인끼리 import 하지 않는다, 경계 규칙).
+SUBAGENT = "subagent-model"
+SUBAGENT_TOOLS = ("Agent", "Task")
+FABLE = re.compile("fable", re.I)
+
+
+def subagent_model(tool_input, allow_fable=False):
+    """하위 에이전트 부름(Agent·Task 의 tool_input)을 막을 까닭 한 줄 또는 None — model 이 없거나 빈 글이면, fable 을 담으면(대소문자
+    무시) allow_fable 이 아닐 때 막는다."""
+    from command_rules.libs import settings
+    model = tool_input.get("model") if isinstance(tool_input, dict) else None
+    model = model.strip() if isinstance(model, str) else ""
+    if not model:
+        return ("명령 규칙(내장) %s: 하위 에이전트는 model 을 opus 나 sonnet 으로 적어 부른다 — 빼면 부른 세션의 모델을 "
+                "물려받는다(지금: 없음)" % SUBAGENT)
+    if FABLE.search(model) and not allow_fable:
+        return ("명령 규칙(내장) %s: fable 은 명시적 허락이 있을 때만 쓴다 — model 을 opus 나 sonnet 으로 적는다. 사용자가 허락하면 "
+                "세팅 %s.%s 를 true 로 켠다(지금: %s)" % (SUBAGENT, settings.WHERE, settings.ALLOW_FABLE, model))
+    return None
+
+
+def fable_allowed(cwd):
+    """(세팅 agents.command-rules.allow_fable 이 true 인가, 문제들). 세팅이 없거나 깨졌거나 칸이 true 가 아니면 False(막는 쪽).
+    true·false 가 아닌 값은 문제 글과 함께 False."""
+    from command_rules.libs import settings
+    value = None
+    try:
+        for here in anchors(cwd):  # load_machine 과 같은 차례 — 시작 자리에서 찾으면 그것, 아니면 cwd 쪽
+            path, value = settings.section(here, quick=True)
+            if path is not None:
+                break
+    except Exception as error:  # noqa: BLE001 — 세팅이 깨졌으면 허락이 없는 것으로 본다
+        return False, ["세팅을 읽지 못해 %s 을 꺼짐으로 본다: %s" % (settings.ALLOW_FABLE, error)]
+    found = (value or {}).get(settings.ALLOW_FABLE, False)
+    if not isinstance(found, bool):
+        return False, ["%s.%s 는 true·false 다(지금 %r) — 꺼짐으로 본다" % (settings.WHERE, settings.ALLOW_FABLE, found)]
+    return found, []
 
 
 def ssh_remote(argv):

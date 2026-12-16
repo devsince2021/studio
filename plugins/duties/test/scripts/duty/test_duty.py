@@ -1,6 +1,7 @@
 """duty — 맡은 일(duty)의 기록 파일이 원본이고 에이전트는 명령으로만 고친다. 훅 셋이 그 파일을 본다:
-UserPromptSubmit(이번 턴 시작 표시)·Stop(기록 관문·기한 없는 대기 — 장부와 답 끝 `대기:` 줄, 네 줄 보여 주기)·SessionStart(열린 duty 넣기)·
-PreCompact(정리 전 기록). 걷은 턴 끝 판정(랄프 루프·헛돌기·오래된 대기·자기 일 대기 다섯)은 막지 않는지만 본다.
+UserPromptSubmit(이번 턴 시작 표시)·Stop(기록 관문·기한 없는 대기 — 장부와 답 끝 `대기:` 줄·남은 열림·진행·올리지 않은 다음 일,
+네 줄 보여 주기)·SessionStart(열린 duty 넣기)·
+PreCompact(정리 전 기록). 걷은 턴 끝 판정(헛돌기·오래된 대기·자기 일 대기 다섯)은 막지 않는지만 본다.
 
 명령과 훅 모두 실제 입구(src/scripts/duty/main.py)를 하위 프로세스로 부르고, 훅은 표준 입력에 Claude Code 훅 입력 꼴 JSON 을 그대로
 넣는다. Claude 홈은 시험마다 새 임시 폴더(CLAUDE_CONFIG_DIR), HOME 도 임시 폴더, STUDIO_SETTINGS 는 없는 경로(기본값).
@@ -259,7 +260,7 @@ class DueTest(Case):
         before = self.saved()
         got = self.due(home=self.home)
         self.assertEqual(self.saved(), before)  # 쓰지 않는다
-        self.assertEqual((got["open"], got["idle_ok"]), (4, True))
+        self.assertEqual((got["open"], got["idle_ok"]), (4, False))  # #4 가 열림으로 남았다
         rows = {w["id"]: w for w in got["waits"]}
         self.assertEqual(sorted(rows), [1, 2, 3])
         self.assertEqual((rows[1]["who"], rows[1]["why"], rows[1]["name"], rows[1]["counterpart"]),
@@ -268,6 +269,17 @@ class DueTest(Case):
         self.assertTrue(rows[2]["late_seconds"] < 0 and rows[2]["counterpart"] is None)  # 자기 일은 상대 없음
         self.assertIsNone(rows[3]["counterpart"])  # 이름 꼴이 아니다
         self.assertTrue(rows[3]["check_by"].endswith("+00:00"))
+
+    def test_open_or_active_is_not_idle_ok_even_with_dated_wait(self):
+        self.duty("add", "남은 일")
+        self.duty("add", "답 기다림")
+        self.duty("wait", "2", "--who", "사용자", "--why", "판 확인", "--check-by", "30")
+        self.assertEqual(self.due(home=self.home)["idle_ok"], False)  # 열림 + 확인 시각 있는 대기
+        self.duty("start", "1")
+        self.assertEqual(self.due(home=self.home)["idle_ok"], False)  # 진행 + 확인 시각 있는 대기
+        self.duty("wait", "1", "--who", "lead2", "--why", "리뷰", "--check-by", "30")
+        got = self.due(home=self.home)
+        self.assertEqual((got["open"], got["idle_ok"]), (2, True))  # 모두 확인 시각 있는 대기
 
     def test_open_without_deadline_is_not_idle_ok(self):
         self.duty("add", "남은 일")
@@ -378,8 +390,9 @@ class GateTest(Case):
         self.assertIn("두 번째", again.stderr)
 
 
-class NoLoopTest(Case):
-    """랄프 루프·헛돌기는 걷었다 — 열림·진행 duty 가 남아도 턴 끝을 막지 않고 네 줄을 보인다(기한 없는 쉼은 바깥 살핌이 본다)."""
+class BusyTest(Case):
+    """남은 일 — 열림·진행 duty 가 하나라도 있으면 대기와 무관하게 막는다(busy=<번호>). 쉬어도 되는 것은 끝나지 않은 duty 가 없거나
+    남은 것이 모두 확인 시각 있는 대기일 때. 헛돌기 표지(spins)는 걷었다."""
 
     def setUp(self):
         super().setUp()
@@ -388,15 +401,47 @@ class NoLoopTest(Case):
         self.duty("add", "교대 인계")
         self.duty("start", "1")
 
-    def test_open_or_active_do_not_block(self):
+    def test_open_and_active_block_once(self):
+        done = self.stop()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("남은 일: #1 machine-b 시험(진행), #2 교대 인계(열림)", done.stderr)
+        self.assertIn("duty start <번호>", done.stderr)
+        self.assertIn("duty done <번호>", done.stderr)
+        self.assertIn("(duties-key: busy=1,2)", done.stderr)
+        self.transcript_with(json.dumps({"content": done.stderr}))
+        again = self.stop(active=True)  # 같은 까닭의 두 번째는 지나간다
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("두 번째", again.stderr)
+        self.assertNotIn("spins", self.saved()["duties"][0])
+
+    def test_open_with_dated_wait_blocks(self):
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
+        done = self.stop()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("(duties-key: busy=2)", done.stderr)
+        self.assertIn("#2 교대 인계(열림)", done.stderr)
+        self.assertNotIn("#1 machine-b", done.stderr)
+
+    def test_active_with_dated_wait_blocks(self):
+        self.duty("wait", "2", "--who", "lead2", "--why", "리뷰", "--check-by", "60")
+        done = self.stop()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("(duties-key: busy=1)", done.stderr)
+        self.assertIn("#1 machine-b 시험(진행)", done.stderr)
+
+    def test_all_waiting_passes(self):
+        self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
+        self.duty("wait", "2", "--who", "lead2", "--why", "리뷰", "--check-by", "90")
         done = self.stop()
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(self.shown(done), "지시: #1 machine-b 시험, #2 교대 인계\n진행 중: #1 machine-b 시험\n"
-                                           "남은 지시: #2 교대 인계\n대기: 없음")
         self.assertNotIn("duties-key", done.stderr)
-        again = self.stop(active=True)  # 이어 도는 중에도 막지 않고 표지·부모 알림도 없다
-        self.assertEqual(again.returncode, 0, again.stderr)
-        self.assertNotIn("spins", self.saved()["duties"][0])
+
+    def test_nothing_left_passes(self):
+        self.duty("done", "1", "--evidence", "통과 12개")
+        self.duty("done", "2", "--evidence", "취소: 필요 없음")
+        done = self.stop()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("duties-key", done.stderr)
 
     def test_waiting_or_done_lets_stop_and_shows_lines(self):
         self.duty("wait", "1", "--who", "사용자", "--why", "판 확인", "--check-by", "60")
@@ -414,6 +459,66 @@ class NoLoopTest(Case):
         done = self.stop(env=env)
         self.assertEqual(done.returncode, 0)
         self.assertEqual(self.shown(done), "지시: 없음 — 답만\n진행 중: 없음\n남은 지시: 없음\n대기: 없음")
+
+
+class NextWorkTest(Case):
+    """답 끝에 스스로 정한 다음 일 문장(답 끝 머리 줄 앞 몇 줄)이 있는데 이번 턴에 add·note 가 없으면 막는다(next)."""
+
+    def setUp(self):
+        super().setUp()
+        self.prompt()
+
+    def answer(self, body, left="없음", waits="없음"):
+        return "%s\n\n지시: 없음\n남은 지시: %s\n대기: %s" % (body, left, waits)
+
+    def test_next_sentence_without_add_blocks(self):
+        self.duty("none", "질문에 답만")
+        for body in ("문서를 고쳤다.\n다음은 README 표를 맞추겠다.", "시험 통과.\n이어서 전체 시험을 돌린다.",
+                     "정리했다.\n내일 배포할 예정이다.", "끝.\n- **다음으로 billing 설정을 옮깁니다.**"):
+            done = self.stop(last_assistant_message=self.answer(body))
+            self.assertEqual(done.returncode, 2, body)
+            self.assertIn("(duties-key: next)", done.stderr, body)
+            self.assertIn("duty add", done.stderr, body)
+            self.assertIn(body.splitlines()[-1].replace("- ", "").replace("**", ""), done.stderr, body)
+
+    def test_add_or_note_this_turn_passes(self):
+        self.duty("add", "README 표 맞추기")
+        self.duty("wait", "1", "--who", "사용자", "--why", "표 꼴 답", "--check-by", "60")  # 남은 일(busy)은 따로 — 여기선 대기로
+        body = "물었다.\n다음은 README 표를 맞추겠다."
+        done = self.stop(last_assistant_message=self.answer(body, "#1 README 표 맞추기", "사용자 — #1 (확인 10:00)"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.prompt("표 꼴은 그대로")
+        self.duty("note", "1", "표 꼴 그대로")
+        done = self.stop(last_assistant_message=self.answer(body, "#1 README 표 맞추기", "사용자 — #1 (확인 10:00)"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+
+    def test_no_next_sentence_passes(self):
+        self.duty("none", "질문에 답만")
+        for body in ("문서를 고쳤다.", "다음은 확인 차례다.", "잘 돌면 좋겠다.", "이걸 하겠습니까?",
+                     "```\n다음은 고치겠다\n```", "> 이어서 돌린다."):
+            done = self.stop(last_assistant_message=self.answer(body))
+            self.assertEqual(done.returncode, 0, body + "\n" + done.stderr)
+
+    def test_only_last_lines_and_untracked_work(self):
+        self.duty("none", "질문에 답만")
+        far = "다음은 README 표를 맞추겠다.\n" + "\n".join("줄 %d." % n for n in range(6))
+        self.assertEqual(self.stop(last_assistant_message=self.answer(far)).returncode, 0)
+        self.duty("add", "표 맞추기")
+        self.duty("wait", "1", "--who", "사용자", "--why", "답", "--check-by", "60")
+        self.prompt("계속")
+        self.duty("none", "이어 감")
+        done = self.stop(last_assistant_message=self.answer("답 오면 #1 을 이어 하겠다.", "#1 표 맞추기",
+                                                            "사용자 — #1 (확인 10:00)"))
+        self.assertEqual(done.returncode, 0, done.stderr)  # 끝나지 않은 duty 번호를 대면 이미 올라간 일
+
+    def test_second_same_next_passes(self):
+        self.duty("none", "질문에 답만")
+        first = self.stop(last_assistant_message=self.answer("다음은 정리하겠다."))
+        self.assertEqual(first.returncode, 2)
+        self.transcript_with("{}", json.dumps({"content": first.stderr}))
+        again = self.stop(active=True, last_assistant_message=self.answer("다음은 정리하겠다!"))
+        self.assertEqual(again.returncode, 0)
+        self.assertIn("두 번째", again.stderr)
 
 
 class NoDueWaitTest(Case):

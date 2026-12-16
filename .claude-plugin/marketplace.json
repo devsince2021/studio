@@ -45,6 +45,11 @@
       "name": "branding-tools",
       "source": "./plugins/branding-tools",
       "category": "productivity"
+    },
+    {
+      "name": "3d-modeling-tools",
+      "source": "./plugins/3d-modeling-tools",
+      "category": "productivity"
     }
   ]
 }

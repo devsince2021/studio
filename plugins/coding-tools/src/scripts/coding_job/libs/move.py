@@ -210,7 +210,7 @@ def _move(fl, machine, wait):
     mother = work.lead_home(fl, record)
     work.need_account(mother, far=bool(new.machine))
     conf = place.settings(fl.lead_worktree, fl.lead, fl.records_root)
-    model = entry.get("model") or place.model(conf, "work")
+    model = work.gig_model(record, conf, "work")
     terminal = entry.get("terminal") or conf.get("terminal")
     home = new.gig_home or mother  # 새 기기의 긱 홈(리드와 같은 기기면 리드 홈을 같이)
     if new.machine:
@@ -305,7 +305,7 @@ def _move(fl, machine, wait):
         m.did("verify", "끝 커밋 %s·작업 경로 지문 %s·대화 기록 sha256 %s 같음" % (tip[:12], after["tree"][:12], talk_sha[:12]))
 
         m.step = "resume"
-        settings_text = json.dumps(work.gig_settings(new, "work", home, model, conf["_trusted"]), ensure_ascii=False,
+        settings_text = json.dumps(work.gig_settings(new, "work", home, model, conf["_trusted"], conf.get("_small_forbid")), ensure_ascii=False,
                                    indent=2) + "\n"
         settings_path = os.path.join(new.gig_local, "work-settings.json")
         work.put_text(new, settings_path, settings_text)  # 리드와 같은 기기면 리드 쪽 사본 자리(옛 긱은 다른 기기 것을 쓴다)

@@ -15,11 +15,12 @@ python3 plugins/coding-tools/src/scripts/gig/main.py <명령> …
 ```
 cd <작업 경로> && CLAUDE_CONFIG_DIR=<리드 홈> [CLAUDE_CODE_OAUTH_TOKEN="$(cat <임시 파일>; rm -f <임시 파일>)"] \
   claude --dangerously-skip-permissions --permission-mode bypassPermissions --name <이름> --model <모델> --settings <설정 파일> \
-         (--session-id <새 id> | --resume <이을 id>) <첫 지시>
+         [--agents <하위 에이전트 정의 JSON>] (--session-id <새 id> | --resume <이을 id>) <첫 지시>
 ```
 
 - 권한 모드: 한 줄에 늘 `--permission-mode bypassPermissions`를 박고 긱 설정 파일에도 `permissions.defaultMode: "bypassPermissions"`를 둔다 — 리드 홈의 `defaultMode`와 상관없이 모든 긱(open·relaunch·move)이 같은 모드로 뜬다(모드가 갈리면 세션끼리 글 받기에 허락 창이 뜬다).
 - 모델: 한 줄에 늘 `--model`(꼭 받는 입력)을 박는다 — 홈 settings의 `model`은 `/model` 한 번에 바뀌어 믿지 않는다. fable을 담은 값(대소문자 무시)은 아무것도 하기 전에 거절한다.
+- 하위 에이전트: `--agents <JSON 글>`을 주면 한 줄에 `claude --agents`로 그대로 싣는다 — 비지 않은 JSON 객체(이름 → `description`·`prompt`·`model`)가 아니면 아무것도 하기 전에 거절한다. 무엇을 실을지는 부르는 쪽이 정한다(coding-job 은 규칙의 역할 표 `subagents.roles`). 안 주면 싣지 않는다.
 
 - 홈: 긱은 리드의 Claude 홈(`--home`)을 같이 쓴다.
 - 계정(`libs/account.py`): 긱은 그것을 띄우는 세션(**마더 세션**)의 계정을 따라간다. 차례 ① `launch`를 부른 프로세스의 환경 `CLAUDE_CODE_OAUTH_TOKEN` ② 마더 세션 Claude 프로세스의 환경 ③ 없음(홈의 로그인). Claude는 자기가 띄우는 도구 셸(Bash)의 자식에게 이 값을 넘기지 않아 ①만으로는 늘 ③으로 떨어졌다(그래서 긱이 로그인 없이 뜰 수 있었다).
@@ -83,7 +84,7 @@ cd <작업 경로> && CLAUDE_CONFIG_DIR=<리드 홈> [CLAUDE_CODE_OAUTH_TOKEN="$
 | 명령 | 하는 일 |
 |---|---|
 | `make --lead-worktree <> --worktree <> --branch <> [--start <갈라 낼 자리> \| --existing]` | 리드 작업 경로(다른 기기면 그 기기의 본 저장소)의 지금 HEAD — `--start`면 그 자리(리드 브랜치 이름) — 에서 브랜치와 작업 경로(`git worktree add -b`). 이미 있으면 멈춤. `--existing`이면 **이미 있는 그 브랜치**를 그대로 연다(`git worktree add`, `--start`는 보지 않음 — coding-job `move`가 받아 온 긱 브랜치), 브랜치가 없으면 멈춤. 작업 경로는 어느 쪽이든 새로(있으면 멈춤). `{"worktree","branch","base"}`(`--existing`이면 `base`는 그 브랜치 끝) |
-| `launch --worktree <> --home <> --name <> --model <모델> --settings <설정 파일> --prompt <첫 지시> [--terminal] [--token-dir] [--wait 30] [--session-id <id> \| --resume <id>]` | 위 "띄우는 꼴". 같은 이름의 긱이 그 작업 경로에서 이미 돌면 멈춤. `{"name","terminal","handle","pid","session_id","resumed","state","trust_added","account": token\|mother-token\|home-login,"fingerprint","mother","home_login","login_checked","token_file_left","model","settings","opened_at","tty","notices"}`(`tty` — 그 긱이 도는 탭의 tty, OS 로 읽음, 없으면 null)(`notices` — 탭 자리를 준비한 것, 없으면 빈 목록) |
+| `launch --worktree <> --home <> --name <> --model <모델> --settings <설정 파일> --prompt <첫 지시> [--terminal] [--token-dir] [--wait 30] [--session-id <id> \| --resume <id>] [--agents <JSON>]` | 위 "띄우는 꼴". 같은 이름의 긱이 그 작업 경로에서 이미 돌면 멈춤. `{"name","terminal","handle","pid","session_id","resumed","state","trust_added","account": token\|mother-token\|home-login,"fingerprint","mother","home_login","login_checked","token_file_left","model","settings","opened_at","tty","notices"}`(`tty` — 그 긱이 도는 탭의 tty, OS 로 읽음, 없으면 null)(`notices` — 탭 자리를 준비한 것, 없으면 빈 목록) |
 | `ready --root <자리> [--terminal]` | 그 저장소에서 탭을 열 수 있게 준비(프리셋의 `prepare`) — `launch`가 탭을 열기 전에 도는 것과 같다. 부르는 쪽이 무엇을 만들기 전에 "탭을 열 수 있나"를 먼저 볼 때(coding-job `open`이 긱 작업 경로·`req` 커밋 전에). `{"terminal","root","prepared": none\|present\|registered,"notices"}`. 못 하면 멈춤 |
 | `show --home <> --worktree <> --name <>` | `{"state": absent|idle|busy|waiting|unknown, "pid", "session_id", "raw", "since", "socket"}`(`socket` — 등록의 받은 편지함 소켓, coding-job 이 글을 직접 쓸 자리) |
 | `account --home <> [--reveal]` | 긱에 줄 계정 `{"source": env\|mother\|none, "fingerprint", "mother": {"pid","state"}, "mother_fingerprint", "home_login": yes\|no\|unknown\|null}` — 값 없음. `--reveal`이면 `token` 칸에 값도 — **부르는 쪽(coding-job)이 받아 다른 기기의 `launch --token-stdin` 표준 입력으로만 넘길 때**만 쓴다(화면·기록에 내지 않는다) |

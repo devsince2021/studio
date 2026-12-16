@@ -1,5 +1,9 @@
-"""pre-tool — 명령 규칙 훅(모든 세션의 PreToolUse Bash·mcp 도구 — 이 플러그인의 src/hooks/hooks.json 이 matcher Bash 와 mcp__.* 로
-건다, 스위치 없음).
+"""pre-tool — 명령 규칙 훅(모든 세션의 PreToolUse Bash·mcp 도구·하위 에이전트 — 이 플러그인의 src/hooks/hooks.json 이 matcher Bash,
+mcp__.*, Agent|Task 로 건다, 스위치 없음).
+
+도구 이름이 Agent·Task 면 내장 판정 subagent-model(cmdrules.subagent_model)만 본다 — model 이 없거나 빈 글이면, fable 을 담으면
+세팅 agents.command-rules.allow_fable 이 true 가 아닐 때 PreToolUse deny JSON(종료 0)으로 막는다. 세팅은 fable 일 때만 읽는다
+(cmdrules.fable_allowed — 못 읽으면 꺼짐). 자기 오류로는 막지 않는다.
 
 도구 이름(tool_name)이 Bash 가 아니면 도구 막기(tool-deny 규칙, cmdrules.judge_tool)만 본다 — 막으면 종료 0과 PreToolUse JSON
 (hookSpecificOutput.permissionDecision "deny" + permissionDecisionReason — Claude 에게 까닭이 보인다). 규칙 없음·설정 깨짐·자기 오류는
@@ -26,6 +30,8 @@ def main(args):
     try:
         data = json.loads(sys.stdin.read() or "{}")
         tool = data.get("tool_name") if isinstance(data, dict) else None
+        if tool in ("Agent", "Task"):
+            return _subagent(data)
         if isinstance(tool, str) and tool and tool != "Bash":
             return _tool(data, tool)
         tool_input = data.get("tool_input") if isinstance(data, dict) else None
@@ -48,6 +54,26 @@ def main(args):
         return 2
     if problems:
         _notice_once(data.get("session_id"), problems)
+    return 0
+
+
+def _subagent(data):
+    """하위 에이전트 부름(Agent·Task) — model 이 없거나 fable 이면(허락 없을 때) PreToolUse deny JSON(종료 0). 자기 오류로는 막지 않는다."""
+    try:
+        from command_rules.libs import cmdrules
+        tool_input = data.get("tool_input")
+        reason = cmdrules.subagent_model(tool_input)
+        if reason and isinstance(tool_input, dict) and tool_input.get("model"):  # fable — 허락 칸을 본다(빈 model 은 칸과 무관)
+            cwd = data.get("cwd") if isinstance(data.get("cwd"), str) else os.getcwd()
+            allowed, _ = cmdrules.fable_allowed(cwd)
+            reason = cmdrules.subagent_model(tool_input, allow_fable=allowed)
+    except Exception as error:  # noqa: BLE001 — 자기 오류로는 막지 않는다
+        sys.stderr.write("%s 판정하지 못해 지나간다: %s: %s\n" % (TAG, type(error).__name__, error))
+        return 0
+    if reason:
+        sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                            "permissionDecisionReason": "%s %s" % (TAG, reason)}},
+                                    ensure_ascii=False) + "\n")
     return 0
 
 

@@ -22,7 +22,7 @@ python3 plugins/coding-tools/src/scripts/inspect_/main.py run --worktree <긱 �
 
 ## 출력
 
-`{"ok", "folder", "checks": [{"n", "name", "ok", "problems": [...]}], "warnings": [...]}` — 종료 코드 0(판정은 `ok`로).
+`{"ok", "folder", "checks": [{"n", "name", "ok", "problems": [...]}], "warnings": [...], "size"}` — 종료 코드 0(판정은 `ok`로). `size`는 커밋으로 안 마지막 크기(`small`·`normal`, `libs/sizes.py`) — `coding-job inspect`가 `small`이면 4에서 설계 검토를 건너뛴다.
 
 `warnings`는 판정이 아닌 경고다(`ok`에 들지 않는다). `--base <리드 브랜치>`를 주면 제 `req` 아래에 그 브랜치에 없는 커밋(`<base>..<제 req>^`)이 있을 때 한 줄 — 개수, 그 가운데 흐름 기록 커밋(제목 `title` 꼴) 개수와 앞 셋. 리드 브랜치를 다시 쓴 뒤 옛 꼴 리베이스로 따라온 옛 리드 커밋일 수 있다(합치면 두 벌). `--base`가 없으면 이 경고는 없다. 규칙에 `plan_outside`가 있고 `plan.md`에 그 절(`## 범위 밖에 필요한 변경`)이 없으면 한 줄 — 이 절이 설계에 꼭 있게 되기 전에 낸 설계일 수 있다(판정 아님, 도는 흐름을 멈추지 않으려고).
 

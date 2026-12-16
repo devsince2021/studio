@@ -1,4 +1,4 @@
-"""coding-job 의 명령 — open·step·review·resume·pause·abandon·inspect·check·pass·rebase·merge·status·reauth·send·watch·move, 훅 lead-start,
+"""coding-job 의 명령 — open·size·step·review·resume·pause·abandon·inspect·check·pass·rebase·merge·status·reauth·send·watch·move, 훅 lead-start,
 다른 기기에서 접두 너머로 부르는 안쪽 명령 verify-state."""
 import argparse
 import json
@@ -49,8 +49,17 @@ def open_(args):
                                    "경로에서 도는 리드 세션의 이름. 주었는데 그것과 다르면 멈춘다")
     p.add_argument("--terminal")
     p.add_argument("--machine", help="긱을 둘 기기(세션 환경의 닿는 법 명령 STUDIO_REACH 로 닿는다 — agent 로 띄운 리드에서만)")
+    p.add_argument("--size", choices=place.SIZES, default="normal",
+                   help="흐름 크기 — small 이면 작업 긱을 설정 model.work_small 로 띄운다(칸이 없으면 model.work, 기본 normal)")
     o = p.parse_args(args)
-    return _out(work.open_(o.name, o.requirements, o.lead, o.terminal, o.machine))
+    return _out(work.open_(o.name, o.requirements, o.lead, o.terminal, o.machine, o.size))
+
+
+def size(args):
+    p = _waiting(_named("size"))
+    p.add_argument("size", choices=place.SIZES)
+    o = p.parse_args(args)
+    return _out(work.set_size(o.name, o.lead, o.size, o.wait))
 
 
 def step(args):
@@ -86,6 +95,13 @@ def abandon(args):
                    help="다른 기기에 닿지 못할 때 그 기기는 건드리지 않고 리드 쪽만 치운다(남았을 수 있는 것은 notices)")
     o = p.parse_args(args)
     return _out(work.abandon(o.name, o.lead, o.reason, o.keep_worktree, o.wait, o.local_only))
+
+
+def narrow(args):
+    p = argparse.ArgumentParser(prog="main.py narrow")
+    p.parse_args(args)
+    got = work.narrow()
+    return _out(got, 0 if got["ok"] else 1)
 
 
 def inspect(args):

@@ -16,7 +16,7 @@ LIBS = os.path.join(SCRIPTS, "libs")
 RULES = os.path.join(SRC, "rules", "coding-job.json")
 sys.path.insert(0, SCRIPTS)
 
-from libs import codetree, flowlog, plan, plugin, records, sock, verifyrec  # noqa: E402
+from libs import codetree, flowlog, plan, plugin, records, sizes, sock, verifyrec  # noqa: E402
 from libs.at import Done  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
@@ -233,6 +233,45 @@ class FlowLogTest(unittest.TestCase):
         self.assertFalse(flowlog.own_req(self.repo, self.git("rev-parse", "HEAD~2"), FOLDER))
 
 
+class SizesTest(unittest.TestCase):
+    """크기 판정(libs/sizes.py) — req 본문·size 커밋으로 크기를 읽고, 규칙 사본을 고치고, 막을 경로 글롭을 맞춘다."""
+
+    def rules(self):
+        with open(os.path.join(SRC, "rules", "coding-job.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_mark_and_kind(self):
+        r = self.rules()
+        commits = [{"step": "req", "body": "본문\n크기: small\n"}, {"step": "plan"}]
+        sizes.mark(r, commits)
+        self.assertEqual(sizes.kind(commits), "small")
+        commits += [{"step": "size", "rest": "normal — 올림"}]
+        sizes.mark(r, commits)
+        self.assertEqual((sizes.final(commits), sizes.kind(commits)), ("normal", "upsized"))
+        plain = [{"step": "req", "body": ""}]
+        sizes.mark(r, plain)
+        self.assertIsNone(sizes.kind(plain))
+
+    def test_sized_rules(self):
+        r = self.rules()
+        small = sizes.sized(r, [{"step": "req", "size": "small"}])
+        names = [s["name"] for s in small["steps"]]
+        self.assertNotIn("plan-review", names)
+        self.assertNotIn("plan-review-ask", names)
+        self.assertIn("reviewers/single.md", small["records"])
+        self.assertNotIn("reviewers/behavior.md", small["records"])
+        done = [s for s in small["steps"] if s["name"] == "done"][0]
+        self.assertIn("small-allowed", done["gates"])
+        self.assertEqual(sizes.sized(r, [{"step": "req"}])["steps"], r["steps"])
+
+    def test_forbidden(self):
+        globs = self.rules()["sizes"]["small_forbid"]
+        hit = sizes.forbidden(["a/b/proto/x.proto", "build.gradle", "svc/build.gradle.kts", "src/db/migration/V1.sql",
+                               "src/a.py", "docs/x.md", "api/UserContract.java", "app/interface/x.ts"], globs)
+        self.assertEqual(hit, ["a/b/proto/x.proto", "build.gradle", "svc/build.gradle.kts", "src/db/migration/V1.sql",
+                               "api/UserContract.java", "app/interface/x.ts"])
+
+
 class PlanTest(unittest.TestCase):
     def test_outside_section(self):
         top = os.path.realpath(tempfile.mkdtemp(prefix="libs-plan-"))
@@ -304,6 +343,24 @@ class CodeTreeTest(unittest.TestCase):
         self.assertIs(codetree.moved(self.repo, sha, rules()), True)  # 칸 없음 — 옛 정의
         self.commit("lead code", "lead.txt")
         self.assertIs(codetree.moved(self.repo, sha, r), True)
+
+    def test_rev_not_head_with_dirty_excluded_file(self):
+        """잰 커밋이 작업 경로의 HEAD 가 아니고 뺄 경로의 작업 파일·HEAD·그 커밋 내용이 셋 다 달라도 잰다 — 임시 인덱스에서
+        빼는 git rm 이 지움 전 안전 검사('staged content different from both the file and the HEAD')로 거절하지 않게
+        (다른 기기의 작업 경로에서 리베이스마다 전체 재검증으로 떨어지던 것)."""
+        r = records.of_record(rules(), {"exclude": [".agents/tasks"]})
+        self.commit("task a", ".agents/tasks/x.md")
+        self.commit("task b", ".agents/tasks/x.md")
+        rev = self.git("rev-parse", "HEAD")
+        self.git("rm", "-r", "-q", "--", ".agents/tasks")
+        self.git("commit", "-q", "-m", "tasks out")
+        want = self.git("rev-parse", "HEAD^{tree}")  # 그 경로를 뺀 rev 트리(기록 폴더는 아래에서 함께 뺀다)
+        self.git("reset", "-q", "--hard", "HEAD~2")  # HEAD 는 task a
+        with open(os.path.join(self.repo, ".agents/tasks/x.md"), "a", encoding="utf-8") as f:
+            f.write("dirty\n")
+        got = codetree.tree(self.repo, rev, r)
+        self.assertEqual(got, codetree.tree(self.repo, want, r))
+        self.assertEqual(got, codetree.tree(self.repo, want, rules()))  # rev 에서 그 경로를 지운 커밋과 같은 코드 트리
 
     def test_exclude_is_literal_pathspec(self):
         """꼴 검사를 지난 옛 record 의 글롭·pathspec 글도 코드 트리를 비우지 않는다 — git 을 GIT_LITERAL_PATHSPECS=1 로 돌려
@@ -406,7 +463,7 @@ class AtTimeoutTest(unittest.TestCase):
             self.assertIn("시간 한계", str(caught.exception))
             self.assertIn(at.machine or "이", str(caught.exception))
         # 이 기기에 timeout 이 있으면 그것이 제 묶음을 새로 만들어 이 기기 쪽 끊기를 비껴 간다 — 그 기기 쪽 한계(1초 늦게)가 거둔다
-        ps = lambda: subprocess.run(["ps", "-A", "-o", "command="], stdout=subprocess.PIPE, universal_newlines=True).stdout
+        ps = lambda: subprocess.run(["ps", "-ww", "-A", "-o", "command="], stdout=subprocess.PIPE, universal_newlines=True).stdout
         deadline = time.time() + 10
         while ("sleep %s" % mark) in ps() and time.time() < deadline:
             time.sleep(0.1)
@@ -484,7 +541,7 @@ class AtRemoteLimitTest(unittest.TestCase):
                 with self.assertRaises(Stop) as caught:
                     at.run(["sh", "-c", "sleep %s; echo 끝" % mark], timeout=0.5)
                 self.assertIn("시간 한계", str(caught.exception))
-                ps = lambda: subprocess.run(["ps", "-A", "-o", "command="], stdout=subprocess.PIPE,
+                ps = lambda: subprocess.run(["ps", "-ww", "-A", "-o", "command="], stdout=subprocess.PIPE,
                                             universal_newlines=True).stdout
                 deadline = time.time() + 15
                 while ("sleep %s" % mark) in ps() and time.time() < deadline:

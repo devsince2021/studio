@@ -177,6 +177,27 @@ class GigTest(unittest.TestCase):
             argv = json.loads(f.readline())["argv"]
         self.assertEqual(argv[argv.index("--model") + 1], "claude-sonnet-5")
 
+    def test_agents_on_the_line(self):
+        """--agents <JSON 객체> — 실행 줄에 claude --agents 로 그대로 싣는다(긱 하위 에이전트 역할 정의). 없으면 싣지 않는다."""
+        self.make()
+        agents = {"reviewer": {"description": "리뷰어", "prompt": "검토한다 — 'x' \"y\"", "model": "opus"},
+                  "runner": {"description": "돌리기", "prompt": "돌린다", "model": "sonnet"}}
+        code, got, _ = self.launch(extra=("--agents", json.dumps(agents, ensure_ascii=False)))
+        self.assertEqual(code, 0, got)
+        with open(os.path.join(self.home, "fake-launch.log")) as f:
+            argv = json.loads(f.readline())["argv"]
+        self.assertEqual(json.loads(argv[argv.index("--agents") + 1]), agents)
+        self.assertEqual(argv[-1], "지시 파일을 읽고 따른다.")
+
+    def test_agents_must_be_object(self):
+        self.make()
+        for bad in ("[1]", "{", "\"x\"", "{}"):
+            with self.subTest(bad=bad):
+                code, err, _ = self.launch(extra=("--agents", bad))
+                self.assertEqual(code, 2)
+                self.assertIn("--agents", err)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "fake-launch.log")))
+
     def test_fable_refused_before_anything(self):
         self.make()
         for model in ("fable", "Fable", "claude-fable-5-0", "  FABLE[1m] "):
@@ -652,7 +673,7 @@ def open_tty(test, argv, env=None):
 
 
 def tty_args(tty):
-    done = subprocess.run(["ps", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
+    done = subprocess.run(["ps", "-ww", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
                           universal_newlines=True)
     return [row.split(None, 1)[1] for row in done.stdout.splitlines()
             if row.split() and not row.split()[0].startswith("Z") and len(row.split(None, 1)) > 1]

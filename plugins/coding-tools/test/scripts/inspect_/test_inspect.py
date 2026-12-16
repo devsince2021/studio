@@ -132,6 +132,34 @@ class InspectTest(unittest.TestCase):
         self.assertEqual(self.run_with_base("lead2")["warnings"], [])
         self.assertEqual(self.run_inspect()[0]["warnings"], [])  # --base 가 없으면 보지 않는다
 
+    def small(self, upsized=False):
+        os.makedirs(os.path.join(self.wt, F), exist_ok=True)
+        with open(os.path.join(self.wt, F, "requirements.md"), "w", encoding="utf-8") as f:
+            f.write("# r\n\n## 요구\n\n- R1. 하나\n- R2. 둘\n")
+        git(self.wt, "add", "-A")
+        git(self.wt, "commit", "-q", "-m", "f1 req: 요구", "-m", "크기: small")
+        self.commit("f1 plan: 설계", {F + "/plan.md": PLAN})
+        self.commit("f1 test: #1 시험", {"test_a.py": "t"})
+        self.commit("f1 run: #1 구현", {"a.py": "a"})
+        self.commit("f1 run: #2 문서", {"doc.md": "d"})
+        if upsized:
+            self.commit("f1 size: normal — 올림")
+        self.commit("f1 review: 통과", {F + "/review.md": "x", F + "/reviewers/single.md": "x"})
+        self.commit("f1 done: 끝", {F + "/retro.md": "- R2 → doc.md\n"})
+
+    def test_small_flow_without_plan_review(self):
+        """작은 흐름(req 본문 '크기: small')은 설계 검토 없이 사슬이 맞고 리뷰어 기록은 single 하나. normal 로 올린 흐름이 설계
+        검토·리뷰어 둘 없이 끝나면 걸린다."""
+        self.small()
+        got, checks = self.run_inspect()
+        self.assertTrue(got["ok"], json.dumps(got, ensure_ascii=False))
+        other = InspectTest("test_good")
+        other.setUp()
+        self.addCleanup(other.tearDown)
+        other.small(upsized=True)
+        got, _ = other.run_inspect()
+        self.assertFalse(got["ok"], json.dumps(got, ensure_ascii=False))
+
     def test_good(self):
         self.good()
         got, checks = self.run_inspect()

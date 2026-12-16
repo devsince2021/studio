@@ -2,13 +2,16 @@
 """coding-job 입구(C축 coding-tools 플러그인): 명령 이름을 받아 commands/ 의 해당 명령으로 넘긴다. 아래 다섯 패키지(gig·review·inspect·merge·guard)는
 그 main.py 명령으로만 부른다.
 
-    main.py open <이름> --requirements <파일> [--lead <리드 이름>] [--terminal orca|tmux] [--machine <기기>]   (리드는 안 주면 세션 환경 STUDIO_AGENT)
+    main.py open <이름> --requirements <파일> [--lead <리드 이름>] [--terminal orca|tmux] [--machine <기기>] [--size small|normal]
+                                                  (리드는 안 주면 세션 환경 STUDIO_AGENT, small 이면 작업 긱을 model.work_small 로)
+    main.py size <이름> small|normal [--lead] [--wait [초]]   (흐름 크기 — 긱 브랜치에 'size' 커밋, 작업 긱 모델은 다음에 다시 띄울 때부터)
     main.py step <단계>                         (긱)
     main.py review <이름> [--lead] [--wait [초]]
     main.py resume <이름> [--lead] [--wait [초]]   (작업 긱이 내려가 있으면 같은 대화로 다시 띄운 뒤)
     main.py pause <이름> [--lead] [--wait [초]]    (쉬는 긱을 내리고 탭을 닫는다 — 작업 경로·기록·세션은 그대로)
     main.py abandon <이름> "<까닭>" [--lead] [--wait [초]] [--keep-worktree] [--local-only]   (흐름을 버림 — 긱·지켜보기·작업 경로·.local 을
                                                   치우고 가지는 남김, 리드 가지에 '<이름> abandon: <까닭>' 빈 커밋)
+    main.py narrow                              (긱 — done 전 좁은 검사(설정 verify.narrow)를 돌리고 증거를 흐름 기록 폴더에, 실패면 종료 1)
     main.py inspect [<이름>] [--lead]           (긱·리드, 통과 못 하면 종료 1)
     main.py check <이름> [--lead] [--wait [초]] [--again]  (verify.run 이면 검증을 뒤에서 띄우고 바로 돌아옴)
     main.py pass <이름> [--lead] [--note <근거>] [--unverified <까닭>] [--wait [초]]  (검증 명령이 없으면 멈춤 — --unverified 로만 넘김)
@@ -39,8 +42,8 @@ sys.path.insert(0, SCRIPTS)
 from coding_job.commands import cli  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
-COMMANDS = {"open": cli.open_, "step": cli.step, "review": cli.review, "resume": cli.resume, "pause": cli.pause,
-            "abandon": cli.abandon,
+COMMANDS = {"open": cli.open_, "size": cli.size, "step": cli.step, "review": cli.review, "resume": cli.resume, "pause": cli.pause,
+            "abandon": cli.abandon, "narrow": cli.narrow,
             "inspect": cli.inspect, "check": cli.check, "pass": cli.pass_, "rebase": cli.rebase, "merge": cli.merge,
             "status": cli.status, "reauth": cli.reauth, "lead-start": cli.lead_start, "send": cli.send,
             "watch": cli.watch, "move": cli.move, "verify-state": cli.verify_state, "whoami": cli.whoami,

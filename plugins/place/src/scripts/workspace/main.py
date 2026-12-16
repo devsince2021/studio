@@ -13,6 +13,7 @@
     main.py send --branch <가지> [--into <받을 가지>] [--machine <기기>] [--from <기기>]   (이 기기(--from)의 본 저장소의 가지를 그 기기의 본 저장소로)
     main.py copy-changes <이름> --to <기기> [--machine <기기>]   (작업 경로의 커밋 안 된 변경을 그 기기의 같은 이름 작업 경로에 옮겨 놓는다)
     main.py copy-paths <이름> --to <기기> --path <상대 경로>… [--machine <기기>]   (작업 경로 안 자리들(무시된 자리도)을 그 기기의 같은 이름 작업 경로로 복사)
+    main.py machines   (세팅에 적힌 기기들(적힌 차례)과 지금 기기에서 닿는 실행 앞머리 — 닿아 보지 않는다)
     main.py skeleton   (place 칸의 빈 뼈대 — machines·project 의 config skeleton 을 모음, 세팅 파일을 읽지 않는다)
 """
 import os
@@ -27,7 +28,7 @@ sys.path.insert(0, SCRIPTS)
 from libs.errors import Stop  # noqa: E402
 
 COMMANDS = ("open", "close", "show", "list", "check", "fetch", "put-file", "drop-file", "root", "send", "copy-changes",
-            "copy-paths", "skeleton")
+            "copy-paths", "machines", "skeleton")
 
 
 def command(name):
@@ -56,6 +57,8 @@ def command(name):
         from workspace.commands import copy_changes as module
     elif name == "copy-paths":
         from workspace.commands import copy_paths as module
+    elif name == "machines":
+        from workspace.commands import machines as module
     elif name == "skeleton":
         from workspace.commands import skeleton as module
     return module.main
@@ -63,7 +66,7 @@ def command(name):
 
 def main(argv):
     if not argv or argv[0] not in COMMANDS:
-        sys.stderr.write("쓰는 법: main.py {open,close,show,list,check,fetch,put-file,drop-file,root,send,copy-changes,copy-paths,skeleton} …\n")
+        sys.stderr.write("쓰는 법: main.py {open,close,show,list,check,fetch,put-file,drop-file,root,send,copy-changes,copy-paths,machines,skeleton} …\n")
         return 2
     try:
         return command(argv[0])(argv[1:])

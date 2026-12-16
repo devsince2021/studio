@@ -13,7 +13,7 @@ from libs.git import git
 
 BY = {"lead": "리드", "review": "리뷰 긱(리드가 연다)"}
 KEYS = ("folder", "branch", "worktree", "names", "title", "todo", "steps", "pause", "gates", "findings",
-        "plan_todos", "git_blocked", "lead_actions", "local_root", "verify")
+        "plan_todos", "git_blocked", "lead_actions", "local_root", "verify", "subagents")
 
 
 def load(path):

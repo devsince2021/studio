@@ -10,19 +10,23 @@
   그 스크립트를 실행하면 내용의 쓰기 판정을 건너뛰고
   감싼 명령(뒤 인자)은 그대로 본다. 스크립트 자체를 고치는 쓰기는 막는다(trusted_scripts).
   기기 자리의 믿는 스크립트(세팅 coding-tools.guard.trusted_scripts, 절대 경로나 ~/… — cli 가 읽어 machine 으로 준다)도 같게 다룬다(machine_trusted).
-  두 긱 모두: 하위 에이전트(Agent·Task 도구)의 model 이 비었거나 fable 이면 막는다.
+  두 긱 모두: 하위 에이전트(Agent·Task 도구)는 역할 표(규칙 subagents.roles)의 subagent_type 과 그 model 로만 — 아니면 막는다.
   흐름이 건 리베이스(작업 긱만): 긱 작업 경로에 흐름이 건 리베이스가 진행 중이면(flowrules.flow_rebase — 표지의 onto 가 진행 중인
   리베이스와 같음) git rebase --continue·--abort 와 git checkout --ours|--theirs -- <파일> 만 더 연다(rebase_exception).
   --skip·새 리베이스·브랜치 옮기기는 그대로 막는다. 끝난 뒤 '<흐름> rebase:' 기록 커밋은 관문 rebase-done 이 본다.
-리드 — judge_lead: 흐름이 열린 저장소를 향한 강제 삭제(danger)만 막는다. 믿는 스크립트(lead_trusted — 기기 자리 세팅과 훅 인자
+리드 — judge_lead: 흐름이 열린 저장소를 향한 강제 삭제(danger)와, 열린 흐름의 앞 통과 재사용을 깨는 리드 가지 커밋(reusebreak —
+  verify.reuse_never 에 걸리는 경로를 싣고 검증 중·pass 인 흐름이 있음, 우회는 명령 앞 CODING_JOB_ALLOW_REUSE_BREAK=1)을 막는다. 믿는 스크립트(lead_trusted — 기기 자리 세팅과 훅 인자
   --trusted 의 리드 작업 경로 파일)는 긱과 같게 안을 읽지 않고 감싼 명령(뒤 인자)은 그대로 본다.
 """
 import hashlib
+import json
 import os
 import re
 import tempfile
 
-from guard.libs import danger, flowrules, shell
+from guard.libs import danger, flowrules, reusebreak, shell
+from libs import codetree, sizes
+from libs.errors import Stop
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SUBAGENT_TOOLS = {"Agent", "Task"}
@@ -323,14 +327,15 @@ def commit_problem(rules, role, gig, args):
     if not m or m.group("flow") != gig["flow"]:
         return "커밋 제목은 '%s <단계>: <한 줄>' 꼴이다(지금: %s)" % (gig["flow"], title)
     step = m.group("step")
-    steps = flowrules.table(rules)
-    if step not in steps:
-        return "모르는 단계다: %s (있는 것: %s)" % (step, ", ".join(steps))
-    if steps[step]["by"] not in (role, "gig"):
-        return "'%s' 는 %s 의 단계다 — %s 긱은 남기지 않는다" % (step, steps[step]["by"], role)
     found = flowrules.commits(rules, gig["worktree"], gig["flow"], gig["folder"])
     if found is None:
         return "이 브랜치에서 '%s req:' 커밋을 찾지 못했다" % gig["flow"]
+    rules = sizes.sized(rules, found)  # 흐름 크기(small·upsized)로 고친 규칙 — 마지막 크기
+    steps = flowrules.table(rules)
+    if step not in steps:
+        return "모르는 단계다: %s (있는 것: %s)%s" % (step, ", ".join(steps), SMALL_SKIPS if rules.get("_size") == "small" else "")
+    if steps[step]["by"] not in (role, "gig"):
+        return "'%s' 는 %s 의 단계다 — %s 긱은 남기지 않는다" % (step, steps[step]["by"], role)
     seen = [c["step"] for c in found if c["step"]]
     problems = flowrules.chain_problems(rules, seen, step)
     if problems:
@@ -448,6 +453,12 @@ def gate_problem(rules, gig, gate, found, todos):
         return ask_problem(rules, gig)
     if gate == "rebase-done":
         return rebase_record_problem(rules, gig, found)
+    if gate == "narrow-checked":
+        return narrow_problem(rules, gig)
+    if gate == "small-allowed":
+        return small_problem(rules, gig, found)
+    if gate == "upsized":
+        return upsized_problem(rules, gig, found)
     if gate == "plan-outside":
         # 구현이 시작된 흐름(skip_after 단계가 사슬에 있음)은 이 절이 생기기 전에 설계를 냈을 수 있어 보지 않는다
         skip = set((rules.get("plan_outside") or {}).get("skip_after") or [])
@@ -474,6 +485,89 @@ def gate_problem(rules, gig, gate, found, todos):
                 return "할 일 %d 의 시험 커밋(test: #%d)이 먼저다 — 시험이 필요 없으면 할 일 줄에 'TDD 예외 — <까닭>'" % (n, n)
         return None
     return "모르는 관문이다: %s" % gate
+
+
+SMALL_SKIPS = " — 작은 흐름(size small)은 설계 검토를 건너뛴다: plan 뒤 바로 test·run"
+
+
+def small_problem(rules, gig, found):
+    """관문 small-allowed(작은 흐름의 done): 흐름이 바꾼 파일(req 앞 바탕과 지금 작업 경로의 차이, 기록 폴더 밖)이 small_forbid 글롭
+    (훅 인자 --small-forbid — 설정 size.small_forbid, 없으면 규칙 sizes.small_forbid 기본값)에 걸리면 막는다 — 계약·인터페이스·
+    proto·마이그레이션·빌드 설정을 바꾼 흐름은 설계 검토·리뷰어 둘을 거쳐야 한다."""
+    globs = (rules.get("sizes") or {}).get("small_forbid") or []
+    req = [c["sha"] for c in found if c["step"] == "req"]
+    if not globs or not req:
+        return None
+    base = flowrules.git(gig["worktree"], "rev-parse", "-q", "--verify", req[0] + "^")
+    if base.returncode != 0:
+        return None
+    changed = flowrules.git(gig["worktree"], "diff", "--name-only", base.stdout.strip()).stdout.splitlines()
+    folder = gig["folder"].rstrip("/") + "/"
+    hit = sizes.forbidden([p for p in changed if p.strip() and not p.startswith(folder)], globs)
+    if not hit:
+        return None
+    return ("관문 small-allowed: 작은 흐름(size small)이 계약·인터페이스·proto·마이그레이션·빌드 설정을 바꿨다(%s) — small 로 마치지 "
+            "않는다. %s 에 묻는 글을 덧붙여 '%s ask: …' 로 커밋하고 멈춘다 — 리드에게: coding-job size %s normal 로 올리고 빠진 "
+            "설계 검토·둘째 리뷰어를 돌려라"
+            % (", ".join(hit[:5]) + (" 외 %d개" % (len(hit) - 5) if len(hit) > 5 else ""),
+               os.path.join(gig["folder"], asks_file(rules)), gig["flow"], gig["flow"]))
+
+
+def upsized_problem(rules, gig, found):
+    """관문 upsized(small 을 거쳐 normal 로 올린 흐름의 done): normal 규칙을 다 거쳤나 — 설계 검토(plan-review)가 있고, 그 뒤
+    코드 검토(review) 커밋이 있고, 리뷰어 둘의 파일(규칙 records 의 reviewers/…)이 있다. 이미 지난 단계는 돌아가 받는다."""
+    steps = [c["step"] for c in found]
+    if "plan-review" not in steps:
+        return ("관문 upsized: 크기를 normal 로 올린 흐름은 설계 검토(plan-review)를 받아야 done 이다 — 리드가 coding-job review "
+                "%s 로 연다(긱은 '%s ask: …' 로 알리고 멈춘다)" % (gig["flow"], gig["flow"]))
+    if "review" not in steps[steps.index("plan-review"):]:
+        return ("관문 upsized: 크기를 normal 로 올린 흐름은 설계 검토 뒤 코드 검토를 리뷰어 둘로 다시 한다 — "
+                "coding-job step review 부터 다시 done")
+    missing = [r for r in rules.get("records") or [] if r.startswith("reviewers/")
+               and not os.path.isfile(os.path.join(gig["worktree"], gig["folder"], r))]
+    if missing:
+        return "관문 upsized: 리뷰어 둘의 보고가 없다(%s) — coding-job step review 대로 리뷰어 둘을 돌린다" % ", ".join(missing)
+    return None
+
+
+def narrow_problem(rules, gig):
+    """관문 narrow-checked(done): 좁은 검사 증거(coding-job narrow 가 흐름 기록 폴더에 쓴 파일, 규칙 narrow.file)가 있고, 그
+    코드 트리가 지금 머리의 코드 트리와 같고, 돌린 검사가 모두 종료 0 이고, 기록 폴더 밖에 커밋 안 된 변경(올린 것·안 올린 것·
+    추적 안 된 파일)이 없어야 한다 — 검사 뒤 코드가 이 커밋에 실리는 틈을 막는다(훅은 'git add … && git commit' 의 add 전에 본다).
+    고를 검사는 coding-job 이 설정으로 정한다 — 여기는 증거만 본다. 코드 트리는 기록 폴더만 뺀 정의(긱 훅에는 verify.exclude 가
+    넘어가지 않는다 — narrow 도 같은 정의로 잰다)."""
+    name = (rules.get("narrow") or {}).get("file") or "narrow-check.json"
+    rel = os.path.join(gig["folder"], name)
+    how = "긱 작업 경로에서 coding-job narrow 를 돌리고 %s 를 함께 커밋한다" % rel
+    try:
+        with open(os.path.join(gig["worktree"], rel), encoding="utf-8") as f:
+            data = json.load(f)
+        checks, seen = data["checks"], data["tree"]
+        if not isinstance(checks, list):
+            raise TypeError(checks)
+    except FileNotFoundError:
+        return "관문 narrow-checked: 좁은 검사 증거 %s 가 없다 — %s" % (rel, how)
+    except (OSError, ValueError, KeyError, TypeError):
+        return "관문 narrow-checked: 증거 %s 를 읽지 못했다 — %s" % (rel, how)
+    for one in checks:
+        if not isinstance(one, dict) or one.get("exit_code") != 0:
+            one = one if isinstance(one, dict) else {}
+            return ("관문 narrow-checked: 좁은 검사가 실패했다(종료 %s: %s) — 고쳐 커밋한 뒤 다시 %s"
+                    % (one.get("exit_code"), " ".join(one.get("run") or []), how))
+    rules = dict(rules, exclude=[])
+    left = codetree.left_out(rules)
+    others = [p for p in dirty(gig["worktree"])
+              if not any(p == x or p.startswith(x.rstrip("/") + "/") for x in left)]
+    if others:
+        return ("관문 narrow-checked: 기록 폴더 밖에 커밋 안 된 변경이 있다(%s) — 코드는 fix 로 먼저 커밋하고 다시 %s"
+                % (", ".join(others[:5]), how))
+    try:
+        now = codetree.tree(gig["worktree"], "HEAD", rules)
+    except Stop as stop:
+        return "관문 narrow-checked: %s" % stop
+    if now != seen:
+        return "관문 narrow-checked: 증거의 코드 트리가 지금 머리의 코드 트리와 다르다(검사 뒤 코드가 바뀜) — 다시 %s" % how
+    return None
 
 
 LAUNCHERS = re.compile(r"subprocess|Popen|os\.(system|popen|exec|spawn)|child_process|execSync|spawnSync|execFile"
@@ -623,14 +717,29 @@ def bash_problem(rules, role, gig, cwd, command):
     return None
 
 
-def subagent_problem(tool_input):
-    """하위 에이전트의 model — 비었거나 fable 을 담으면(대소문자 무시) 막을 까닭."""
+def subagent_table(rules):
+    """역할 표 한 줄 — 'reviewer=opus, runner=sonnet, finder=sonnet'(규칙 subagents.roles 의 차례)."""
+    return ", ".join("%s=%s" % (name, role["model"]) for name, role in rules["subagents"]["roles"].items())
+
+
+def subagent_problem(rules, tool_input):
+    """긱의 하위 에이전트 부름 — subagent_type 이 역할 표(규칙 subagents.roles)에 없거나 model 이 표의 값과 다르면(앞뒤 빈칸·대소문자
+    무시, 빈 값·fable 포함) 막을 까닭. 모든 세션의 공통 판정(빈 model·fable)은 agents command-rules 의 내장 판정 subagent-model 이
+    정본이다 — 여기서는 긱 역할만 본다(표의 모델이 opus·sonnet 이라 빈 값·fable 은 여기서도 지나가지 못한다)."""
+    roles = rules["subagents"]["roles"]
+    kind = tool_input.get("subagent_type")
+    kind = kind.strip() if isinstance(kind, str) else ""
     model = tool_input.get("model")
     model = model.strip() if isinstance(model, str) else ""
-    if not model:
-        return "하위 에이전트는 model 을 opus 나 sonnet 으로 명시한다(지금: 없음)"
-    if re.search("fable", model, re.I):
-        return "하위 에이전트는 model 을 opus 나 sonnet 으로 명시한다 — fable 은 쓰지 않는다(지금: %s)" % model
+    table = subagent_table(rules)
+    if kind not in roles:
+        return ("긱의 하위 에이전트는 역할 표의 subagent_type 과 그 model 로 부른다 — 표: %s(지금: subagent_type %s)"
+                % (table, kind or "없음"))
+    want = roles[kind]["model"]
+    if model.lower() != want.lower():
+        fable = " — fable 은 긱에서 쓰지 않는다(역할 표는 플러그인이 정한다)" if re.search("fable", model, re.I) else ""
+        return ("긱의 하위 에이전트 %s 는 model %s 로 부른다 — 표: %s(지금: model %s)%s"
+                % (kind, want, table, model or "없음", fable))
     return None
 
 
@@ -657,7 +766,7 @@ def judge(rules, role, payload, trusted=None, machine=None, anchor=None):
                 "멈춘다(리드 쪽 지켜보기가 리드 %s 에게 알린다)" % (me, os.path.join(gig["folder"], asks_file(rules)),
                                                           gig["flow"], gig["lead"]))
     if tool in SUBAGENT_TOOLS:
-        return subagent_problem(data)
+        return subagent_problem(rules, data)
     if tool in EDIT_TOOLS:
         return edit_problem(role, gig, cwd, data)
     if tool == "Bash":
@@ -692,7 +801,8 @@ def lead_trusted(cwd, rels=None, machine=None):
 
 
 def judge_lead(rules, payload, rels=None, machine=None):
-    """리드(긱이 아닌 세션)의 Bash — 흐름이 열린 저장소를 향한 강제 삭제만 막는다. 읽지 못한 명령은 지나간다.
+    """리드(긱이 아닌 세션)의 Bash — 흐름이 열린 저장소를 향한 강제 삭제와 열린 흐름의 앞 통과 재사용을 깨는 커밋(reusebreak)을
+    막는다. 읽지 못한 명령은 지나간다.
     믿는 스크립트(lead_trusted)는 안을 읽지 않고, 감싼 명령(뒤 인자)은 그대로 본다 — 긱 울타리와 같은 원칙.
     디스크에 있던 스크립트 파일 본문의 명령('in_file')은 보지 않는다 — 리드가 쓴 명령 글이 아니다(agents rm-bare-var 와 같은
     기준, 같은 명령에 쓴 -c·heredoc·만든 파일·감싼 인자는 계속 본다)."""
@@ -713,6 +823,9 @@ def judge_lead(rules, payload, rels=None, machine=None):
             dirs = git_dirs(cmd, call)
             if any(d is None for d in dirs) or any(danger.flow_repo(d, rules) for d in dirs):
                 return "%s 막힘 — %s" % (forced, danger.MESSAGE)
+        broke = reusebreak.problem(rules, cmd, call, git_dirs(cmd, call)[0]) if call else None
+        if broke:
+            return broke
         rm = danger.forced_rm(cmd, rules=rules)
         if rm:
             return "%s 막힘 — %s" % (rm, danger.MESSAGE)

@@ -24,7 +24,7 @@
   "sources": {
     "commands/adopt.py": ["adopt", "adopted"],
     "commands/ask_gate.py": ["parent", "adopt"],
-    "commands/config.py": ["parent", "adopted", "rotate", "work_wait"],
+    "commands/config.py": ["parent", "adopted", "rotate", "work_wait", "reach"],
     "commands/discard.py": ["fail", "watch"],
     "commands/fetch.py": ["far", "reach"],
     "commands/fill.py": ["adopt", "far", "kit", "reach"],
@@ -39,6 +39,7 @@
     "commands/send.py": ["send", "life", "parent", "adopt", "adopted"],
     "libs/area.py": ["kit", "adopt", "parent"],
     "libs/due.py": ["watch", "parent"],
+    "libs/pick.py": ["reach"],
     "libs/carry.py": ["move", "move_worktree", "adopted", "parent", "rotate", "work_wait"],
     "libs/worktree.py": ["move_worktree", "adopted"]
   },

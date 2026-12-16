@@ -69,7 +69,7 @@ say("끝 — %s" % why)
 
 
 def _ps(pid):
-    done = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
+    done = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
     return done.stdout.strip() if done.returncode == 0 else ""
 
 

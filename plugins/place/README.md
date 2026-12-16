@@ -24,7 +24,7 @@
 |---|---|---|
 | `machines` (Z1) | 기기 설정, 지금 기기 가리기(`whoami`), 그 기기로 명령을 돌리는 앞머리(`show <기기>`가 내는 `exec` 칸 — 그 기기의 `bin`(명령을 찾을 폴더)과 다른 기기일 때 `init`(명령 앞에 먼저 돌 셸 한 줄, 비대화 ssh 셸에 없는 도구 환경)을 녹여 넣는다)과 실행(`run`), 세팅 칸 안내(`config`) | 있음(관리 명령만) |
 | `project` (Z2) | 저장소 설정을 그대로 내놓음(`show`), 세팅 칸 안내(`config`) | 없음 — `src/scripts/project/README.md` |
-| `workspace` (Z3) | 기기의 저장소 옆에 워크트리를 열고(`open`)·닫고(`close`)·보고(`show`)·그 기기의 작업 경로 이름들(`list`)·닫을 수 있는지 봄(`check`), 그 작업 경로의 가지를 이 기기의 본 저장소로 가져옴(`fetch`)·한 기기의 본 저장소의 가지를 다른 기기로 보냄(`send`), 그 기기의 본 저장소 자리를 보고 마련함(`root`), 그 기기의 본 저장소 자리에 파일 하나를 그대로 두고 치움(`put-file`·`drop-file`), 작업 경로의 커밋 안 된 변경을 다른 기기의 같은 이름 작업 경로에 옮겨 놓음(`copy-changes`)·작업 경로 안 자리들을 무시된 자리까지 복사(`copy-paths`)·이미 있는 가지를 그대로 엶(`open --as-is`)·가지는 두고 작업 경로만 치움(`close --keep-branch`), 세팅 칸의 빈 뼈대(`skeleton` — machines·project 의 `config skeleton`을 모음) | 없음 — `src/scripts/workspace/README.md`(쓰는 쪽은 agents의 `agent`를 부른다) |
+| `workspace` (Z3) | 기기의 저장소 옆에 워크트리를 열고(`open`)·닫고(`close`)·보고(`show`)·그 기기의 작업 경로 이름들(`list`)·닫을 수 있는지 봄(`check`), 그 작업 경로의 가지를 이 기기의 본 저장소로 가져옴(`fetch`)·한 기기의 본 저장소의 가지를 다른 기기로 보냄(`send`), 그 기기의 본 저장소 자리를 보고 마련함(`root`), 그 기기의 본 저장소 자리에 파일 하나를 그대로 두고 치움(`put-file`·`drop-file`), 작업 경로의 커밋 안 된 변경을 다른 기기의 같은 이름 작업 경로에 옮겨 놓음(`copy-changes`)·작업 경로 안 자리들을 무시된 자리까지 복사(`copy-paths`)·이미 있는 가지를 그대로 엶(`open --as-is`)·가지는 두고 작업 경로만 치움(`close --keep-branch`), 기기 목록과 실행 앞머리(`machines` — 위 계층의 기기 고르기), 세팅 칸의 빈 뼈대(`skeleton` — machines·project 의 `config skeleton`을 모음) | 없음 — `src/scripts/workspace/README.md`(쓰는 쪽은 agents의 `agent`를 부른다) |
 
 ## 의존
 

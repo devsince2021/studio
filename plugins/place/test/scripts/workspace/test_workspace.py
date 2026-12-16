@@ -675,6 +675,21 @@ class RootTest(FarBase):
         self.assertIn("git 저장소가 아닌", done.stderr)
 
 
+class MachinesTest(FarBase):
+    """machines — 세팅에 적힌 기기들(적힌 차례)과 지금 기기에서 그 기기로 닿는 실행 앞머리. 그 기기에 닿아 보지는 않는다."""
+
+    def test_lists_machines_in_settings_order_with_exec(self):
+        got = self.ok("machines")
+        self.assertEqual(got["current"], "me")
+        self.assertEqual([m["name"] for m in got["machines"]], ["me", "hub", "nopath", "far"])  # 세팅에 적힌 차례
+        me, _, nopath, far = got["machines"]
+        self.assertEqual((me["local"], me["exec"], me["exec_error"], me["path"]), (True, ["sh", "-c"], None, self.projects))
+        self.assertEqual((far["local"], far["exec"][0], far["exec_error"], far["path"]), (False, "ssh", None, self.far))
+        self.assertEqual((nopath["local"], nopath["path"]), (False, None))
+        self.assertIsNone(nopath["exec"])  # 지금 기기에서 닿는 길(from)이 없다
+        self.assertTrue(nopath["exec_error"])
+
+
 class SendTest(FarBase):
     """send — 이 기기의 본 저장소의 가지 하나를 그 기기의 본 저장소로(fetch 의 반대 방향, 앞으로만)."""
 

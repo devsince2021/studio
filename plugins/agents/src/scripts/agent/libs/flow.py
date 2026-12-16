@@ -9,7 +9,8 @@
   · 내리기 down · 띄우기 up(같은 대화·새 대화로, 살핌 붙이기·갈아 태우기)
   stop    = (기다림 스크립트: rest → down(탭까지)) 또는 --force: down(탭까지) → 살핌 내림
   restart = 살핌 갈아 태우기(up.renew) → (기다림 스크립트: rest → down → up.launch) 또는 --force: [다시 띄우는 중 표지] down → up.launch
-  rotate  = look.due → keep·none 이면 그대로 / 막히지 않은 switch: 기다림 스크립트(rest → handoff → down → up.launch → 옮긴 뒤 글)
+  rotate  = look.due → keep·none 이면 그대로 / 막히지 않은 switch: 기다림 스크립트(rest → handoff → work → 다시 판정(_recheck —
+            keep·none 이면 거둠, to 가 바뀌면 새 to) → down → up.launch → 옮긴 뒤 글)
             / 막힌 switch(_move_blocked): 인계 없이 restart --force 와 같은 길 — 손으로 부르면 그 전에 살핌 갈아 태우기
   start   = (처음이면 작업 경로·홈·물려주기) → up.launch → up.attach
   살핌의 한 번 보기(look.once)는 판정한 뒤 rotate·start 조합을 부른다(attach=False — 자기 살핌을 갈아 태우지 않는다).
@@ -56,6 +57,12 @@ SETTINGS_DIFFER = "그 기기(%s)의 세팅 사본이 부모 것과 다르다 �
 BLOCKED = ("토큰 %s 이 한도에 막혀 지금은 못 쓴다(agent-auth check 의 blocked) — 쉼을 기다리지 않고 바로 내려 %s 로 "
            "같은 대화를 이어 띄웠다")
 TAKEN = "걸려 있던 %s 기다림(pid %d)을 걷었다 — 기다리는 사이 토큰이 한도에 막혀 쉬지 않는다"
+# 쉴 때 옮기는 rotate 의 내리기 바로 전 다시 판정(_recheck) — 기다리는 사이 그 창이 풀렸으면 옮기지 않는다(2026-12-16)
+RECHECK_KEPT = "내리기 직전 다시 판정 — 옮기지 않음(%s)"  # 결과 기록(cancelled)의 detail·watch.log 한 줄
+RECHECK_MOVED = "내리기 직전 다시 판정 — 갈 토큰이 %s 에서 %s 로 바뀜(%s)"
+RECHECK_FAILED = "내리기 직전 다시 판정 못 함(%s) — 처음 판정대로 옮김"
+WITHDRAWN = "교대를 거뒀다 — 그대로 이어 가라."  # 인계 글을 이미 보낸 세션에(send 와 같은 길, --from agent)
+WITHDRAWN_NOT_SENT = "거뒀다는 글을 보내지 못했다(%s)"
 HAND_SESSION = "손 세션 — 살핌 밖(살피려면 adopt)"  # state: 들이지 않은 손 세션(세팅의 세션 가리킴으로 찾음)
 NUDGE = "토큰이 %s에서 %s로 바뀌어 다시 떴다 — 하던 일을 이어 가라."  # 옮긴 뒤 그 에이전트에게 보내는 글(작업 흐름 낱말 없음)
 NUDGE_FROM = handoff.FROM
@@ -877,7 +884,9 @@ def _now(agent, sid, then, token_name):
 
 def wait_and_stop(job):
     """기다림 스크립트(waiter.py)의 몸통 — 조합: stopping 표시 → 쉴 때까지(rest) → 뒤 일이 rotate 면 교대 직전 인계 한 턴(handoff —
-    그 턴이 끝나 쉴 때까지, 상한을 넘으면 그대로 내린다) → 내리기(down) → 뒤 일(follow) → 결과 기록(handoff 칸에 인계 결과).
+    그 턴이 끝나 쉴 때까지, 상한을 넘으면 그대로 내린다) → 살아 있는 일이 끝날 때까지(work) → 뒤 일이 rotate 면 내리기 바로 전 다시
+    판정(_recheck — keep·none 이면 내리지 않고 거둔다, to 가 바뀌면 새 to 로) → 내리기(down) → 뒤 일(follow) → 결과 기록(handoff 칸에
+    인계 결과).
     인계 턴까지는 SIGTERM 을 취소로 받고(기다리는 사이 토큰이 막혀 rotate 가 걷을 때 등), 내리기 시작한 뒤에는 받지 않는다."""
     cancelled = []
     signal.signal(signal.SIGTERM, lambda *_: cancelled.append(True))
@@ -887,6 +896,7 @@ def wait_and_stop(job):
     what = then or "stop"
     relaunch = then in ("restart", "rotate")
     handed, wait, worked, stopping, launching = None, 0, None, False, False
+    token_name, rechecked = job.get("token"), None
     try:
         target = look.TARGET % job["token"] if job.get("token") else None
         agent.mark(sid, "stopping", os.getpid(), what, target)
@@ -903,6 +913,15 @@ def wait_and_stop(job):
             agent.unmark(sid)
             agent.result(sid, what, "cancelled", "취소됨(--cancel)", handed)
             return
+        if then == "rotate" and claude != "absent":  # 내리기 바로 전 다시 판정 — 기다리는 사이 그 창이 풀렸으면 옮기지 않는다
+            token_name, withdraw, rechecked = _recheck(agent, sid, token_name)
+            if withdraw:
+                _withdraw(agent, sid, withdraw, handed)
+                return
+            if asked():  # 다시 판정하는 사이(몇 초) 취소됐다 — 막혀 rotate 가 걷음 등
+                agent.unmark(sid)
+                agent.result(sid, what, "cancelled", "취소됨(--cancel)", handed)
+                return
         signal.signal(signal.SIGTERM, _ignore)  # 내리기 시작한 뒤에는 취소하지 않는다
         stopping = True
         closed = None
@@ -910,9 +929,11 @@ def wait_and_stop(job):
             # 다시 띄울 길이면 SIGTERM 에 안 끝나는 옛 Claude 를 강제로(worker-thread stop --kill) — 내려간 채 남기지 않는다
             closed = down.stop_now(agent, sid, close_tab=then is None, kill=relaunch)
         launching = True
-        detail = follow(agent, sid, then, job.get("token"), closed)
+        detail = follow(agent, sid, then, token_name, closed)
         if agent.stopped_how.get(sid) == "killed":
             detail = "%s — %s" % (detail, KILLED_OLD)
+        if rechecked:
+            detail = "%s — %s" % (detail, rechecked)
         if handed is not None:
             detail = "%s — %s" % (detail, handoff.line(handed, wait))
         if work.line(worked):
@@ -939,6 +960,53 @@ def wait_and_stop(job):
             agent.result(sid, what, "failed", detail, handed)
         except Stop:
             pass
+
+
+def _recheck(agent, sid, first):
+    """쉴 때를 기다려 옮기는 rotate 가 내리기 바로 전(쉼·인계 턴·살아 있는 일 기다림이 다 끝난 뒤) agent-auth check 를 다시 부른다 —
+    기다리는 사이(수 분) 그 창이 리셋돼 풀렸으면 옮기지 않는다(2026-12-16 실측: 걸 때의 판정대로 옮겼다가 다음 살핌이 되돌리는 교대를
+    다시 걸었다). (옮길 토큰 이름, 거둘 까닭 또는 None, 결과 detail 에 붙일 한 줄 또는 None).
+    keep·none·switch 인데 to 가 지금 토큰이면 거둔다. switch 의 to 가 처음(first)과 다르면 새 to 로. 다시 판정을 못 하면(check 실패·
+    못 잼 — measured false) 처음 판정대로."""
+    try:
+        token, judged = look.due(agent, sid)
+    except Stop as stop:
+        return first, None, RECHECK_FAILED % _one_line(stop)
+    if judged.get("measured") is False:
+        return first, None, RECHECK_FAILED % (judged.get("reason") or "못 잼")
+    result, to = judged.get("result"), judged.get("to")
+    if result in ("keep", "none") or (result == "switch" and to == token):
+        why = "%s — %s" % (result, judged.get("reason") or "-")
+        if result == "switch":
+            why = "switch 인데 갈 토큰이 지금 토큰(%s)과 같다 — %s" % (token, judged.get("reason") or "-")
+        return first, why, None
+    if result == "switch" and to and to != first:
+        return to, None, RECHECK_MOVED % (first, to, judged.get("reason") or "-")
+    return first, None, None
+
+
+def _withdraw(agent, sid, why, handed):
+    """다시 판정이 옮기지 말라 했을 때 — 내리지 않고 기다림을 거둔다: 표시 정리, 결과 기록(what rotate, outcome cancelled),
+    <홈>/watch.log 한 줄, 인계 글을 이미 보냈으면 그 세션에 거뒀다는 글 한 줄(send 와 같은 길, 못 보내도 실패 아님)."""
+    detail = RECHECK_KEPT % why
+    agent.unmark(sid)
+    if handed and handed.get("sent"):
+        try:
+            send(agent.name, WITHDRAWN, handoff.FROM, agent.machine, attach=False)
+        except Stop as stop:
+            detail = "%s — %s" % (detail, WITHDRAWN_NOT_SENT % _one_line(stop))
+    agent.result(sid, "rotate", "cancelled", detail, handed)
+    _watch_line(agent, detail)
+
+
+def _watch_line(agent, text):
+    """그 에이전트의 <홈>/watch.log 에 한 줄 — 살핌의 줄과 같은 꼴('<적은 때> <줄>'), 그 기기에서 덧붙인다. 못 적어도 멈추지 않는다."""
+    try:
+        path = os.path.join(agent.home_path(), up.WATCH_LOG)
+        line = "%s %s" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"), _one_line(text))
+        agent.there(["sh", "-c", 'printf "%s\\n" "$1" >> "$2"', "sh", line, path])
+    except Stop:
+        pass
 
 
 def discard(agent):
@@ -1181,6 +1249,9 @@ def _rotated(name, got):
     outcome = (waiter.get("result") or {}).get("outcome")  # 기다림이 표시를 남기기 전에 끝났다(쉬고 있었다)
     if outcome == "done":
         return _row(name, "switched", got)
+    detail = (waiter.get("result") or {}).get("detail") or ""
+    if outcome == "cancelled" and detail.startswith(RECHECK_KEPT.split("(")[0]):  # 내리기 직전 다시 판정이 거뒀다
+        return _row(name, "kept", got, detail)
     return _row(name, "failed", got, (waiter.get("result") or {}).get("detail") or "기다림 스크립트가 바로 끝났다")
 
 

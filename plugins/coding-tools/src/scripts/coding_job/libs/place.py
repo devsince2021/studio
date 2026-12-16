@@ -15,7 +15,7 @@ import shlex
 import subprocess
 import tempfile
 
-from libs import codetree, records
+from libs import codetree, records, reusenever
 from libs.at import LOCAL, At
 from libs.errors import Stop
 from libs import paths
@@ -25,8 +25,9 @@ PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RULES = os.path.join(paths.RULES_DIR, "coding-job.json")
 FLOW_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$")
 LEAD_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-SETTINGS_ENV = "CODING_TOOLS_CODING_JOB_SETTINGS"
+SETTINGS_ENV = records.SETTINGS_ENV
 MODEL_DEFAULT = "opus"  # 설정에 model.<역할> 이 없을 때 긱을 띄우는 모델
+SIZES = ("small", "normal")  # 흐름 크기(open --size) — small 이면 작업 긱을 model.work_small 로(칸이 없으면 model.work)
 VERIFY_KEYS = ("run", "submit", "confirm", "status")  # run 은 흐름이 직접 돌리는 길, submit·confirm(·status)은 밖에 맡기는 길 — 함께 적으면 멈춘다
 # verify.status(밖에 맡기는 길만, 선택) — 지켜보기가 check 뒤 간격마다 부르는 상태 명령의 종료 코드 약속. 알림만 낸다(판정은 pass 의 confirm)
 STATUS_CODES = {0: "passed", 10: "failed", 11: "running", 12: "dead"}
@@ -57,21 +58,34 @@ def reach(machine, branch=None, cwd=None):
     """세션 환경의 닿는 법 명령을 부른다: `<명령 줄> <기기> [--branch <가지>]` → JSON(machine·local·exec_prefix·root·
     marketplace·prepared). 이 플러그인은 그 명령이 누구 것인지·안에서 무엇을 하는지 모른다(입출력 꼴만 안다). 환경 변수가
     없으면 멈춘다(NO_REACH). 실패하면 그 명령이 낸 글로 멈춘다."""
+    return _reach([machine] + (["--branch", branch] if branch else []), "%s 기기에 닿지" % machine, cwd)
+
+
+def pick(branch=None, need=(), cwd=None):
+    """닿는 법 명령에 기기를 고르게 한다: `<명령 줄> --pick [--need <명령>…] [--branch <가지>]` → reach 와 같은 꼴(고른 기기의 것,
+    고른 까닭은 그 notices 에 한 줄). 고르는 법(무엇을 재나·끄는 세팅)은 그 명령의 몫이다. 실패하면 멈춘다(부르는 쪽이 이 기기로 돌아간다)."""
+    tail = ["--pick"]
+    for name in need:
+        tail += ["--need", name]
+    return _reach(tail + (["--branch", branch] if branch else []), "기기를 고르지", cwd)
+
+
+def _reach(tail, what, cwd):
     line = os.environ.get(REACH_ENV)
     if not line:
         raise Stop(NO_REACH)
-    argv = shlex.split(line) + [machine] + (["--branch", branch] if branch else [])
+    argv = shlex.split(line) + tail
     try:
         done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     except OSError as error:
         raise Stop("닿는 법 명령(%s)을 부르지 못했다: %s" % (REACH_ENV, error))
     if done.returncode != 0:
-        raise Stop("닿는 법 명령이 %s 기기에 닿지 못했다(종료 코드 %d): %s"
-                   % (machine, done.returncode, (done.stderr.strip() or done.stdout.strip())[:600]))
+        raise Stop("닿는 법 명령이 %s 못했다(종료 코드 %d): %s"
+                   % (what, done.returncode, (done.stderr.strip() or done.stdout.strip())[:600]))
     try:
         got = json.loads(done.stdout)
-        if not isinstance(got.get("exec_prefix"), list) or not got.get("root"):
-            raise ValueError("exec_prefix·root 칸")
+        if not isinstance(got.get("exec_prefix"), list) or not got.get("root") or not got.get("machine"):
+            raise ValueError("machine·exec_prefix·root 칸")
     except (ValueError, AttributeError) as error:
         raise Stop("닿는 법 명령의 결과가 약속한 꼴이 아니다(%s)" % error)
     return got
@@ -363,9 +377,7 @@ def settings_paths(lead_worktree, lead, root=None):
     리드 폴더는 흐름 기록 자리(<리드>/<흐름>/)이기도 하지만 흐름 이름에는 '.' 이 없어(FLOW_NAME) settings.json 과 부딪히지 않는다."""
     if not LEAD_NAME.match(lead or ""):
         raise Stop("리드 이름은 영문·숫자·'._-'(64자까지)다: %r" % lead)
-    base = os.path.join(lead_worktree, root or records.root_for(rules(), lead_worktree, lead))  # 기록 뿌리(libs/records.py)
-    return [os.environ.get(SETTINGS_ENV), os.path.join(base, lead, "settings.json"), os.path.join(base, "settings.json"),
-            os.path.join(paths.PRESETS_DIR, "settings.json")]
+    return records.settings_paths(rules(), lead_worktree, lead, root)  # 차례 한 벌(libs/records.py — guard 도 같이 쓴다)
 
 
 def settings(lead_worktree, lead, root=None):
@@ -401,10 +413,54 @@ def settings(lead_worktree, lead, root=None):
             data["verify"]["at"] = at
             # 코드 트리에서 기록 뿌리에 더해 뺄 경로(libs/records.py excludes — 꼴이 틀리면 멈춘다). open 이 record 에 박는다
             data["verify"]["exclude"] = records.excludes(verify.get("exclude", []), "설정 %s" % path)
+            data["verify"]["reuse_never"] = reuse_never(verify, path)
+            data["verify"]["narrow"] = narrow(verify, path)
             data["_file"] = path
             data["_trusted"] = trusted_scripts(data, path)
+            data["_small_forbid"] = small_forbid(data, path)
             return data
     raise Stop("흐름 설정 파일을 찾지 못했다")
+
+
+def reuse_never(verify, path):
+    """설정 verify.reuse_never — 리베이스 뒤 앞 통과 재사용(libs/reuse.py)을 막는 경로 글롭. 읽기는 공용 libs/reusenever.py 한 벌
+    (guard 의 리드 가지 커밋 판정이 같이 쓴다)."""
+    return reusenever.of_verify(verify, path)
+
+
+def narrow(verify, path):
+    """설정 verify.narrow(없으면 []) — done 전 좁은 검사(libs/narrow.py). 항목마다 {"paths": [글롭…], "run": [argv…]}, 둘 다 빈 글이
+    아닌 글의 비지 않은 배열."""
+    found = verify.get("narrow", [])
+    bad = "설정 %s 의 verify.narrow 는 {\"paths\": [글롭…], \"run\": [명령…]} 항목의 배열이다(둘 다 빈 글이 아닌 글의 비지 않은 배열)" % path
+    if not isinstance(found, list):
+        raise Stop(bad)
+    out = []
+    for one in found:
+        if not isinstance(one, dict) or set(one) - {"paths", "run"}:
+            raise Stop(bad)
+        for key in ("paths", "run"):
+            value = one.get(key)
+            if not isinstance(value, list) or not value or not all(isinstance(v, str) and v.strip() for v in value):
+                raise Stop(bad)
+        out.append({"paths": list(one["paths"]), "run": list(one["run"])})
+    return out
+
+
+def small_forbid(data, path):
+    """설정 size.small_forbid — 작은 흐름(size small)의 done 을 막는 경로 글롭(빈 글이 아닌 글의 배열, [] 이면 막지 않음). 칸이
+    없으면 None — 긱 울타리가 규칙 sizes.small_forbid 기본값을 쓴다(긱 훅 인자 --small-forbid 를 싣지 않는다)."""
+    size = data.get("size")
+    if size is None:
+        return None
+    if not isinstance(size, dict) or set(size) - {"small_forbid", "about"}:
+        raise Stop("설정 %s 의 size 는 {\"small_forbid\": [글롭…]} 객체다" % path)
+    if "small_forbid" not in size:
+        return None
+    found = size["small_forbid"]
+    if not isinstance(found, list) or not all(isinstance(v, str) and v.strip() for v in found):
+        raise Stop("설정 %s 의 size.small_forbid 는 빈 글이 아닌 글롭의 배열이다" % path)
+    return list(found)
 
 
 def trusted_scripts(data, path):
@@ -441,6 +497,26 @@ def model(conf, role):
         raise Stop("설정 %s 의 model.%s 가 %r — fable은 띄우지 않는다 — 설정의 model을 고쳐라"
                    % (conf.get("_file"), role, value))
     return value
+
+
+def work_model(conf, size):
+    """작업 긱을 띄울 모델 — 흐름 크기(size: small·normal)에 따라. small 이고 설정에 model.work_small 이 있으면 그 값, 아니면
+    model.work(없으면 opus). model.work_small 은 크기와 상관없이 늘 같은 잣대로 본다(비었거나 fable 이면 멈춘다)."""
+    if size not in SIZES:
+        raise Stop("흐름 크기는 %s 가운데 하나다: %r" % ("·".join(SIZES), size))
+    table = conf.get("model")
+    small = model(conf, "work_small") if isinstance(table, dict) and "work_small" in table else None
+    normal = model(conf, "work")
+    return small if size == "small" and small else normal
+
+
+def impl_model(conf, size):
+    """설계 검토를 통과한 뒤 구현 단계의 작업 긱 모델 — normal 이고 설정에 model.work_impl 이 있으면 그 값(비었거나 fable 이면
+    멈춘다 — 칸이 있으면 크기와 상관없이 늘 본다), 없으면(꺼짐) 설계 단계와 같은 work_model. small 은 처음부터 work_small 이라
+    work_impl 과 상관없다."""
+    table = conf.get("model")
+    impl = model(conf, "work_impl") if isinstance(table, dict) and "work_impl" in table else None
+    return impl if size == "normal" and impl else work_model(conf, size)
 
 
 def code_tree(worktree, rev, r, at=LOCAL):

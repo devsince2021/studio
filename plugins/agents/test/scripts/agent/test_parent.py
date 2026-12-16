@@ -402,7 +402,7 @@ class SettingsMoveTest(ParentBase):
     def test_agent_config(self):
         example = json.loads(self.agent("config", "example").stdout)["agents"]["agent"]
         self.assertEqual(list(example), ["sessions", "carry", "areas", "handoff_prompt", "handoff_wait_seconds", "work_wait_seconds",
-                                         "due"])
+                                         "due", "pick"])
         self.assertEqual(sorted(list(example["sessions"].values())[0]), ["folder", "home", "machine", "session"])
         self.assertEqual(self.agent("config", "check").returncode, 0)
         self.set_agent({"upward": {"mgr": ["ssh", "h", "agent-msg {to} {text}"],

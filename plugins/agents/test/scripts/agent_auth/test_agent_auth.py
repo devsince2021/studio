@@ -34,7 +34,8 @@ NEW = "sk-ant-oatFAKE-newnewnewnewnewnewnew"
 
 FULL_POLICY = {"limit": {"five_hour": 85, "seven_day": 95},
                "fallback": {"five_hour": 95, "seven_day": 99.5},
-               "recover": {"five_hour": 15, "seven_day": 2}}
+               "recover": {"five_hour": 15, "seven_day": 2},
+               "reset_grace": 15}
 # 남의 칸·모르는 칸 — 고쳐 써도 그대로 남아야 한다
 OTHERS = {"place": {"machines": {"m": {"host": "192.0.2.1"}}, "project": {"repo": "r"}},
           "agents": {"agent-home": {"git": {"name": "n", "email": "e"}}}, "someone": [1, {"a": None}]}
@@ -50,6 +51,12 @@ def headers(five, seven, status="allowed", five_status="allowed", seven_status="
     return {"status": status,
             "five_hour": {"used": five, "reset": "2027-01-15 17:00", "status": five_status},
             "seven_day": {"used": seven, "reset": "2027-01-16 20:46", "status": seven_status}}
+
+
+def reset_at(row, when):
+    """가짜 재기 한 줄의 7일 창 풀리는 시각을 바꾼다(None 이면 모름)."""
+    row["seven_day"]["reset"] = when
+    return row
 
 
 class Base(unittest.TestCase):
@@ -71,6 +78,7 @@ class Base(unittest.TestCase):
         self.git("commit", "-q", "-m", "init")
         self.write_pool({"a": entry("a", 1), "b": entry("b", 2), "c": entry("c", 3)})
         self.usage({})
+        self.now = None  # 지금 시각(로컬 "YYYY-MM-DD HH:MM") — 주면 AGENTS_AGENT_AUTH_NOW 로 넘긴다
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -80,6 +88,9 @@ class Base(unittest.TestCase):
         env.update(GIT_ENV)
         env["AGENTS_AGENT_AUTH_USAGE_FILE"] = self.usage_file
         env["GIT_CEILING_DIRECTORIES"] = os.path.realpath(self.tmp.name)
+        env.pop("AGENTS_AGENT_AUTH_NOW", None)
+        if self.now:
+            env["AGENTS_AGENT_AUTH_NOW"] = self.now
         return env
 
     def git(self, *args):
@@ -258,6 +269,78 @@ class AgentAuthTest(Base):
         self.stops("꺼진 토큰은 내주지 않는다", "pick", "--token", "c")
         self.stops("풀에 없는 토큰", "pick", "--token", "zz")
 
+    # 쓰는 차례: 7일 창이 먼저 풀리는(리셋이 가까운) 토큰 먼저 — 풀리면 남은 주간량은 버려진다
+
+    def test_pick_nearest_seven_day_reset_first(self):
+        """예: a(차례 1) 0%·리셋 4일 뒤, b(차례 2) 48%·리셋 내일 → b 먼저."""
+        self.usage({"a": reset_at(headers(0, 0), "2027-01-20 20:00"), "b": reset_at(headers(10, 48), "2027-01-17 20:00"),
+                    "c": reset_at(headers(0, 0), "2027-01-19 20:00")})
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "b")
+
+    def test_pick_same_reset_falls_back_to_order(self):
+        self.usage({"a": reset_at(headers(0, 0), "2027-01-20 20:00"), "b": reset_at(headers(0, 0), "2027-01-17 20:00"),
+                    "c": reset_at(headers(0, 0), "2027-01-17 20:00")})
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "b")
+        tokens = self.read_pool()
+        tokens["b"]["policy"]["order"], tokens["c"]["policy"]["order"] = 3, 2
+        self.write_pool(tokens)
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "c")
+
+    def test_pick_unknown_reset_goes_after_known(self):
+        """리셋을 모르는 것(칸 없음·꼴 모름)은 아는 것들 뒤, 저희끼리는 order 로."""
+        self.usage({"a": reset_at(headers(0, 0), None), "b": reset_at(headers(0, 0), "모름"),
+                    "c": reset_at(headers(50, 50), "2027-01-30 20:00")})
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "c")
+        self.usage({"a": reset_at(headers(90, 0), "2027-01-17 20:00"), "b": reset_at(headers(0, 0), "모름"),
+                    "c": reset_at(headers(0, 0), None)})
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "b")
+
+    def test_pick_nearest_reset_over_limit_is_skipped(self):
+        """문턱 판정은 그대로 — 리셋이 가장 가까워도 첫째 문턱을 넘으면 건너뛰고, 둘째 문턱 고르기도 리셋 차례로."""
+        self.usage({"a": reset_at(headers(0, 0), "2027-01-20 20:00"), "b": reset_at(headers(90, 10), "2027-01-17 20:00"),
+                    "c": reset_at(headers(0, 96), "2027-01-18 20:00")})
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "a")
+        self.usage({"a": reset_at(headers(90, 10), "2027-01-20 20:00"), "b": reset_at(headers(99, 10), "2027-01-17 20:00"),
+                    "c": reset_at(headers(90, 96), "2027-01-18 20:00")})
+        chosen = self.ok("pick", "--name-only")
+        self.assertEqual(chosen["name"], "c")
+        self.assertIn("둘째 문턱", chosen["reason"])
+
+    def test_check_switch_goes_to_nearest_reset(self):
+        self.usage({"a": reset_at(headers(90, 10), "2027-01-17 20:00"), "b": reset_at(headers(0, 0), "2027-01-20 20:00"),
+                    "c": reset_at(headers(0, 0), "2027-01-18 20:00")})
+        judged = self.ok("check", "--token", "a")
+        self.assertEqual((judged["result"], judged["to"]), ("switch", "c"))
+
+    def test_check_recover_follows_reset_turn(self):
+        """회복의 '앞 차례'도 리셋 차례다 — 리셋이 더 가까운 토큰이 회복하면 그리로, order 만 앞선 토큰으로는 가지 않는다."""
+        self.usage({"a": reset_at(headers(0, 0), "2027-01-20 20:00"), "b": reset_at(headers(10, 10), "2027-01-17 20:00")})
+        self.assertEqual(self.ok("check", "--token", "b")["result"], "keep")
+        self.usage({"a": reset_at(headers(0, 0), "2027-01-17 20:00"), "b": reset_at(headers(10, 10), "2027-01-20 20:00"),
+                    "c": reset_at(headers(0, 0), "2027-01-16 20:00")})
+        judged = self.ok("check", "--token", "b")
+        self.assertEqual((judged["result"], judged["to"]), ("switch", "c"))
+        self.assertIn("앞 차례 회복", judged["reason"])
+
+    def test_check_unmeasured_in_use_is_not_pushed_back(self):
+        """쓰는 토큰을 못 재면 리셋을 모를 뿐 — 뒤로 밀어 order 가 뒤인 토큰으로 옮기지 않는다(앞선 order 의 회복은 그대로)."""
+        self.usage({"a": {"error": "x"}, "b": reset_at(headers(0, 0), "2027-01-17 20:00")})
+        judged = self.ok("check", "--token", "a")
+        self.assertEqual((judged["result"], judged["measured"]), ("keep", False))
+        self.usage({"a": reset_at(headers(0, 0), "2027-01-17 20:00"), "b": {"error": "x"}})
+        self.assertEqual(self.ok("check", "--token", "b")["to"], "a")
+
+    def test_usage_shows_the_turn_in_use(self):
+        """usage(전체)의 turn: 지금 쓰는 차례(켜진 토큰만 1부터, 꺼진 것은 null). 줄의 순서는 order 그대로."""
+        tokens = self.read_pool()
+        tokens["a"]["policy"]["enabled"] = False
+        self.write_pool(tokens)
+        self.usage({"a": reset_at(headers(0, 0), "2027-01-16 20:00"), "b": reset_at(headers(0, 0), "2027-01-20 20:00"),
+                    "c": reset_at(headers(0, 0), "2027-01-17 20:00")})
+        rows = self.ok("usage")
+        self.assertEqual([(r["name"], r["turn"]) for r in rows], [("a", None), ("b", 2), ("c", 1)])
+        self.assertNotIn("turn", self.ok("usage", "--token", "b")[0])
+
     # check
 
     def test_check_keep(self):
@@ -336,6 +419,122 @@ class AgentAuthTest(Base):
         self.write_pool(tokens)
         self.usage({"a": headers(0, 0), "b": headers(10, 10)})
         self.assertEqual(self.ok("check", "--token", "b")["result"], "keep")
+
+    # 리셋 유예: 첫째 문턱을 넘었어도 그 창의 리셋이 곧(policy.reset_grace 분 안)이면 그 창 때문에는 옮기지 않는다.
+    # headers 의 5시간 창 리셋은 2027-01-15 17:00, 7일 창은 2027-01-16 20:46.
+
+    def test_check_grace_keeps_when_five_hour_resets_soon(self):
+        """예: 5시간 89%(첫째 문턱 85 넘음)인데 4분 뒤 풀린다 — 세션을 옮기지 않는다."""
+        self.now = "2027-01-15 16:56"
+        self.usage({"a": headers(89, 10), "b": headers(10, 10), "c": headers(0, 0)})
+        judged = self.ok("check", "--token", "a")
+        self.assertEqual((judged["result"], judged["to"], judged["blocked"]), ("keep", None, False))
+        self.assertIn("리셋 유예", judged["reason"])
+        self.now = "2027-01-15 16:45"  # 경계(꼭 15분 뒤) — 들어간다
+        self.assertEqual(self.ok("check", "--token", "a")["result"], "keep")
+        self.now = "2027-01-15 16:44"  # 16분 뒤 — 지금처럼 옮긴다
+        judged = self.ok("check", "--token", "a")
+        self.assertEqual((judged["result"], judged["to"]), ("switch", "b"))
+        self.assertIn("첫째 문턱 넘음", judged["reason"])
+
+    def test_check_grace_does_not_cover_blocked_or_over_fallback(self):
+        """유예는 첫째 문턱에만 — 둘째 문턱을 넘었거나 rejected 면 리셋이 곧이어도 옮긴다."""
+        self.now = "2027-01-15 16:56"
+        self.usage({"a": headers(96, 10), "b": headers(10, 10)})
+        self.assertEqual(self.ok("check", "--token", "a")["to"], "b")
+        self.usage({"a": headers(90, 10, status="rejected", five_status="rejected"), "b": headers(10, 10)})
+        judged = self.ok("check", "--token", "a")
+        self.assertEqual((judged["result"], judged["to"], judged["blocked"]), ("switch", "b", True))
+
+    def test_check_grace_seven_day_window(self):
+        """7일 창도 같다 — 그 창의 리셋으로 본다(다른 창의 리셋이 곧이어도 넘은 창의 유예가 되지 않는다)."""
+        self.usage({"a": headers(10, 97), "b": headers(10, 10)})
+        self.now = "2027-01-16 20:40"
+        self.assertEqual(self.ok("check", "--token", "a")["result"], "keep")
+        self.now = "2027-01-15 16:56"  # 5시간 창만 곧 풀린다 — 넘은 것은 7일 창
+        self.assertEqual(self.ok("check", "--token", "a")["to"], "b")
+        self.now = "2027-01-16 20:40"
+        self.usage({"a": headers(10, 99.6), "b": headers(10, 10)})  # 둘째 문턱 99.5 넘음
+        self.assertEqual(self.ok("check", "--token", "a")["to"], "b")
+
+    def test_check_grace_both_windows_over(self):
+        """두 창이 다 넘었으면 둘 다 곧 풀려야 남는다."""
+        self.usage({"a": headers(89, 97), "b": headers(10, 10)})
+        self.now = "2027-01-15 16:56"
+        self.assertEqual(self.ok("check", "--token", "a")["to"], "b")
+        row = headers(89, 97)
+        row["seven_day"]["reset"] = "2027-01-15 17:05"
+        self.usage({"a": row, "b": headers(10, 10)})
+        self.assertEqual(self.ok("check", "--token", "a")["result"], "keep")
+
+    def test_check_grace_unknown_or_past_reset_is_no_grace(self):
+        """리셋을 모르면(칸 없음·꼴 모름) 또는 이미 지난 시각이면 유예 없음 — 지금처럼 옮긴다."""
+        self.now = "2027-01-15 16:56"
+        for reset in (None, "모름", "2027-01-15 16:50"):
+            with self.subTest(reset=reset):
+                row = headers(89, 10)
+                row["five_hour"]["reset"] = reset
+                self.usage({"a": row, "b": headers(10, 10)})
+                self.assertEqual(self.ok("check", "--token", "a")["to"], "b")
+
+    def test_grace_setting_zero_turns_off_and_minutes_change(self):
+        """policy.reset_grace(분): 0 이면 끔, 늘리면 더 먼 리셋까지."""
+        tokens = self.read_pool()
+        tokens["a"]["policy"]["reset_grace"] = 0
+        self.write_pool(tokens)
+        self.now = "2027-01-15 16:59"
+        self.usage({"a": headers(89, 10), "b": headers(10, 10)})
+        self.assertEqual(self.ok("check", "--token", "a")["to"], "b")
+        tokens["a"]["policy"]["reset_grace"] = 60
+        self.write_pool(tokens)
+        self.now = "2027-01-15 16:10"
+        self.assertEqual(self.ok("check", "--token", "a")["result"], "keep")
+        del tokens["a"]["policy"]["reset_grace"]  # 없으면 기본값 15분
+        self.write_pool(tokens)
+        self.assertEqual(self.ok("check", "--token", "a")["to"], "b")
+        self.now = "2027-01-15 16:50"
+        self.assertEqual(self.ok("check", "--token", "a")["result"], "keep")
+
+    def test_pick_grace_does_not_skip_token_resetting_soon(self):
+        self.usage({"a": headers(89, 10), "b": headers(10, 10)})
+        self.now = "2027-01-15 16:56"
+        chosen = self.ok("pick", "--name-only")
+        self.assertEqual(chosen["name"], "a")
+        self.assertIn("리셋 유예", chosen["reason"])
+        self.now = "2027-01-15 16:00"
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "b")
+        self.now = "2027-01-15 16:56"
+        self.usage({"a": headers(96, 10), "b": headers(10, 10)})  # 둘째 문턱 넘음 — 건너뛴다
+        self.assertEqual(self.ok("pick", "--name-only")["name"], "b")
+
+    def test_check_grace_recover_stays_strict(self):
+        """앞 차례 회복은 유예 없이 본다 — 리셋이 곧일 뿐 문턱을 넘은 앞 차례 토큰으로 옮기지 않는다.
+        유예로 남은 토큰도 앞 차례가 참으로 회복하면 그리로(유예는 '이 창 때문에 옮기지 않음'일 뿐이다)."""
+        self.now = "2027-01-15 16:56"
+        self.usage({"a": headers(89, 10), "b": headers(10, 10)})
+        self.assertEqual(self.ok("check", "--token", "b")["result"], "keep")
+        self.usage({"a": headers(89, 10), "b": headers(10, 10), "c": reset_at(headers(0, 0), "2027-01-16 10:00")})
+        judged = self.ok("check", "--token", "a")
+        self.assertEqual((judged["result"], judged["to"]), ("switch", "c"))
+        self.assertIn("앞 차례 회복", judged["reason"])
+
+    def test_set_and_config_check_grace(self):
+        out = self.ok("set", "b", "--reset-grace", "30")
+        self.assertEqual(out["change"], "agent-auth: b 리셋 유예 30분")
+        self.assertEqual(self.read_pool()["b"]["policy"]["reset_grace"], 30)
+        self.stops("바뀌는 것이 없다", "set", "b", "--reset-grace", "30")
+        self.stops("--reset-grace", "set", "b", "--reset-grace", "-1")
+        self.stops("--reset-grace", "set", "b", "--reset-grace", "곧")
+        done = self.cmd("config", "check")
+        self.assertEqual(done.returncode, 0, done.stdout)
+        for bad in (-1, "15", True, None):
+            with self.subTest(bad=bad):
+                tokens = self.read_pool()
+                tokens["a"]["policy"]["reset_grace"] = bad
+                self.write_pool(tokens)
+                done = self.cmd("config", "check")
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn("tokens.a.policy.reset_grace", "\n".join(json.loads(done.stdout)["problems"]))
 
     # set
 
@@ -482,7 +681,7 @@ class DefaultsTest(Base):
     def test_policy_file_holds_the_decided_numbers(self):
         with open(os.path.join(SRC, "presets", "policy.json"), encoding="utf-8") as f:
             value = json.load(f)
-        self.assertEqual({k: value[k] for k in ("limit", "fallback", "recover")}, FULL_POLICY)
+        self.assertEqual({k: value[k] for k in ("limit", "fallback", "recover", "reset_grace")}, FULL_POLICY)
 
 
 class ConfigCommandTest(Base):
@@ -512,7 +711,7 @@ class ConfigCommandTest(Base):
         report = json.loads(done.stdout)
         self.assertEqual((report["ok"], report["section"], report["file"]), (True, "agents.agent-auth", self.file))
         self.assertEqual(report["tokens"]["a"], {"token": "있음", "order": 1, "enabled": True, "defaults": []})
-        self.assertEqual(report["tokens"]["c"]["defaults"], ["limit", "fallback", "recover"])
+        self.assertEqual(report["tokens"]["c"]["defaults"], ["limit", "fallback", "recover", "reset_grace"])
 
     def test_check_reports_problems_without_values(self):
         tokens = self.read_pool()

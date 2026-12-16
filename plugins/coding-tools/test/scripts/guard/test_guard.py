@@ -122,6 +122,20 @@ class Repo(object):
             if step == last:
                 return
 
+    def code_tree(self):
+        """지금 머리의 코드 트리(기록 폴더만 뺀 것 — 관문 narrow-checked 가 견주는 정의)."""
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(self.base, "narrow-index"))
+        for args in (["read-tree", "HEAD"], ["rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", ".agents/coding-jobs"]):
+            subprocess.run(["git", "-C", self.gig] + args, env=env, check=True)
+        return subprocess.run(["git", "-C", self.gig, "write-tree"], env=env, check=True, stdout=subprocess.PIPE,
+                              universal_newlines=True).stdout.strip()
+
+    def narrow(self, checks=None, tree=None):
+        """좁은 검사 증거(coding-job narrow 가 쓰는 꼴)를 기록 폴더에 쓴다(커밋 안 함)."""
+        data = {"tree": tree or self.code_tree(), "head": git(self.gig, "rev-parse", "HEAD"), "files": 1,
+                "checks": [] if checks is None else checks, "none": None if checks else "설정 verify.narrow 없음"}
+        return self.write(self.gig, self.rec("narrow-check.json"), json.dumps(data))
+
     def plan_ready(self, text=None):
         """plan 커밋을 낼 수 있게 plan.md 를 긱 작업 경로에 쓴다(커밋 안 함) — 관문 plan-outside 가 범위 밖 절을 본다."""
         return self.write(self.gig, self.rec("plan.md"), PLAN.format(handling="") if text is None else text)
@@ -242,6 +256,7 @@ class ChainTest(Base):
         self.repo.commit("f1 review: x", {self.repo.rec("review.md"): "## 지적\n\n- B1 · 꼭 · 버그\n\n## 처리\n\n- 없음\n"})
         self.assertBlocked(self.bash('git commit -m "f1 done: 끝"'), "B1")
         self.repo.commit("f1 fix: x", {self.repo.rec("review.md"): "## 지적\n\n- B1 · 꼭 · 버그\n\n## 처리\n\n- B1 · 고침 · abc1234\n"})
+        self.repo.narrow()
         self.assertAllowed(self.bash('git commit -m "f1 done: 끝"'))
 
     def test_review_fix_repeat(self):
@@ -322,10 +337,115 @@ class PlanOutsideTest(Base):
         self.assertAllowed(self.bash('git commit -m "f1 run: #1 #2 구현"'))
         other = Repo(os.path.join(self.repo.base, "b"))
         other.to("review", plan=OLD_PLAN)
+        other.narrow()
         payload = {"tool_name": "Bash", "tool_input": {"command": 'git commit -m "f1 done: 끝"'}, "cwd": other.gig}
         self.assertAllowed(hook("pre-tool", payload, "--role", "work", env=self.env))
         payload["tool_input"]["command"] = 'git commit -m "f1 plan: 바뀐 것"'
         self.assertAllowed(hook("pre-tool", payload, "--role", "work", env=self.env))
+
+
+class NarrowGateTest(Base):
+    """done 관문 narrow-checked — 좁은 검사 증거(coding-job narrow)가 있고, 지금 머리의 코드 트리와 맞고, 모두 종료 0 이고, 기록 폴더
+    밖에 커밋 안 된 변경이 없어야 done 을 커밋한다."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo.to("review")
+
+    def done(self):
+        return self.bash('git commit -m "f1 done: 끝"')
+
+    def test_missing_evidence_blocked(self):
+        self.assertBlocked(self.done(), "coding-job narrow")
+
+    def test_evidence_passes(self):
+        self.repo.narrow([{"paths": ["*.py"], "run": ["true"], "exit_code": 0, "seconds": 0, "tail": []}])
+        self.assertAllowed(self.done())
+
+    def test_failed_check_blocked(self):
+        self.repo.narrow([{"paths": ["*.py"], "run": ["make", "lint"], "exit_code": 2, "seconds": 0, "tail": []}])
+        self.assertBlocked(self.done(), "make lint")
+
+    def test_stale_tree_blocked(self):
+        self.repo.narrow()
+        self.repo.commit("f1 fix: 검사 뒤 고침", {"calc.py": "x = 2\n"})
+        self.assertBlocked(self.done(), "코드 트리")
+
+    def test_uncommitted_code_blocked(self):
+        self.repo.narrow()
+        self.repo.write(self.repo.gig, "calc.py", "x = 3\n")  # 'git add -A && git commit' 이면 검사 안 한 코드가 실린다
+        self.assertBlocked(self.done(), "calc.py")
+
+    def test_unreadable_evidence_blocked(self):
+        self.repo.write(self.repo.gig, self.repo.rec("narrow-check.json"), "{")
+        self.assertBlocked(self.done(), "읽지 못했다")
+
+
+class SizeTest(Base):
+    """작은 흐름(req 커밋 본문 '크기: small') — 설계 검토 없이 plan 뒤 test·run, done 관문 small-allowed 가 계약·proto·마이그레이션·
+    빌드 설정을 바꾼 흐름을 막는다(설정 --small-forbid 로 덮음). 리드의 '<흐름> size: normal' 커밋 뒤에는 normal 규칙(설계 검토·
+    리뷰어 둘)을 다 거쳐야 done(관문 upsized·plan-handled)."""
+
+    def small_to(self, last, extra=None):
+        r = self.repo
+        r.write(r.gig, r.rec("requirements.md"), "# r\n\n## 요구\n\n- R1. 하나\n")
+        git(r.gig, "add", "-A")
+        git(r.gig, "commit", "-q", "-m", "f1 req: 한 줄", "-m", "크기: small")
+        files = {
+            "plan": {r.rec("plan.md"): PLAN.format(handling="")},
+            "test": {"test_calc.py": "def test(): pass\n"},
+            "run": dict({"calc.py": "x = 1\n", r.rec("plan.md"): PLAN.format(handling="").replace("[ ]", "[x]")},
+                        **(extra or {})),
+            "review": {r.rec("reviewers/single.md"): "## 지적\n\n- 없음\n",
+                       r.rec("review.md"): "# 검토\n\n## 지적\n\n- 없음\n\n## 처리\n\n- 없음\n"},
+        }
+        titles = {"plan": "f1 plan: 설계", "test": "f1 test: #1 시험", "run": "f1 run: #1 #2 구현", "review": "f1 review: 한 줄"}
+        for step in ("plan", "test", "run", "review"):
+            r.commit(titles[step], files[step])
+            if step == last:
+                return
+
+    def done(self, *args):
+        payload = {"tool_name": "Bash", "tool_input": {"command": 'git commit -m "f1 done: 끝"'}, "cwd": self.repo.gig}
+        return hook("pre-tool", payload, "--role", "work", *args, env=self.env)
+
+    def test_small_skips_plan_review(self):
+        self.small_to("plan")
+        self.assertAllowed(self.bash('git commit -m "f1 test: #1 시험"'))
+        got = self.bash('git commit --allow-empty -m "f1 plan-review-ask: x"')
+        self.assertBlocked(got, "단계")
+
+    def test_small_done_allowed_and_forbidden_paths_block(self):
+        self.small_to("review")
+        self.repo.narrow()
+        self.assertAllowed(self.done())
+        other = Repo(os.path.join(self.repo.base, "b"))
+        self.repo = other
+        self.small_to("review", {"build.gradle": "x\n", "api/proto/user.proto": "x\n"})
+        other.narrow()
+        got = self.done()
+        self.assertBlocked(got, "small-allowed")
+        for word in ("build.gradle", "api/proto/user.proto", "coding-job size f1 normal", "f1 ask:"):
+            self.assertIn(word, got[1])
+        self.assertAllowed(self.done("--small-forbid", "[]"))  # 설정 size.small_forbid 가 덮는다
+        self.assertBlocked(self.done("--small-forbid", '["*.gradle"]'), "build.gradle")
+        self.assertAllowed(self.done("--small-forbid", '["db/*"]'))
+
+    def test_upsized_needs_plan_review_and_two_reviewers(self):
+        self.small_to("review")
+        self.repo.narrow()
+        git(self.repo.gig, "commit", "-q", "--allow-empty", "-m", "f1 size: normal — 올림")
+        self.assertBlocked(self.done(), "upsized")
+        self.repo.commit("f1 plan-review-ask: 맡김")
+        self.repo.commit("f1 plan-review: 검토", {self.repo.rec("plan-review.md"): "# 검토\n\n## 지적\n\n- P1 · 꼭 · 경계\n"})
+        self.repo.commit("f1 plan: 처리", {self.repo.rec("plan.md"): PLAN.format(handling="- P1 · 고침 · 할 일 1")
+                                          .replace("[ ]", "[x]")})
+        self.repo.narrow()
+        self.assertBlocked(self.done(), "리뷰어 둘")
+        self.repo.commit("f1 review: 둘", {self.repo.rec("reviewers/behavior.md"): "## 지적\n\n- 없음\n",
+                                          self.repo.rec("reviewers/docs.md"): "## 지적\n\n- 없음\n"})
+        self.repo.narrow()
+        self.assertAllowed(self.done())
 
 
 class ReviewGigTest(Base):
@@ -416,28 +536,52 @@ class EditTest(Base):
 
 
 class SubagentModelTest(Base):
-    """긱의 하위 에이전트(Agent·Task 도구)는 model 을 opus·sonnet 등으로 박아야 한다 — 없음·fable 은 막는다."""
+    """긱의 하위 에이전트(Agent·Task 도구)는 역할 표(규칙 subagents.roles)의 subagent_type 과 그 표의 model 로만 부른다 —
+    reviewer=opus, runner·finder=sonnet. 표에 없는 역할·다른 모델·빈 모델·fable 은 막고 막는 글에 표를 싣는다."""
 
-    def spawn(self, tool, model, role="work", cwd=None):
-        data = {"description": "검토", "prompt": "읽기만", "subagent_type": "general-purpose"}
+    def spawn(self, tool, model, kind="reviewer", role="work", cwd=None):
+        data = {"description": "검토", "prompt": "읽기만"}
+        if kind is not None:
+            data["subagent_type"] = kind
         if model is not None:
             data["model"] = model
         payload = {"tool_name": tool, "tool_input": data, "cwd": cwd or self.repo.gig}
         return hook("pre-tool", payload, "--role", role, env=self.env)
 
-    def test_cases(self):
+    def test_table(self):
+        with open(RULES, encoding="utf-8") as f:
+            roles = json.load(f)["subagents"]["roles"]
+        self.assertEqual(dict((k, v["model"]) for k, v in roles.items()),
+                         {"reviewer": "opus", "runner": "sonnet", "finder": "sonnet"})
+        for name, role in roles.items():
+            self.assertTrue(role["description"].strip() and role["prompt"].strip(), name)
+
+    def test_table_roles_pass(self):
         for tool in ("Agent", "Task"):
             for role in ("work", "review"):
                 with self.subTest(tool=tool, role=role):
-                    self.assertBlocked(self.spawn(tool, None, role), "model")
-                    self.assertBlocked(self.spawn(tool, "", role), "model")
-                    self.assertBlocked(self.spawn(tool, "fable", role), "fable")
-                    self.assertBlocked(self.spawn(tool, "Claude-Fable-5", role), "fable")
-                    self.assertAllowed(self.spawn(tool, "opus", role))
-                    self.assertAllowed(self.spawn(tool, "sonnet", role))
+                    self.assertAllowed(self.spawn(tool, "opus", "reviewer", role))
+                    self.assertAllowed(self.spawn(tool, "sonnet", "runner", role))
+                    self.assertAllowed(self.spawn(tool, " Sonnet ", "finder", role))
+
+    def test_blocked(self):
+        cases = [("opus", "runner", "runner"), ("sonnet", "reviewer", "reviewer"),  # 표와 다른 모델
+                 (None, "reviewer", "reviewer"), ("", "runner", "runner"),  # 빈 모델
+                 ("fable", "reviewer", "fable"), ("Claude-Fable-5", "finder", "fable"),  # fable
+                 ("opus", "general-purpose", "general-purpose"), ("opus", "Explore", "Explore"),  # 표에 없는 역할
+                 ("opus", None, "subagent_type"), ("claude-opus-5-5", "reviewer", "claude-opus-5-5")]
+        for tool in ("Agent", "Task"):
+            for role in ("work", "review"):
+                for model, kind, word in cases:
+                    with self.subTest(tool=tool, role=role, model=model, kind=kind):
+                        done = self.spawn(tool, model, kind, role)
+                        self.assertBlocked(done, word)
+                        self.assertIn("reviewer=opus", done[1])  # 막는 글에 표
+                        self.assertIn("runner=sonnet", done[1])
+                        self.assertIn("finder=sonnet", done[1])
 
     def test_not_a_gig_passes(self):
-        self.assertAllowed(self.spawn("Agent", None, cwd=self.repo.lead))
+        self.assertAllowed(self.spawn("Agent", None, "general-purpose", cwd=self.repo.lead))
 
 
 class RoleTest(Base):
@@ -1144,6 +1288,119 @@ class LeadPreToolTest(Base):
         self.assertIn("판정하지 못해 지나간다", done.stderr)
         payload = {"tool_name": "Edit", "tool_input": {"file_path": "/x"}, "cwd": self.repo.lead}
         self.assertAllowed(hook("lead-pre-tool", payload, env=self.env))
+
+
+class LeadReuseBreakTest(Base):
+    """리드 가지 커밋이 verify.reuse_never 에 걸리는 경로를 싣고, 같은 리드 작업 경로가 연 흐름 가운데 검증 중·통과가 있으면 막는다
+    — 그 흐름들의 앞 통과 재사용이 깨진다. 우회는 커밋 명령 앞 CODING_JOB_ALLOW_REUSE_BREAK=1."""
+    TREE = "cd" * 20
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop("CODING_TOOLS_CODING_JOB_SETTINGS", None)  # 흐름 설정은 기본(src/presets — package.json 이 든다)
+
+    def lead_bash(self, command, cwd=None):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or self.repo.lead}
+        return hook("lead-pre-tool", payload, env=self.env)
+
+    def stage(self, rel, text="{}\n"):
+        self.repo.write(self.repo.lead, rel, text)
+        git(self.repo.lead, "add", rel)
+
+    def settings(self, text):
+        self.repo.write(self.repo.lead, ".agents/coding-jobs/settings.json", text)
+
+    def test_staged_reuse_never_with_passed_flow_blocked(self):
+        self.repo.to("pass")
+        self.stage("package.json")
+        got = self.lead_bash("git commit -m deps")
+        self.assertBlocked(got, "흐름 1개(f1)의 검증 통과를 다시 쓸 수 없게 된다")
+        self.assertIn("verify.reuse_never: package.json", got[1])
+        self.assertIn("CODING_JOB_ALLOW_REUSE_BREAK=1", got[1])
+        self.assertBlocked(self.lead_bash("git -C %s commit -qm deps" % self.repo.lead, cwd=self.repo.base))
+
+    def test_bypass_env_passes(self):
+        self.repo.to("pass")
+        self.stage("package.json")
+        self.assertAllowed(self.lead_bash("CODING_JOB_ALLOW_REUSE_BREAK=1 git commit -m deps"))
+        self.assertAllowed(self.lead_bash("env CODING_JOB_ALLOW_REUSE_BREAK=1 git commit -m deps"))
+        self.assertBlocked(self.lead_bash("CODING_JOB_ALLOW_REUSE_BREAK=0 git commit -m deps"))
+
+    def test_other_paths_and_other_commands_pass(self):
+        self.repo.to("pass")
+        self.stage("README.md", "y\n")
+        self.assertAllowed(self.lead_bash("git commit -m readme"))
+        self.repo.write(self.repo.lead, "package.json", "{}\n")  # 스테이징 안 한 새 파일 — 커밋에 실리지 않는다
+        self.assertAllowed(self.lead_bash("git commit -m readme"))
+        git(self.repo.lead, "add", "package.json")
+        self.assertAllowed(self.lead_bash("git status && git diff --cached"))
+
+    def test_commit_all_and_paths(self):
+        self.repo.to("pass")
+        self.stage("package.json")
+        git(self.repo.lead, "commit", "-qm", "deps")
+        self.repo.write(self.repo.lead, "package.json", "{\"a\": 1}\n")  # 추적된 파일을 고치고 스테이징 안 함
+        self.assertAllowed(self.lead_bash("git commit -m x"))
+        self.assertBlocked(self.lead_bash("git commit -am x"), "package.json")
+        self.assertBlocked(self.lead_bash("git commit --all -m x"), "package.json")
+        self.assertBlocked(self.lead_bash("git commit -m x -- package.json"), "package.json")
+        self.assertBlocked(self.lead_bash("git commit -m x package.json"), "package.json")
+        self.stage("README.md", "y\n")
+        self.assertAllowed(self.lead_bash("git commit -m x README.md"))  # 경로만 싣는다(--only) — package.json 은 안 실림
+
+    def test_flow_not_verifying_passes(self):
+        self.repo.to("done")
+        self.stage("package.json")
+        self.assertAllowed(self.lead_bash("git commit -m deps"))
+
+    def test_check_waiting_or_running_blocked_failed_passes(self):
+        self.repo.to("done")
+        git(self.repo.gig, "commit", "-q", "--allow-empty", "-m", "f1 check: 검증을 맡김", "-m", "코드 트리: %s" % self.TREE)
+        self.stage("pnpm-lock.yaml", "x\n")
+        self.assertBlocked(self.lead_bash("git commit -m lock"), "흐름 1개(f1)")  # 밖에 맡긴 검증 기다림(기록 없음)
+        folder = os.path.join(self.repo.lead, ".agents", "coding-jobs", ".local", "_verify", self.TREE)
+        os.makedirs(folder)
+        state = {"tree": self.TREE, "flow": "f1", "commit": "c" * 40, "command": ["x"], "cwd": self.repo.gig,
+                 "log": os.path.join(folder, "verify.log"), "started": time.time() - 5, "pid": None, "ended": None,
+                 "exit_code": None}
+        with open(os.path.join(folder, "state.json"), "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        self.assertBlocked(self.lead_bash("git commit -m lock"), "pnpm-lock.yaml")  # 막 띄운 검증 — 도는 중
+        state.update(ended=time.time(), exit_code=1)
+        with open(os.path.join(folder, "state.json"), "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        self.assertAllowed(self.lead_bash("git commit -m lock"))  # 실패한 검증은 다시 쓸 통과가 없다
+
+    def test_settings_without_globs_pass(self):
+        self.repo.to("pass")
+        self.stage("package.json")
+        self.settings(json.dumps({"verify": {"run": ["true"], "reuse_never": []}}))
+        self.assertAllowed(self.lead_bash("git commit -m deps"))
+        self.settings(json.dumps({"verify": {"run": ["true"], "reuse_never": ["*.yaml"]}}))
+        self.assertAllowed(self.lead_bash("git commit -m deps"))
+        self.settings(json.dumps({"verify": {"run": ["true"]}}))  # 칸이 없으면 기본 목록(coding-job 과 같다)
+        self.assertBlocked(self.lead_bash("git commit -m deps"), "package.json")
+
+    def test_judge_error_passes(self):
+        self.repo.to("pass")
+        self.stage("package.json")
+        self.settings("{")
+        self.assertAllowed(self.lead_bash("git commit -m deps"))
+        self.settings(json.dumps({"verify": {"reuse_never": "package.json"}}))
+        self.assertAllowed(self.lead_bash("git commit -m deps"))
+
+    def test_gig_and_no_flow_pass(self):
+        self.repo.to("pass")
+        self.repo.write(self.repo.gig, "package.json", "{}\n")
+        git(self.repo.gig, "add", "package.json")
+        self.assertAllowed(self.lead_bash("git commit -m 'f1 run: #1 x'", cwd=self.repo.gig))  # 긱 세션 — 긱 훅 몫
+        self.assertAllowed(self.lead_bash("git -C %s commit -m x" % self.repo.gig))  # 흐름 가지에 하는 커밋
+        other = os.path.join(self.repo.base, "other")
+        os.makedirs(other)
+        git(other, "init", "-q")
+        self.repo.write(other, "package.json", "{}\n")
+        git(other, "add", "package.json")
+        self.assertAllowed(self.lead_bash("git commit -m x", cwd=other))  # 흐름이 없는 저장소
 
 
 class LeadSwitchTest(Base):
@@ -2403,6 +2660,37 @@ class TurnTableTest(unittest.TestCase):
         problems = stop.flowrules.chain_problems(r, ["req", "plan"], "test")
         self.assertTrue(any("묻지 말고 턴을 끝내 기다린다" in p for p in problems), problems)
         self.assertFalse(any("묻지 말고" in p for p in stop.flowrules.chain_problems(r, ["req"], "test")))
+
+
+class SizeTurnTest(unittest.TestCase):
+    """작은 흐름(req 의 size small)은 plan 뒤 리드가 설계 검토를 열지 않는다(작업 긱이 이어 간다). small 을 거쳐 normal 로
+    올린 흐름(size 커밋)은 설계 검토 전이면 리드 몫 upsize(coding-job review)."""
+
+    def view(self, names, work="idle", small=True):
+        steps = []
+        for i, s in enumerate(names, 1):
+            one = {"sha": "%040x" % i, "step": s}
+            if s == "req" and small:
+                one["size"] = "small"
+            if s == "size":
+                one["size"] = "normal"
+            steps.append(one)
+        return {"steps": steps, "work": work, "review": "absent"}
+
+    def test_small_plan_is_work_turn(self):
+        stop, r = stop_module(), rules()
+        got = stop.judge(r, self.view(["req", "plan"], work="busy"))
+        self.assertEqual(got["turn"], "work")
+        got = stop.judge(r, self.view(["req", "plan"], small=False))
+        self.assertEqual((got["turn"], got["reason"]), ("lead", "plan"))
+
+    def test_upsized_asks_lead_to_open_review(self):
+        stop, r = stop_module(), rules()
+        got = stop.judge(r, self.view(["req", "plan", "test", "run", "size"]))
+        self.assertEqual((got["turn"], got["reason"]), ("lead", "upsize"))
+        self.assertIn("coding-job review f1", stop.action_text(r, got, "f1"))
+        got = stop.judge(r, self.view(["req", "plan", "test", "size"], work="busy"))
+        self.assertEqual(got["turn"], "work")
 
 
 class ProbeTest(Base):

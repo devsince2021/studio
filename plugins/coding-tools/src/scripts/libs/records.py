@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 
+from libs import paths
 from libs.errors import Stop
 
 ENV = "STUDIO_SETTINGS"
@@ -161,6 +162,18 @@ def root_for(rules, cwd, lead):
     """그 리드가 새 흐름을 열 뿌리 — 세팅의 by_lead → default → 규칙 파일의 기본."""
     got = section(cwd)
     return got["by_lead"].get(lead) or got["default"] or default(rules)
+
+
+SETTINGS_ENV = "CODING_TOOLS_CODING_JOB_SETTINGS"  # 흐름 설정 파일을 통째로 가리키는 환경 변수(찾는 차례의 처음)
+
+
+def settings_paths(rules, lead_worktree, lead, root=None):
+    """흐름 설정 찾는 차례: 환경 변수 SETTINGS_ENV → 리드 파일 <리드 작업 경로>/<뿌리>/<리드>/settings.json → 공용 파일
+    <리드 작업 경로>/<뿌리>/settings.json → 플러그인 기본(src/presets/settings.json). 뿌리를 주지 않으면 그 리드가 새 흐름을 열
+    뿌리(root_for). 리드 이름 검사는 부르는 쪽 몫 — coding-job 의 place.settings_paths·guard 의 리드 가지 커밋 판정이 같이 쓴다."""
+    base = os.path.join(lead_worktree, root or root_for(rules, lead_worktree, lead))
+    return [os.environ.get(SETTINGS_ENV), os.path.join(base, lead, "settings.json"), os.path.join(base, "settings.json"),
+            os.path.join(paths.PRESETS_DIR, "settings.json")]
 
 
 def candidates(rules, cwd, lead=None):

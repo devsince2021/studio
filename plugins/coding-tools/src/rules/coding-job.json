@@ -27,7 +27,7 @@
     {"name": "fix", "by": "work", "needs": ["review"], "once": false, "empty": false, "required": false, "todo": false, "gates": [],
      "turn": "work", "about": "검토 지적 고침과 처리 — 고친 뒤 다시 review 로 갈 수 있다"},
     {"name": "done", "by": "work", "needs": ["review"], "once": false, "empty": false, "required": true, "todo": false,
-     "gates": ["code-handled"], "turn": "lead", "about": "회고 retro.md·끝 확인 통과"},
+     "gates": ["code-handled", "narrow-checked"], "turn": "lead", "about": "회고 retro.md·좁은 검사 증거(narrow)·끝 확인 통과"},
     {"name": "check", "by": "lead", "needs": ["done"], "once": false, "empty": true, "required": false, "todo": false, "gates": [],
      "turn": "verify", "about": "리드가 검증을 맡기거나 뒤에서 띄움(coding-job check, 빈 커밋) — verify.run 길이면 그 기록의 상태로 차례를 가린다(verify)"},
     {"name": "pass", "by": "lead", "needs": ["check"], "once": false, "empty": true, "required": false, "todo": false, "gates": [],
@@ -43,10 +43,30 @@
     {"name": "abandon", "by": "lead", "side": true, "needs": ["req"], "once": true, "empty": true, "required": false, "todo": false,
      "gates": [], "turn": "side",
      "about": "리드가 흐름을 버린 기록(곁 단계, 빈 커밋 — coding-job abandon <흐름> \"<까닭>\" 이 긱 브랜치가 아니라 리드 브랜치에 남긴다, 본문에 남긴 긱 가지·끝 커밋·기기). 긱·지켜보기·작업 경로·리드 쪽 흐름 기록(.local)을 치운 뒤이고 긱 가지와 커밋되는 기록 폴더는 그대로 둔다"}
+,
+    {"name": "size", "by": "lead", "side": true, "needs": ["req"], "once": false, "empty": true, "required": false, "todo": false,
+     "gates": [], "turn": "side",
+     "about": "리드가 흐름 크기를 바꾼 기록(곁 단계, 빈 커밋 '<흐름> size: <small|normal> …' — coding-job size 가 작업 긱이 쉴 때 긱 브랜치에 남긴다). 크기는 req 커밋 본문의 줄(sizes.line, open --size small)에서 시작해 size 커밋마다 바뀐다 — 판정은 커밋마다 그때 크기의 규칙(sizes)으로 한다"}
   ],
   "asks": {"file": "asks.md", "entry": "## <번호>. <시각> · <work|review>",
            "about": "긱이 리드에게 묻는 글을 덧붙이는 기록 파일(흐름 기록 폴더 안, 커밋함). 꼴: 묻는 글마다 '## <번호>. <시각> · <work|review>' 제목 줄 아래 묻는 글(무엇이 왜 막혔고 무엇을 골라야 하는지). 커밋 제목 '<흐름> ask: <한 줄 요약>'. 리뷰 긱도 이 파일만은 쓰고 싣는다(plan-review.md 와 함께 리뷰 긱이 쓰는 둘)"},
+  "sizes": {
+    "about": "흐름 크기(small·normal)에 따라 고친 규칙 — 정본. 크기는 커밋으로만 안다(guard·inspect·coding-job 이 git 만 보고 같은 답): req 커밋 본문의 line 꼴 줄(open --size small 이 '크기: small' 을 싣는다, 없으면 normal), 그 뒤 size 곁 단계 커밋의 제목 첫 낱말. 커밋마다 그때 크기가 있고(libs/sizes.py), 차례·관문·끝 확인의 required·records 는 마지막 크기로, 끝 확인의 사슬은 커밋마다 그때 크기로 본다. small: 설계 검토(plan-review-ask·plan-review)를 건너뛰고(test·run 은 plan 바로 뒤, plan 뒤 턴은 작업 긱 그대로) 코드 검토는 리뷰어 하나(reviewers/single.md — 설계 커밋도 본다), done 에 관문 small-allowed(흐름이 바꾼 파일이 small_forbid 글롭에 걸리면 막는다 — 설정 size.small_forbid 가 있으면 그것, 없으면 아래 기본값). upsized(small 을 거쳐 normal 로 올린 흐름): normal 규칙 그대로에 done 관문 plan-handled·upsized(설계 검토 plan-review 가 있고 그 뒤 review 커밋이 있고 리뷰어 둘의 파일이 있음)를 더한다 — 이미 지난 단계는 돌아가 받는다. 글롭 꼴: '/' 가 없으면 파일 이름에, 있으면 저장소 꼭대기 기준 경로 전체에 맞춘다(fnmatch — '*' 는 '/' 도 넘는다).",
+    "line": "^크기:\\s*(?P<size>small|normal)\\s*$",
+    "small": {"drop": ["plan-review-ask", "plan-review"], "needs": {"test": ["plan"], "run": ["plan"]},
+              "turn": {"plan": "work"}, "gates_drop": ["plan-handled"], "gates_add": {"done": ["small-allowed"]},
+              "records_drop": ["plan-review.md", "reviewers/behavior.md", "reviewers/docs.md"],
+              "records_add": ["reviewers/single.md"]},
+    "upsized": {"gates_add": {"done": ["upsized", "plan-handled"]}},
+    "small_forbid": ["*.proto", "proto/*", "*/proto/*",
+                     "db/migration/*", "*/db/migration/*", "migration*/*.sql", "*/migration*/*.sql", "*/migrations/*",
+                     "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts", "gradle.properties",
+                     "package.json", "pnpm-workspace.yaml", "turbo.json", "tsconfig*.json",
+                     "*Contract*", "interface/*", "*/interface/*", "interfaces/*", "*/interfaces/*"]
+  },
   "rebase_marker": "tools-rebase.json",
+  "narrow": {"file": "narrow-check.json",
+             "about": "done 전 좁은 검사의 증거 파일(흐름 기록 폴더 안, done 커밋에 함께 싣는다). coding-job narrow(긱)가 설정 verify.narrow 에서 흐름이 바꾼 곳에 맞는 검사를 골라 돌리고 쓴다 — 칸: tree(기록 폴더만 뺀 코드 트리)·head·files·checks[{paths, run, exit_code, seconds, tail}]·none(고른 검사가 없는 까닭 또는 null). guard 관문 narrow-checked(done)가 파일이 있고, 읽히고, checks 가 모두 종료 0 이고, 기록 폴더 밖에 커밋 안 된 변경이 없고, tree 가 지금 머리의 코드 트리와 같은지 본다(검사를 고르는 일은 모른다)."},
   "verify": {
     "about": "흐름이 직접 돌리는 검증(설정 verify.run)의 기록 꼴 — 정본. coding-job check 가 떼어 띄운 러너(coding-job/scripts/verify_runner.py)가 쓰고, coding-job(pass·check)과 guard(turns·verify-state)가 읽는다. 자리는 <리드 작업 경로>/<record>(코드 트리 열쇠, 커밋 안 되는 .local 아래). state.json 칸: tree·flow·commit·command(자리 표시를 바꾼 argv)·cwd·log·started(시작 epoch 초)·started_at·pid(러너 — 러너가 떠서 적는다)·ended(끝 epoch 초, 끝나기 전 null)·ended_at·exit_code(끝나기 전 null). 가림: 끝(ended·exit_code 있음) — exit_code 0 이면 passed, 아니면 failed. 끝 없음 — pid 가 살아 있고 그 프로세스의 실행 줄에 기록 자리 경로가 들어 있으면(pid 재사용 거름) running, 아니면 dead. state.json 이 없으면 none. 판정은 종료 코드만 — 로그는 사람에게 끝 몇 줄을 보여 줄 뿐 해석하지 않는다. tree_line 은 check 커밋 본문에서 그 check 가 맡긴 코드 트리를 읽는 줄 꼴.",
     "record": ".agents/coding-jobs/.local/_verify/{tree}",
@@ -74,6 +94,7 @@
     "rebase-stuck": "긱이 리베이스 충돌을 못 풀었다 — 리드가 본다(긱이 보낸 글, 긱 작업 경로의 git status)",
     "verify-passed": "coding-job pass {flow} — 검증 통과(종료 코드 0)",
     "verify-failed": "검증 실패(종료 코드 {code}) — 로그 {log} 를 보고 긱에게 고치게 할지 정한다(고치게 하려면 coding-job send {flow} \"<글>\" — 보내면 긱의 다음 커밋까지 긱 차례)",
+    "upsize": "coding-job review {flow} — 크기를 normal 로 올렸다: 빠진 설계 검토를 연다(그 뒤 resume — 작업 긱이 지적 처리 뒤 리뷰어 둘로 review 부터 다시 done)",
     "verify-dead": "검증이 끝나기 전에 죽었다(로그 {log}) — coding-job check {flow} --again"
   },
   "records": ["requirements.md", "plan.md", "plan-review.md", "review.md", "retro.md",
@@ -115,5 +136,25 @@
     {"command": "cherry-pick", "why": "남의 커밋을 붙인다 — 단계 커밋은 git commit -m 으로만"},
     {"command": "revert", "why": "제목이 사슬 밖인 커밋을 만든다 — 되돌릴 일은 단계 커밋으로"},
     {"command": "stash", "except": ["list", "show"], "why": "stash 스택은 모든 작업 경로가 같이 쓰는 자리라 다른 세션 것과 섞이거나 남의 것을 꺼낸다(읽기 list·show 만 됨) — 스테이징을 풀려면 git restore --staged <파일>"}
-  ]
+  ],
+  "subagents": {
+    "about": "긱 하위 에이전트 역할 표 — 정본. 모델은 플러그인이 정한다: 설계·리뷰·원인 찾기·판정은 opus, 기계적인 일은 sonnet(긱 메인 세션은 opus 그대로). 긱을 띄울 때 coding-job 이 이 표를 claude --agents JSON(이름 → description·prompt·model)으로 싣고, guard 가 긱의 Agent·Task 부름의 subagent_type 이 표에 있고 model 이 표의 값과 같은지 본다(아니면 표를 보이며 막는다). 긱은 세팅을 읽지 않아 fable 을 여는 칸(agents.command-rules.allow_fable)이 긱에는 먹지 않는다 — 표를 바꾸는 길도 두지 않는다.",
+    "roles": {
+      "reviewer": {
+        "model": "opus",
+        "description": "리뷰어 — 받은 범위(설계·diff·문서)를 읽고 결함을 근거와 함께 찾는다. 코드 검토·설계 검토·원인 판단·판정에 쓴다.",
+        "prompt": "너는 리뷰어다. 받은 범위(설계 문서·diff·파일)를 직접 읽고 정확성 결함·요구사항 어긋남·빠진 시험·저장소 규칙 위반을 찾는다. 찾은 것마다 근거(파일:줄과 짧은 발췌)와 왜 문제인지, 고칠 방향을 적는다. 확실하지 않은 것은 확실하지 않다고 적는다. 파일을 고치지 않고 커밋하지 않는다."
+      },
+      "runner": {
+        "model": "sonnet",
+        "description": "돌리기 — 받은 시험·검사 명령을 그대로 돌리고 결과를 정리한다. 원인 판단·고치기는 하지 않는다.",
+        "prompt": "너는 돌리기 담당이다. 받은 시험·검사 명령을 받은 그대로(감싸기·자리 포함) 돌리고, 결과를 정리해 돌려준다 — 통과·실패·건너뜀 수, 실패한 시험 이름과 핵심 오류 줄, 로그 파일 자리. 긴 출력은 파일로 받아 필요한 줄만 읽는다. 원인을 판단하거나 코드를 고치거나 커밋하지 않는다."
+      },
+      "finder": {
+        "model": "sonnet",
+        "description": "찾기 — 받은 질문에 맞는 파일·심볼·사용처를 찾아 자리와 발췌로 돌려준다. 판단·고치기는 하지 않는다.",
+        "prompt": "너는 찾기 담당이다. 받은 질문에 맞는 파일·함수·설정·사용처를 찾아 경로:줄과 짧은 발췌로 돌려준다. 찾지 못한 것은 어디까지 찾았는지 적는다. 설계를 판단하거나 파일을 고치거나 커밋하지 않는다."
+      }
+    }
+  }
 }

@@ -83,8 +83,8 @@ class FilesTest(unittest.TestCase):
         self.assertNotIn("hooks", data)
         self.assertRegex(data["version"], r"^\d+\.\d+\.\d+$")
 
-    def test_only_one_skill(self):
-        self.assertEqual(sorted(os.listdir(os.path.join(PLUGIN_DIR, "src", "skills"))), ["foundation-job"])
+    def test_two_skills(self):
+        self.assertEqual(sorted(os.listdir(os.path.join(PLUGIN_DIR, "src", "skills"))), ["brand-design-brief", "foundation-job"])
 
     def test_no_code_or_hooks(self):
         """스킬 문서와 단계 글뿐 — 패키지·훅·조절 값이 없다."""
@@ -92,7 +92,7 @@ class FilesTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(PLUGIN_DIR, rel)), rel)
 
     def test_each_step_has_guide_and_template(self):
-        self.assertEqual(sorted(os.listdir(STEPS_DIR)), sorted(STEPS))
+        self.assertEqual(sorted(os.listdir(STEPS_DIR)), sorted(list(STEPS) + ["brand-design-brief"]))  # 브리프는 template.md 만(brand_design_brief 시험)
         for step in STEPS:
             self.assertEqual(sorted(os.listdir(os.path.join(STEPS_DIR, step))), ["guide.md", "template.md"], step)
 

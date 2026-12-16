@@ -48,7 +48,7 @@ import re
 import subprocess
 
 from guard.libs import flowrules, mother
-from libs import codetree, records, verifyrec
+from libs import codetree, records, sizes, verifyrec
 from libs.errors import Stop
 
 LIMIT = 3
@@ -244,8 +244,8 @@ def facts(rules, gig, home_dir, verify_root=None, sessions=None):
     kind_of_rebase, state = rebasing(rules, gig)
     rev = state["orig_head"] if state and state["orig_head"] else "HEAD"
     found = flowrules.commits(rules, gig["worktree"], gig["flow"], gig["folder"], rev) or []
-    steps = [{"sha": c["sha"], "step": c["step"], "todos": c["todos"], "time": c["time"], "title": c["title"]}
-             for c in found if c["step"]]
+    steps = [{"sha": c["sha"], "step": c["step"], "todos": c["todos"], "time": c["time"], "title": c["title"],
+              "size": c.get("size")} for c in found if c["step"]]
     names = rules["names"]
     entries = dict((role, gig_entry(home_dir, gig["worktree"], flowrules.fill(names[role], lead=gig["lead"], flow=gig["flow"])))
                    for role in ("work", "review"))
@@ -340,12 +340,13 @@ def judge(rules, view):
       6 마지막 단계의 꼴과 긱 상태 — 리드만 할 수 있는 다음 단계가 남았으면 그 명령이 쉼을 요구하는 긱(review·check·merge 는
         작업 긱, resume 은 리뷰 긱)이 일하는 동안은 그 긱 차례(끝나길 기다림), 쉬면 리드 차례. 단 답한 물음 뒤 긱이 리드의 그
         단계 없이는 더 낼 단계가 없는데(stuck) 일하면 리드 차례 — 쉼을 기다리는 꼴(--wait)의 명령으로."""
+    steps = view.get("steps") or []
+    rules = sizes.sized(rules, steps)  # 흐름 크기(small·upsized)로 고친 규칙 — 마지막 크기
     actions = rules["lead_actions"]
     state = {"work": view.get("work") or "unknown", "review": view.get("review") or "unknown"}
     ending = view.get("ending")
     if ending in state:
         state[ending] = "busy"
-    steps = view.get("steps") or []
     main = flowrules.main_steps(rules, [c["step"] for c in steps])
     heard = [c for c in steps if c["step"] not in flowrules.records(rules)]  # 바탕 올리기 기록은 물음을 가리지 않는다
     asked = bool(heard) and heard[-1]["step"] == "ask"
@@ -371,6 +372,11 @@ def judge(rules, view):
             return dict(out, turn="work", reason="rebase-work")
         return lead("rebase-stuck")
     kind = step_kind(rules, main) if main else None
+    if rules.get("_size") == "upsized" and "plan" in main and "plan-review-ask" not in main and "upsize" in actions:
+        # small 을 거쳐 normal 로 올렸다(coding-job size) — 빠진 설계 검토를 리드가 연다(물음보다 먼저: 올린 것이 그 답이다)
+        if state["work"] == "absent":
+            return lead("down")
+        return lead("upsize") if state["work"] in REST else dict(out, turn="work")
     if asked and not view.get("answered") and "ask" in actions:
         # 긱이 물은 글(asks.md·'ask' 커밋) — 쉬든 다른 할 일을 이어 가든(VM 요청을 기다리며 — 정상 꼴) 리드가 답할 차례
         target = "review" if kind == "review" else "work"  # 설계 검토 중(plan-review-ask 뒤)에 물은 것은 리뷰 긱
@@ -496,7 +502,9 @@ def turn_of(rules, gig, home_dir, lead_worktree=None, current=None, ending=None)
     out = {"flow": gig["flow"], "lead": gig["lead"], "worktree": gig["worktree"], "branch": gig["branch"],
            "machine": gig.get("machine"), "facts_at": got.get("at") if far else None, "tip": got.get("tip"),
            "last": last["step"] if last else None, "last_time": steps[-1]["time"] if steps else None,
-           "steps": [{"sha": c["sha"], "step": c["step"], "todos": c["todos"], "time": c["time"]} for c in steps],
+           "steps": [{"sha": c["sha"], "step": c["step"], "todos": c["todos"], "time": c["time"], "size": c.get("size")}
+                     for c in steps],
+           "size": sizes.final(steps), "upsized": sizes.kind(steps) == "upsized",
            "work": work, "review": review, "turn": "none", "action": None, "reason": None, "prompt": None,
            "stale_token": [], "rebase": got.get("rebase"), "verify": got.get("verify"), "paused": False,
            "asked": asked, "answered": False, "fix_sent": False, "transcript": got.get("transcript"),
@@ -598,6 +606,7 @@ def gig_block(rules, role, view, todos):
     """긱 멈춤 판정의 몸통 — None 이면 받는다, 아니면 막는 까닭의 종류("rebase"·"review"·"work"). view 는 judge 의 것(ending 은
     여기서 role 로 둔다), todos(): plan.md 에 할 일이 있나(설계를 끝냈나) — 필요할 때만 부른다."""
     steps = view.get("steps") or []
+    rules = sizes.sized(rules, steps)
     heard = [c["step"] for c in steps if c["step"] not in flowrules.records(rules)]
     if heard and heard[-1] == "ask":
         return None  # 막혀서 물었다 — 리드 쪽 지켜보기가 알리고 리드가 coding-job send 로 답한다

@@ -19,7 +19,7 @@ req(리드) → plan → plan-review-ask(리드) → plan-review(리뷰 긱) →
 
 - 단계마다 먼저 `python3 {flow_main} step <단계>` 를 부르고 나온 안내를 따른다. 앞 단계 커밋이 없으면 거절된다.
 - 커밋은 `git commit -m "{flow} <단계>: <한 줄>"` 로만 한다. `test`·`run` 은 할 일 번호를 넣는다(`{flow} test: #1 …`, 여럿이면 `#1 #2`). 커밋하는 순간 훅이 제목 꼴·앞 단계·관문(설계 검토 처리, 시험 먼저, 코드 검토 처리)을 본다.
-- 하위 에이전트(Agent 도구)는 model 을 opus 나 sonnet 으로 꼭 적어 띄운다(리뷰어는 model: opus). 빠지거나 fable 이면 훅이 막는다.
+- 하위 에이전트(Agent 도구)는 역할 표의 `subagent_type` 과 그 `model` 로만 띄운다 — 리뷰어는 `reviewer`·`opus`, 시험 돌리기·결과 정리는 `runner`·`sonnet`, 파일·사용처 찾기는 `finder`·`sonnet`. 설계·원인 판단·판정은 네가(또는 `reviewer`) 하고 `runner`·`finder` 에게 맡기지 않는다. 표 밖 역할(`general-purpose`·`Explore` 등)·다른 model 은 훅이 막는다.
 - push·merge·rebase·reset --hard·브랜치 옮기기·지우기, 사용자에게 묻는 창(AskUserQuestion)은 막혀 있다. 막힌 것을 스크립트·인터프리터로 돌아가지 않는다.
 - 리드가 바탕을 올리다(`coding-job rebase`·`merge`) 부딪히면 충돌 풀기를 맡긴다(리드의 글에 부딪힌 파일과 할 일) — 그때만 `git rebase --continue`·`--abort`·`git checkout --ours|--theirs -- <파일>` 를 쓴다(`--skip` 은 막힘). 스스로 리베이스를 시작하지 않는다.
 - 파일은 자기 작업 경로(`{worktree}`)와 시스템 임시 폴더 안에만 쓴다 — Edit 도구든 셸(`>`·`cp`·`mv`·`rm`·`sed -i`…)이든 같다. 셸의 쓰기 대상은 변수·명령 치환 없이 경로를 그대로 쓴다(못 푸는 대상은 훅이 막는다). 읽기는 어디든 된다.{trusted_line}

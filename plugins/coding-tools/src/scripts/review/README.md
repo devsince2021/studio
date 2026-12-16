@@ -15,6 +15,7 @@ python3 plugins/coding-tools/src/scripts/review/main.py <명령> …
 | `plan.md` | 2번 설계 검토 — 리드가 여는 **리뷰 긱**. 설계의 `## 범위 밖에 필요한 변경`을 따로 따진다(빠진 것, `없음`이 맞는지, 절이 없으면 `꼭`) | `P1…` |
 | `behavior.md` | 5번 코드 검토 — 작업 긱의 하위 에이전트(동작) | `B1…` |
 | `docs.md` | 5번 코드 검토 — 작업 긱의 하위 에이전트(문서·규칙) | `D1…` |
+| `single.md` | 5번 코드 검토 — 작은 흐름(size small)의 하위 에이전트 리뷰어 하나(설계 검토를 건너뛰어 설계 커밋·동작·문서를 다 본다) | `S1…` |
 
 지시문은 고정이다. 부르는 쪽은 고쳐 쓰지 않고, 값(작업 경로·요구사항·설계·범위·보고 파일)은 `prompt`가 끝에 `## 값` 절로 덧붙일 뿐이다.
 
@@ -28,7 +29,7 @@ python3 plugins/coding-tools/src/scripts/review/main.py <명령> …
 - P2 · 좋음 · <…>
 
 ## 처리
-- P1 · 고침 · <커밋 해시나 고친 자리>
+- P1 · 고침 · <커밋 해시나 고친 자리>      (coding-job 코드 검토는 커밋 해시로 시작 — 리베이스 뒤엔 끝 확인이 짝 표·patch-id 로 따라간다)
 - P2 · 안 고침 · <이유>
 ```
 
@@ -39,7 +40,7 @@ python3 plugins/coding-tools/src/scripts/review/main.py <명령> …
 
 ## 명령 (JSON 출력)
 
-### `prompt --kind plan|behavior|docs [--worktree] [--requirements] [--plan] [--range] [--report]`
+### `prompt --kind plan|behavior|docs|single [--worktree] [--requirements] [--plan] [--range] [--report]`
 
 `{"kind", "file", "text"}` — `text` = 고정 파일 + `## 값`(준 것만).
 

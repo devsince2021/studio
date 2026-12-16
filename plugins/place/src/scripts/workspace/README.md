@@ -83,6 +83,11 @@ python3 plugins/place/src/scripts/workspace/main.py <명령> …
 - 그 기기의 본 저장소(`<path>/<repo>`)에 걸린 워크트리(`git worktree list`) 가운데 이 패키지가 여는 자리 `<path>/<repo>-<이름>`인 것의 **이름**을 정렬해 `{"machine", "root", "names": [...]}`로 알린다. 본 저장소 자리 자신·다른 자리의 워크트리·워크트리가 아닌 같은 꼴 폴더는 넣지 않는다. 아무것도 만들거나 지우지 않는다.
 - 엮는 쪽(`agent rotate --all`)이 그 기기의 작업 경로를 훑는 데 쓴다. 기기의 `path`가 없으면 멈춘다.
 
+### `machines`
+
+- 기기 목록을 세팅에 적힌 차례대로 `{"current": "<지금 기기>", "machines": [{"name", "local", "path", "exec", "exec_error"}…]}`로 낸다. `exec`는 `machines show <기기>`의 실행 앞머리 그대로(지금 기기면 `["sh","-c"]`), 그 기기로 가는 길이 없으면 `exec` null·`exec_error`에 까닭. 기기에 닿지 않는다(재지 않는다).
+- 위 계층(agents `agent reach --pick`)이 기기를 고르며 후보와 재는 길을 한 번에 알려고 부른다.
+
 ### `skeleton`
 
 - place 의 세팅 칸 빈 뼈대 — `machines`·`project`가 각자 내는 자기 칸의 뼈대(`config skeleton`)를 모아 `{"place": {"machines": {}, "project": {"repo": null, "origin": null, "hub": null, "base": null}}}`로 알린다. 칸 자리만 있고 값은 없다. 세팅 파일을 읽지 않는다.

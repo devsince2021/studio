@@ -365,3 +365,106 @@ class HandoffTest(Base):
         said = " ".join(json.loads(done.stdout)["problems"])
         self.assertIn("handoff_prompt", said)
         self.assertIn("handoff_wait_seconds", said)
+
+
+T3 = "sk-ant-oatXX-" + "FAKETHREE" * 4  # 셋째 토큰(다시 판정이 처음과 다른 토큰을 고르는 꼴) — 시험 안에서만
+
+
+class RecheckTest(Base):
+    """쉴 때를 기다려 옮기는 rotate 는 Claude 를 내리기 바로 전(쉼·인계 턴·살아 있는 일 기다림이 다 끝난 뒤)에 agent-auth check 를
+    다시 부른다 — 기다리는 사이 판정이 바뀌었으면(그 창이 풀림) 쓸데없는 교대를 하지 않는다(2026-12-16 실측: 13:54 에 건 교대가
+    14:00 리셋 뒤 14:13 에 내려 바로 다음 살핌이 되돌리는 교대를 다시 걸었다). keep·none(·to 가 지금 토큰)이면 내리지 않고 기다림을
+    거두고(결과 cancelled), switch 의 to 가 바뀌면 새 to 로, 다시 판정을 못 하면(못 잼) 처음 판정대로 옮긴다."""
+
+    def setUp(self):
+        super().setUp()
+        self.set_lines("turn", "1.5")
+        self.set_agent({"handoff_wait_seconds": 20})
+
+    def inbox(self):
+        path = os.path.join(self.bin, "inbox.log")
+        if not os.path.exists(path):
+            return ""
+        with open(path) as f:
+            return f.read()
+
+    def watch_log(self):
+        path = os.path.join(self.home, "watch.log")
+        if not os.path.exists(path):
+            return ""
+        with open(path) as f:
+            return f.read()
+
+    def waiting(self, **fives):
+        """a1 을 띄워 일하는 중(busy)에 t1 이 문턱만 넘은 rotate 를 건다(쉴 때 기다림). (세션 id, 띄운 횟수)."""
+        sid = self.started()["session_id"]
+        runs = len(self.runs())
+        self.set_busy()
+        self.set_usage(**(fives or {"t1": 0.99, "t2": 0.1}))
+        got = self.ok("rotate", "a1")
+        self.assertTrue(got["waiter"]["waiting"], got)
+        self.assertEqual(got["result"], "switch")
+        return sid, runs
+
+    def finished(self, sid):
+        self.set_status("idle")
+        self.assertTrue(wait_for(lambda: (self.result(sid) or {}).get("what") == "rotate", 30))
+        return self.result(sid)
+
+    def test_keep_on_the_recheck_withdraws_the_wait_without_stopping(self):
+        sid, runs = self.waiting()
+        self.set_usage(t1=0.05, t2=0.1)  # 기다리는 사이 t1 의 창이 풀렸다 — 다시 판정하면 keep
+        last = self.finished(sid)
+        self.assertEqual(last["outcome"], "cancelled", last)
+        self.assertTrue(last["detail"].startswith("내리기 직전 다시 판정 — 옮기지 않음("), last)
+        self.assertTrue(last["handoff"]["sent"], last)
+        self.assertEqual(len(self.runs()), runs)  # 내리지도 다시 띄우지도 않았다
+        self.assertFalse(os.path.exists(os.path.join(self.bin, "turn.cut")))
+        # 인계 글을 보냈으니 거뒀다고 한 줄(send 와 같은 길, --from agent) — 그 글로 턴이 하나 더 돌 수 있다(가짜 turn)
+        self.assertTrue(wait_for(lambda: "[agent → a1] 교대를 거뒀다 — 그대로 이어 가라" in self.inbox()), self.inbox())
+        seen = self.ok("state", "a1")
+        self.assertIn(seen["state"], ("idle", "busy"), seen)  # 내리는 중(stopping)이 아니다
+        self.assertIsNone(seen["pending"], seen)
+        info = self.ok("info", "a1")
+        self.assertEqual(info["token"], "t1")
+        self.assertFalse(any("실패" in note for note in info["notices"]), info["notices"])
+        self.assertIn("내리기 직전 다시 판정 — 옮기지 않음", self.watch_log())
+
+    def test_none_on_the_recheck_keeps_the_token_as_it_is(self):
+        sid, runs = self.waiting()
+        self.set_usage(t1=0.99, t2=0.99)  # 갈 토큰이 없어졌다 — none
+        last = self.finished(sid)
+        self.assertEqual(last["outcome"], "cancelled", last)
+        self.assertTrue(last["detail"].startswith("내리기 직전 다시 판정 — 옮기지 않음("), last)
+        self.assertEqual(len(self.runs()), runs)
+        self.assertEqual(self.ok("info", "a1")["token"], "t1")
+        self.assertIsNone(self.ok("state", "a1")["pending"])
+
+    def test_another_target_on_the_recheck_moves_to_the_new_one(self):
+        tokens = dict(self.parts["tokens"])
+        tokens["t3"] = dict(tokens["t2"], token=T3, policy=dict(tokens["t2"]["policy"], order=3))
+        self.write("tokens", tokens)
+        sid, _ = self.waiting(t1=0.99, t2=0.1, t3=0.1)
+        self.set_usage(t1=0.99, t2=0.99, t3=0.1)  # 기다리는 사이 t2 도 문턱을 넘었다 — 다시 고르면 t3
+        last = self.finished(sid)
+        self.assertEqual(last["outcome"], "done", last)
+        self.assertIn("t3", last["detail"])
+        self.assertIn("다시 판정", last["detail"])
+        self.assertEqual(self.ok("info", "a1")["token"], "t3")
+        self.assertEqual((self.runs()[-1]["token"], self.runs()[-1]["args"][-2:]), (T3, ["--resume", sid]))
+
+    def test_an_unmeasured_recheck_moves_as_first_judged(self):
+        sid, _ = self.waiting()
+        self.write("usage", {"t2": usage(0.1)})  # t1 을 재지 못한다 — 다시 판정할 근거가 없다
+        last = self.finished(sid)
+        self.assertEqual(last["outcome"], "done", last)
+        self.assertIn("처음 판정대로", last["detail"])
+        self.assertEqual(self.ok("info", "a1")["token"], "t2")
+
+    def test_the_same_judgement_on_the_recheck_moves_as_before(self):
+        sid, _ = self.waiting()
+        last = self.finished(sid)
+        self.assertEqual(last["outcome"], "done", last)
+        self.assertNotIn("다시 판정", last["detail"])
+        self.assertEqual(self.ok("info", "a1")["token"], "t2")
+        self.assertNotIn("교대를 거뒀다", self.inbox())

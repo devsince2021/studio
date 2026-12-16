@@ -7,6 +7,7 @@
 """
 import re
 
+from libs import sizes
 from libs.git import git
 
 REQ_FILE = "requirements.md"
@@ -21,10 +22,11 @@ def own_req(worktree, sha, folder, at=None):
 
 
 def commits(worktree, flow, folder, rules=None, rev="HEAD", since=None, at=None):
-    """(커밋 [{sha,title,step,todos,time}] 오래된 것부터 — 제 req 를 못 찾으면 None, git 실패 글 또는 None).
+    """(커밋 [{sha,title,step,todos,time,size}] 오래된 것부터 — 제 req 를 못 찾으면 None, git 실패 글 또는 None).
     rules(규칙 파일의 title·todo·steps)를 주면 제목을 그 꼴로 읽어 단계·할 일 번호(todo 인 단계만)를 채우고, 안 주면 제목이 '<흐름> req:' 로
-    시작하는 것만 req 로 본다(단계 칸은 req 만, todos 는 빈 목록). since 를 주면 since..rev 에서만 찾는다."""
-    done = git(worktree, "log", "--format=%H%x1f%s%x1f%ct%x1e", ("%s..%s" % (since, rev)) if since else rev, at=at)
+    시작하는 것만 req 로 본다(단계 칸은 req 만, todos 는 빈 목록). since 를 주면 since..rev 에서만 찾는다. size 는 그 커밋 뒤의
+    흐름 크기(libs/sizes.py — req 본문의 크기 줄과 size 커밋, rules 를 줄 때만 size 커밋을 읽는다)."""
+    done = git(worktree, "log", "--format=%H%x1f%s%x1f%ct%x1f%b%x1e", ("%s..%s" % (since, rev)) if since else rev, at=at)
     if done.returncode != 0:
         return None, done.stderr.strip()
     title = re.compile(rules["title"]) if rules else None
@@ -37,17 +39,23 @@ def commits(worktree, flow, folder, rules=None, rev="HEAD", since=None, at=None)
         record = record.strip("\n")
         if not record:
             continue
-        sha, subject, when = record.split("\x1f")
+        sha, subject, when, body = record.split("\x1f", 3)
         if title:
             m = title.match(subject)
             step = m.group("step") if m and m.group("flow") == flow else None
             todos = [int(n) for n in todo.findall(m.group("rest"))] if m and step in todo_steps else []
+            rest = m.group("rest") if m else ""
         else:
             step = "req" if subject.startswith("%s req:" % flow) else None
-            todos = []
-        out.append({"sha": sha, "title": subject, "step": step, "time": int(when), "todos": todos})
+            todos, rest = [], ""
+        out.append({"sha": sha, "title": subject, "step": step, "time": int(when), "todos": todos,
+                    "body": body, "rest": rest})
         if step == "req":
             if own_req(worktree, sha, folder, at):
-                return list(reversed(out)), None
+                found = sizes.mark(rules, list(reversed(out)))
+                for c in found:
+                    c.pop("body", None)
+                    c.pop("rest", None)
+                return found, None
             out[-1]["step"] = None  # 다른 리드(또는 옛) 같은 이름 흐름의 req — 제 것이 아니다
     return None, None

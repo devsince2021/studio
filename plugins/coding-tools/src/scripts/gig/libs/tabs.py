@@ -343,7 +343,7 @@ def _on_tty(tty):
     """(판정, 자세히): shell(맨 셸만 — 아무것도 없거나 tty 장치가 없어도) · busy(맨 셸이 아닌 명령 줄 목록)."""
     if not os.path.exists(tty):
         return "shell", None
-    done = subprocess.run(["ps", "-o", "stat=,args=", "-t", tty[len("/dev/"):] if tty.startswith("/dev/") else tty],
+    done = subprocess.run(["ps", "-ww", "-o", "stat=,args=", "-t", tty[len("/dev/"):] if tty.startswith("/dev/") else tty],
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
     others = []
     for row in done.stdout.splitlines():

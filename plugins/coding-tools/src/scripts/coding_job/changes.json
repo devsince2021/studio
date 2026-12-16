@@ -222,6 +222,65 @@
     ],
     "0.9.2": [
       "답 끝 줄 — duties 턴 끝 훅이 모든 에이전트의 마지막 답 끝에 `지시:`·(`진행 중:`)·`남은 지시:`·`대기:` 를 요구하고 열린 duty 와 맞춰 본다(열린 duty 가 있는데 `남은 지시: 없음`, 없는데 `없음`이 아님, 대기 duty 가 있는데 `대기: 없음` 이면 막음). 답 끝 `남은 지시` 는 끝 아닌 duty 전부. 끄기는 세팅 duties.duty.tail_lines false"
+    ],
+    "0.9.26": [
+      "긱 하위 에이전트는 역할 표로 — 긱을 띄울 때 규칙의 역할 표(subagents.roles)를 claude --agents 로 싣는다: reviewer=opus(검토·원인·판정), runner=sonnet(시험 돌리기·결과 정리), finder=sonnet(찾기). 긱 울타리가 subagent_type 이 표에 있고 model 이 표의 값과 같은지 보아 아니면 막는다(general-purpose·Explore 도 막힘). 떠 있는 긱은 pause·resume 으로 다시 띄워야 역할이 실린다. 다른 기기는 그 기기 모음도 0.9.26 이어야 실린다",
+      "모든 세션의 하위 에이전트 model 판정(빈 값·fable)은 agents command-rules 로 옮겼다 — fable 은 세팅 agents.command-rules.allow_fable 이 true 일 때만 (세팅으로 허락). 긱 띄우기 모델의 fable 거절(open·review)은 그대로"
+    ],
+    "0.9.27": [
+      "긱 기기 고르기 — `open` 이 `--machine` 없이 새 흐름을 열면 덜 바쁜 기기를 골라 연다(agents `agent reach --pick` — 부하·단위 잠금·claude 있음을 재고, 같으면 세팅 차례). 고른 까닭은 결과 notices 한 줄. 못 고르면 이 기기에 알림 한 줄. `--machine` 을 주면 재지 않는다. 끄기는 세팅 agents.agent.pick.enabled false, 후보·단위 잠금 자리는 agents.agent.pick 의 machines·lock_dir·units_file. 다른 기기는 그 기기 모음도 0.9.27 이어야 고른다(옛 판이면 이 기기)"
+    ],
+    "0.9.30": [
+      "리베이스 뒤 앞 통과 재사용·done 전 좁은 검사 — 바탕에 새로 들어온 코드 파일이 흐름이 바꾼 파일과 겹치지 않고 양쪽 어디에도 `verify.reuse_never` 경로가 없으면 `check`·`rebase`·`merge`가 앞 통과를 다시 쓴다(기록 `재사용: 앞 통과 <sha>, 바탕 변경 <n>파일 겹침 없음`, 못 쓰면 까닭을 알림)",
+      "새 명령 `coding-job narrow`(긱) — done 전에 설정 `verify.narrow`(`[{paths, run}]`)에서 흐름이 바꾼 파일에 맞는 항목을 돌려 증거 `narrow-check.json`을 흐름 기록 폴더에 쓴다. 관문 `narrow-checked`가 증거 없음·실패·코드 트리 다름·커밋 안 된 변경이면 done 커밋을 막는다(설정이 비면 증거만 쓰면 넘어감)"
+    ],
+    "0.9.31": [
+      "흐름 크기로 작업 긱 모델 고르기 — open --size small·model.work_small",
+      "`coding-job open --size small|normal`(기본 normal) — small 이면 작업 긱을 설정 `model.work_small`(없으면 model.work 와 같아 꺼짐)로 띄우고 리뷰 긱은 그대로, 흐름 기록에 size·model 을 남겨 다시 띄울 때도 같은 모델. `coding-job size <흐름> small|normal` 로 바꾸면 다음 다시 띄울 때부터(pause 뒤 resume). 작은 흐름 기준은 SKILL(한 모듈·계약/interface/proto/마이그레이션/빌드 설정 없음·diff 약 150줄 이하, 모르면 normal)"
+    ],
+    "0.9.32": [
+      "작은 흐름 단계 줄이기·normal 구현 단계 모델 — work_impl",
+      "size small 흐름은 설계 검토(plan-review-ask·plan-review)를 건너뛰고 plan 커밋 뒤 바로 시험·구현, 코드 검토는 리뷰어 하나(reviewers/single.md, reviewer·opus)가 설계도 함께 본다. 좁은 검사·VM 검증·리드 확인·합침은 그대로",
+      "안전장치: done 관문 `small-allowed` — 흐름이 바꾼 파일이 규칙 `sizes.small_forbid`(흐름 설정 `size.small_forbid` 글롭 배열로 바꿈, `[]`면 끔; 기본 proto·migration·gradle·package.json·pnpm-workspace·turbo·tsconfig·*Contract*·interface)에 걸리면 막고 `coding-job size <흐름> normal` 로 올리라 알림. 올린 흐름은 빠진 설계 검토(`review` 가 엶, 리드 차례 `upsize`)와 리뷰어 둘 review 를 다시 거쳐야 done",
+      "설정 `model.work_impl`(없으면 꺼짐) — normal 흐름에서 `resume` 이 설계 검토 결과를 넘길 때 작업 긱이 쉬길 기다려(`--wait`) 같은 대화를 그 모델로 다시 띄운다. 흐름 기록에 `phase`(plan·impl)·`models`({plan, impl}) — 다시 띄워도 단계 모델 유지. fable·빈 값은 open 에서 거절",
+      "`coding-job size` 를 같은 크기로 다시 부르면 멈춘다(전엔 그냥 넘어감)"
+    ],
+    "0.9.33": [
+      "옮겨 간 상대 기다림 오경보 고침 — agents wait-gone",
+      "agents 살핌의 wait-gone(쉬며 내려간 상대를 기다림) 알림이 상대가 agent move 로 다른 기기로 옮겨 간 경우 옛 기기 자리만 보고 absent 로 오경보를 되풀이하던 것을 고친다 — 이 기기 백업 기록(note moved_to)을 먼저 읽어 옮겨 간 기기에서 상태를 보고, busy·idle 이면 알리지 않고, 닿지 않으면 건너뛰며(기한 지난 기다림 알림이 따로 잡음), 거기서도 내려가 있으면 기기를 붙여 알린다."
+    ],
+    "0.9.34": [
+      "리드 가지 커밋 막기 — 리드 PreToolUse(lead_pre_tool 켜야)가 verify.reuse_never 경로를 싣는 리드 가지 git commit 을, 같은 리드의 열린 흐름 가운데 검증 중·pass 인 것이 있으면 막는다(그 흐름들의 앞 통과 재사용이 깨져 검증을 다시 돈다). 먼저 합치거나, 그래도 넣으려면 명령 앞 CODING_JOB_ALLOW_REUSE_BREAK=1"
+    ],
+    "0.9.35": [
+      "다른 기기 pass 재사용 고침 — verify.exclude 경로가 있을 때 코드 트리 계산이 다른 기기(작업 경로 HEAD ≠ 잰 커밋)에서 git rm 'staged content' 로 실패해 리베이스마다 전체 재검증으로 떨어지던 것을 고쳤다(쓰는 법은 그대로)"
+    ],
+    "0.9.36": [
+      "작은 흐름 merge 막힘 고침 — 작은 흐름(size small)의 끝 확인 4 가 설계 검토 check 를 건너뛴다(설계 검토가 없어 plan-review.md '없다'로 merge 가 멈추던 것, 쓰는 법은 그대로)"
+    ],
+    "0.9.37": [
+      "agents 살핌 상대 고르기 고침 — 기다림 상대가 예전에 다른 기기로 옮긴 기록(moved_to)이 있어도 이 기기에 같은 이름 에이전트가 살아 있으면 이 기기를 본다(내려간 옛 자리를 보고 '쉬며 내려간 에이전트를 기다린다'를 되풀이하던 오경보, 쓰는 법은 그대로)"
+    ],
+    "0.9.38": [
+      "agents: agent-auth 쓰는 차례를 7일 창 리셋이 가까운 토큰 먼저로(pick·check·앞 차례 회복) — 같거나 모르면 policy.order, 문턱 판정은 그대로, usage 전체에 turn"
+    ],
+    "0.9.39": [
+      "agents: agent-auth 리셋 유예 — 첫째 문턱을 넘은 창이라도 그 창 리셋이 policy.reset_grace 분(기본 15, 0 이면 끔) 안이면 check 는 옮기지 않고 pick 은 건너뛰지 않음. 둘째 문턱·rejected·리셋 모름은 지금처럼, set --reset-grace"
+    ],
+    "0.9.40": [
+      "agents: rotate 내리기 직전 다시 판정 — 쉴 때 기다려 옮기는 rotate 가 내리기 바로 전 agent-auth check 를 다시 해 keep·none 이면 거둠(cancelled, '교대를 거뒀다' 글), to 가 바뀌면 새 to, 못 재면 처음 판정대로"
+    ],
+    "0.9.41": [
+      "branding-tools: 범용 3D 디자인 스킬 여덟 — design-3d(길잡이)와 grammar·concept·turnaround·blockout·sculpt·lookdev·deliver, 캐릭터·제품·소품에 쓴다"
+    ],
+    "0.9.42": [
+      "새 플러그인 3d-modeling-tools: 0.9.41 의 3D 디자인 스킬 여덟(design-3d…)을 branding-tools 에서 옮김 — 스킬 이름은 3d-modeling-tools:design-3d…, branding-tools 는 0.9.40 내용으로"
+    ],
+    "0.9.43": [
+      "끝 확인의 '고침' 근거 해시 — 긱 기기에 닿지 못하면(ssh 실패) '이 가지에 없음'으로 삼키지 않고 멈춘다(review.md 는 고치지 않는다, 기기에 닿으면 merge 를 다시 부른다). 짝 표가 없고 옛 객체가 리드 저장소에만 있으면 리드 쪽에서 patch-id 로 판정한다(같은 변경이 가지에 없으면 그대로 막음)"
+    ],
+    "0.9.44": [
+      "공개판에 실을 수 없는 낱말을 일반어로 바꿈(문서·시험의 기기 이름 등). 기본 세팅 verify.reuse_never 의 특정 이름 글롭은 일반 경로 마디 \"ci\" 로 — 다른 이름을 막아야 하면 프로젝트 세팅에 넣는다"
     ]
   }
 }

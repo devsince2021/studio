@@ -126,11 +126,18 @@ def pre_tool(args):
     p = _hook_args("pre-tool", True)
     p.add_argument("--trusted", action="append", default=[],
                    help="믿는 스크립트(저장소 꼭대기 기준 상대 경로, 여럿이면 되풀이 — '<경로>#sha256=<hex>' 는 그 지문) — 작업 긱만")
+    p.add_argument("--small-forbid", help="작은 흐름의 done 을 막는 경로 글롭 JSON 배열(설정 size.small_forbid — 흐름이 박는다, "
+                                          "없으면 규칙 sizes.small_forbid 기본값) — 작업 긱만")
     opts = _parse_hook(p, args)
     if opts is None:
         return 0
     try:
         rules = _rules(opts)
+        if opts.small_forbid is not None and isinstance(rules.get("sizes"), dict):
+            globs = json.loads(opts.small_forbid)
+            if not isinstance(globs, list) or not all(isinstance(g, str) for g in globs):
+                raise ValueError("--small-forbid 는 글의 JSON 배열이다")
+            rules["sizes"] = dict(rules["sizes"], small_forbid=globs)
         payload = _payload()
         machine = _machine_entries(payload) if opts.role == "work" else []
         reason = pretool.judge(rules, opts.role, payload, opts.trusted, machine, opts.gig_worktree)
@@ -259,6 +266,7 @@ def probe(args):
 
 def can(args):
     from guard.libs import flowrules, pretool, stop  # noqa: F401
+    from libs import sizes
     p = argparse.ArgumentParser(prog="main.py can")
     p.add_argument("--rules", required=True)
     p.add_argument("--records", help="흐름의 기록 뿌리(기본이 아닐 때만)")
@@ -273,9 +281,9 @@ def can(args):
     if found is None:
         raise Stop("'%s req:' 커밋을 찾지 못했다" % gig["flow"])
     seen = [c["step"] for c in found if c["step"]]
-    problems = flowrules.chain_problems(rules, seen, opts.step)
+    problems = flowrules.chain_problems(sizes.sized(rules, found), seen, opts.step)
     out = {"flow": gig["flow"], "lead": gig["lead"], "step": opts.step, "ok": not problems,
-           "problems": problems, "seen": seen}
+           "problems": problems, "seen": seen, "size": sizes.final(found), "upsized": sizes.kind(found) == "upsized"}
     sys.stdout.write(json.dumps(out, ensure_ascii=False, indent=2) + "\n")
     return 0
 

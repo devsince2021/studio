@@ -4,6 +4,7 @@
     main.py make --lead-worktree <리드 작업 경로> --worktree <긱 작업 경로> --branch <브랜치> [--start <갈라 낼 자리> | --existing]
     main.py launch --worktree <> --home <리드 홈> --name <이름> --model <모델> --settings <설정 파일> --prompt <첫 지시>
                    [--terminal orca|tmux] [--token-dir <폴더>] [--wait <초>] [--session-id <id> | --resume <id>]
+                   [--agents <하위 에이전트 정의 JSON>]
                    [--token-stdin [--account-source env|mother]]    (토큰을 표준 입력으로 — 다른 기기에서 띄울 때)
     main.py ready --root <자리> [--terminal orca|tmux]                (그 저장소에서 탭을 열 수 있게 준비 — orca 면 등록, 이미 있으면 그대로)
     main.py account --home <리드 홈> [--reveal]                      (긱에 줄 계정 — 출처·지문·마더 세션·홈 로그인, --reveal 이면 값도)

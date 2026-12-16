@@ -66,7 +66,7 @@ def entry(package):
 # 작업 경로를 열고 닫는 것. 이것을 부르지 않은 동안에는 앞서 읽은 홈 보기를 다시 써도 된다(나머지 부르기는 홈 안의 기록만 바꾼다).
 HOME_CHANGES = {("agent-home", "open"), ("agent-home", "close"), ("agent-home", "copy"),
                 ("agent-home", "backup", "put"), ("agent-home", "backup", "take"), ("agent-home", "backup", "drop")}
-WORKSPACE_READS = {"show", "check", "list", "root"}
+WORKSPACE_READS = {"show", "check", "list", "root", "machines"}
 _changes = [0]  # 홈을 바꿀 수 있는 부르기를 센 수(뒤에서 따로 도는 것을 띄웠으면 -1 — 그 뒤로는 다시 쓰지 않는다)
 
 

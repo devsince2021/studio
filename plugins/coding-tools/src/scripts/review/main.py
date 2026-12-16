@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """review 입구: 명령 이름을 받아 commands/ 의 해당 명령으로 넘긴다.
 
-    main.py prompt --kind plan|behavior|docs [--worktree] [--requirements] [--plan] [--range] [--report]
+    main.py prompt --kind plan|behavior|docs|single [--worktree] [--requirements] [--plan] [--range] [--report]
     main.py check --root <기준 폴더> --findings <파일>#<절> [...] [--handling <파일>#<절>]
 """
 import os

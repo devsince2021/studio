@@ -130,3 +130,112 @@ class ReachTest(test_far.FarTest):
         done = self.agent("reach", "nowhere")
         self.assertEqual(done.returncode, 2)
         self.assertTrue(done.stderr.startswith("agent: "), done.stderr)
+
+
+class PickTest(test_far.FarBase):
+    """reach --pick — 후보 기기를 재어(닿음·단위 여유·부하·필요한 명령) 덜 바쁜 기기를 골라 그 기기의 닿는 법을 낸다. 재기는 가짜 재기
+    파일(AGENTS_AGENT_PICK_PROBE_FILE — 기기마다 잰 값 또는 {"error"})로 바꿔 끼운다. 못 고르면 이 기기, 세팅으로 끈다."""
+
+    def probe(self, **machines):
+        path = os.path.join(self.top, "probe.json")
+        with open(path, "w") as f:
+            json.dump(machines, f)
+        self.env["AGENTS_AGENT_PICK_PROBE_FILE"] = path
+
+    @staticmethod
+    def seen(load1=0.0, cpus=4, held=None, units=None, claude=True):
+        return {"cpus": cpus, "load1": load1, "held": held, "units": units, "has": {"claude": claude}}
+
+    def test_picks_the_less_busy_machine(self):
+        self.probe(me=self.seen(load1=3.2), far=self.seen(load1=0.4))
+        got = self.ok("reach", "--pick", "--need", "claude")
+        self.assertEqual((got["machine"], got["local"]), ("far", False))
+        self.assertEqual(got["exec_prefix"][0], "ssh")
+        picked = got["picked"]
+        self.assertEqual((picked["machine"], picked["how"]), ("far", "measured"))
+        self.assertEqual([(m["machine"], m["busy"], m["skip"]) for m in picked["measured"]],
+                         [("me", 0.8, None), ("far", 0.1, None)])
+        self.assertEqual(got["notices"], [picked["why"]])  # 고른 까닭(잰 값) 한 줄
+        for word in ("far", "0.1", "me", "0.8"):
+            self.assertIn(word, picked["why"])
+
+    def test_tie_goes_by_order_and_units_count(self):
+        self.probe(me=self.seen(load1=0.4, held=1, units=2), far=self.seen(load1=0.4, held=0, units=2))
+        self.assertEqual(self.ok("reach", "--pick")["machine"], "far")  # 단위 1/2(0.5) > 부하 0.1
+        self.probe(me=self.seen(load1=0.4), far=self.seen(load1=0.4))
+        self.assertEqual(self.ok("reach", "--pick")["machine"], "me")  # 같으면 차례(세팅에 적힌 차례)
+        self.set_agent({"pick": {"machines": ["far", "me"]}})
+        self.assertEqual(self.ok("reach", "--pick")["machine"], "far")  # 후보 목록의 차례가 이긴다
+
+    def test_skips_an_unreachable_machine(self):
+        self.probe(me=self.seen(load1=3.2), far={"error": "ssh: connect to host 192.0.2.9 port 22: Operation timed out"})
+        got = self.ok("reach", "--pick")
+        self.assertEqual(got["machine"], "me")
+        far = got["picked"]["measured"][1]
+        self.assertEqual((far["machine"], far["busy"]), ("far", None))
+        self.assertIn("닿지 않음", far["skip"])
+        self.assertIn("timed out", got["picked"]["why"])
+
+    def test_skips_a_machine_with_full_units_or_a_missing_command(self):
+        self.probe(me=self.seen(load1=3.2), far=self.seen(held=2, units=2))
+        got = self.ok("reach", "--pick")
+        self.assertEqual(got["machine"], "me")
+        self.assertIn("단위", got["picked"]["measured"][1]["skip"])
+        self.probe(me=self.seen(load1=3.2), far=self.seen(claude=False))
+        got = self.ok("reach", "--pick", "--need", "claude")
+        self.assertEqual(got["machine"], "me")
+        self.assertIn("claude", got["picked"]["measured"][1]["skip"])
+
+    def test_given_machine_is_not_measured(self):
+        self.env["AGENTS_AGENT_PICK_PROBE_FILE"] = os.path.join(self.top, "nope.json")  # 재면 멈출 자리
+        got = self.ok("reach", "far")
+        self.assertEqual(got["machine"], "far")
+        self.assertNotIn("picked", got)
+        done = self.agent("reach", "far", "--pick")
+        self.assertEqual(done.returncode, 2)  # 둘 다 주면 멈춘다
+
+    def test_all_failing_falls_back_to_this_machine(self):
+        self.probe(me={"error": "python3 없음"}, far={"error": "닿지 않음"})
+        got = self.ok("reach", "--pick", "--branch", "main")
+        self.assertEqual((got["machine"], got["local"]), ("me", True))
+        self.assertEqual(got["picked"]["how"], "fallback")
+        self.assertEqual(len(got["notices"]), 1)
+        self.assertIn("고를 수 있는 기기가 없어", got["notices"][0])
+        self.probe(me=self.seen())  # 재기 파일에 없는 기기도 닿지 않은 것으로
+        self.assertEqual(self.ok("reach", "--pick")["picked"]["measured"][1]["machine"], "far")
+
+    def test_turned_off_by_settings(self):
+        self.env["AGENTS_AGENT_PICK_PROBE_FILE"] = os.path.join(self.top, "nope.json")  # 꺼져 있으면 재지 않는다
+        self.set_agent({"pick": {"enabled": False}})
+        got = self.ok("reach", "--pick")
+        self.assertEqual((got["machine"], got["picked"]["how"], got["notices"]), ("me", "off", []))
+
+    def test_real_probe_reads_load_and_units(self):
+        """가짜 재기 파일 없이 — 진짜 재기 한 줄을 그 기기의 실행 앞머리로(가짜 ssh 는 이 기기에서 돈다)."""
+        locks = os.path.join(self.top, "slots")
+        os.makedirs(os.path.join(locks, "slot1"))
+        with open(os.path.join(locks, "slot1", "owner"), "w") as f:
+            f.write("1 x\n")
+        os.makedirs(os.path.join(locks, "slot2"))  # 주인 없는 자리는 세지 않는다
+        units = os.path.join(self.top, "units")
+        with open(units, "w") as f:
+            f.write("2\n")
+        self.set_agent({"pick": {"lock_dir": locks, "units_file": units}})
+        got = self.ok("reach", "--pick", "--need", "git")
+        for m in got["picked"]["measured"]:
+            self.assertEqual((m["held"], m["units"], m["cpus"], m["skip"]), (1, 2, os.cpu_count(), None), m)
+            self.assertGreaterEqual(m["busy"], 0.5)
+        with open(units, "w") as f:
+            f.write("1\n")
+        got = self.ok("reach", "--pick")
+        self.assertEqual((got["machine"], got["picked"]["how"]), ("me", "fallback"))  # 둘 다 단위 꽉 참
+
+    def test_config_check_tells_a_wrong_pick(self):
+        self.set_agent({"pick": {"enabled": True, "machines": ["me", "far"], "lock_dir": "/tmp/x", "units_file": "~/u"}})
+        self.assertEqual(self.agent("config", "check").returncode, 0)
+        self.set_agent({"pick": {"enabled": "yes", "machines": "me", "lock_dir": 3, "other": 1}})
+        done = self.agent("config", "check")
+        self.assertEqual(done.returncode, 1, done.stdout)
+        said = " ".join(json.loads(done.stdout)["problems"])
+        for word in ("pick.enabled", "pick.machines", "pick.lock_dir", "pick.other"):
+            self.assertIn(word, said)

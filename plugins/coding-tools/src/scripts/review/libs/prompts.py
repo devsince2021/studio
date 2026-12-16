@@ -5,7 +5,7 @@ import os
 from libs.errors import Stop
 
 PACKAGE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-KINDS = ("plan", "behavior", "docs")
+KINDS = ("plan", "behavior", "docs", "single")
 LABELS = (("worktree", "작업 경로"), ("requirements", "요구사항"), ("plan", "설계"),
           ("range", "범위"), ("report", "보고 파일"))
 

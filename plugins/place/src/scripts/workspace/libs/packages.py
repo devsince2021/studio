@@ -38,6 +38,11 @@ def skeleton(package):
     return _ok(package, ["config", "skeleton"])
 
 
+def machines():
+    """세팅에 적힌 기기 이름들(적힌 차례)."""
+    return list(json.loads(_ok("machines", ["show"])))
+
+
 def machine(name):
     return json.loads(_ok("machines", ["show", name]))
 

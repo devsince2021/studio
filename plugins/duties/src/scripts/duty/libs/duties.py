@@ -101,8 +101,9 @@ def counterpart(who, own=()):
 def due(data, now=None, own=()):
     """바깥 살핌이 읽는 이 저장의 기다림 꼴(명령 due) — 쓰지 않는다.
     waits: 대기 duty 마다 {id, name, who, why, check_by, late_seconds(확인 시각부터 지난 초 — 아직이면 음수, 확인 시각 없으면 null),
-    counterpart}. open: 끝나지 않은 duty 수. idle_ok: 쉬어도 깨움이 오나 — 끝나지 않은 duty 가 없거나 확인 시각 있는 대기가 하나라도
-    있다(지난 확인 시각은 late_seconds 로 따로 본다). own: 그 에이전트 이름들 — counterpart 에서 자기 자신을 뺀다."""
+    counterpart}. open: 끝나지 않은 duty 수. idle_ok: 쉬어도 되나 — 끝나지 않은 duty 가 없거나, 남은 것이 모두 대기이고 대기마다
+    확인 시각이 있다(열림·진행이 하나라도 있으면 거짓 — 지난 확인 시각은 late_seconds 로 따로 본다). own: 그 에이전트 이름들 —
+    counterpart 에서 자기 자신을 뺀다."""
     now = now or store.parse_time(store.now())
     waits = []
     for duty in data.get("duties") or []:
@@ -114,8 +115,8 @@ def due(data, now=None, own=()):
                       "check_by": checkby.iso(at) if at else None,
                       "late_seconds": int((now - at).total_seconds()) if at else None,
                       "counterpart": counterpart(wait_.get("who"), own)})
-    count = len(opened(data))
-    return {"waits": waits, "open": count, "idle_ok": count == 0 or any(w["check_by"] for w in waits)}
+    left = opened(data)
+    return {"waits": waits, "open": len(left), "idle_ok": not busy(data) and all(w["check_by"] for w in waits)}
 
 
 def done(data, n, evidence):
@@ -145,6 +146,11 @@ def none(data, why):
 
 def opened(data):
     return [d for d in data.get("duties") or [] if d.get("state") != "done"]
+
+
+def busy(data):
+    """남은 일 — 열림·진행 duty(대기·끝이 아닌 것). 있으면 쉬지 않는다(턴 끝 막기·due 의 idle_ok)."""
+    return [d for d in opened(data) if d.get("state") != "waiting"]
 
 
 def tag(duty):

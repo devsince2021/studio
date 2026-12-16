@@ -3,7 +3,7 @@ import os
 import re
 
 from inspect_.libs import chain
-from libs import plan
+from libs import plan, sizes
 
 
 def folder_of(rules, lead, flow):
@@ -37,14 +37,15 @@ def records(worktree, folder, rules):
 
 
 def order(worktree, rules, flow, found):
-    """2 단계 커밋이 순서대로 다 있음."""
+    """2 단계 커밋이 순서대로 다 있음. 사슬은 커밋마다 그때 크기의 규칙(libs/sizes.py)으로, 꼭 있을 단계는 마지막 크기로 본다
+    — 작은 흐름은 설계 검토가 없고, 작게 시작해 normal 로 올린 흐름은 올린 뒤의 설계 검토가 꼭 있다."""
     problems, seen = [], []
     table = chain.steps_by_name(rules)
-    for c in found:
+    for i, c in enumerate(found):
         if c["step"] is None:
             problems.append("사슬 밖 커밋이 있다: %s %s" % (c["sha"][:10], c["title"]))
             continue
-        for why in chain.chain_problems(rules, seen, c["step"]):
+        for why in chain.chain_problems(sizes.sized(rules, found[:i + 1]), seen, c["step"]):
             problems.append("%s %s — %s" % (c["sha"][:10], c["title"], why))
         rule = table.get(c["step"])
         if rule and rule.get("empty"):
@@ -54,7 +55,7 @@ def order(worktree, rules, flow, found):
         if rule and rule.get("todo") and not c["todos"]:
             problems.append("%s 커밋에 할 일 번호(#N)가 없다: %s" % (c["step"], c["title"]))
         seen.append(c["step"])
-    for name, rule in [(s["name"], s) for s in rules["steps"]]:
+    for name, rule in [(s["name"], s) for s in sizes.sized(rules, found)["steps"]]:
         if rule.get("required") and name not in seen:
             problems.append("'%s' 커밋이 없다" % name)
     work_steps = [s["name"] for s in rules["steps"] if s.get("by") == "work" and not s.get("side")]
@@ -175,7 +176,7 @@ def run(worktree, rules, lead, flow, base=None):
     folder = folder_of(rules, lead, flow)
     found = chain.commits(worktree, rules, flow, folder)
     results = [
-        (1, "기록 파일", records(worktree, folder, rules)),
+        (1, "기록 파일", records(worktree, folder, sizes.sized(rules, found))),
         (2, "단계 커밋 차례", order(worktree, rules, flow, found)),
         (3, "시험이 구현보다 먼저", tdd(worktree, folder, rules, found)),
         (5, "요구 번호 대조", refs(worktree, folder, rules)),
@@ -184,4 +185,6 @@ def run(worktree, rules, lead, flow, base=None):
     checks = [{"n": n, "name": name, "ok": not problems, "problems": problems} for n, name, problems in results]
     warnings = under_req(worktree, rules, base, found[0]["sha"]) if base else []
     warnings += outside_warning(worktree, folder, rules)
-    return {"ok": all(c["ok"] for c in checks), "folder": folder, "checks": checks, "warnings": warnings}
+    # size: 커밋으로 안 마지막 크기(libs/sizes.py — 크기 줄이 없는 옛 흐름은 normal). 끝 확인 4 가 작은 흐름의 설계 검토를 건너뛴다
+    return {"ok": all(c["ok"] for c in checks), "folder": folder, "checks": checks, "warnings": warnings,
+            "size": sizes.final(found)}

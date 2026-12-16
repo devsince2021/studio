@@ -21,7 +21,7 @@ def run(*args):
 
 class PromptTest(unittest.TestCase):
     def test_fixed_text_plus_values(self):
-        for kind in ("plan", "behavior", "docs"):
+        for kind in ("plan", "behavior", "docs", "single"):
             with open(os.path.join(PACKAGE_DIR, "reviewers", kind + ".md"), encoding="utf-8") as f:
                 fixed = f.read().rstrip("\n")
             done = run("prompt", "--kind", kind, "--worktree", "/w", "--report", "/w/r.md", "--range", "a..HEAD")
@@ -35,7 +35,7 @@ class PromptTest(unittest.TestCase):
             self.assertNotIn("요구사항:", tail)
 
     def test_report_shapes_in_prompts(self):
-        for kind, prefix in (("plan", "P1"), ("behavior", "B1"), ("docs", "D1")):
+        for kind, prefix in (("plan", "P1"), ("behavior", "B1"), ("docs", "D1"), ("single", "S1")):
             with open(os.path.join(PACKAGE_DIR, "reviewers", kind + ".md"), encoding="utf-8") as f:
                 text = f.read()
             self.assertIn("- %s · 꼭 ·" % prefix, text)

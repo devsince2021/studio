@@ -34,7 +34,7 @@ class WatchTest(Base):
             return json.load(f)["pid"]
 
     def alive(self, pid):
-        done = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
+        done = subprocess.run(["ps", "-ww", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE, universal_newlines=True)
         return done.returncode == 0 and WATCHER in done.stdout
 
     def watchers(self):
@@ -792,12 +792,13 @@ class DueTellTest(unittest.TestCase):
 
         class Other(object):
             exists = True
+            machine = "me"
 
-            def __init__(self, name):
+            def __init__(self, name, machine=None):
                 self.name = name
 
             def home(self, *args):
-                return {"exists": True}
+                return {"found": False} if args[0] == "backup" else {"exists": True}
 
             def state(self):
                 return {"state": states[self.name], "claude": {"state": "absent"}}
@@ -813,6 +814,83 @@ class DueTellTest(unittest.TestCase):
             self.assertIsNone(look._wait_gone(self.agent, seen, None), state)
         states["a2"] = "absent"
         self.assertIn("a2 기다림", look._wait_gone(self.agent, seen, None)["what"])
+
+    def test_a_counterpart_moved_to_another_machine_is_seen_there(self):
+        """옮겨 간 상대(이 기기 백업 note 의 moved_to) — 이 기기에 옛 홈 찌꺼기가 다시 생겨 absent 로 보여도 그 기기의 상태로 가른다.
+        그 기기에서 돌면 알리지 않고, 그 기기에서도 내려가 있으면 알리며(기기 표시), 그 기기에 닿지 않으면 건너뛴다. 정말 내려간
+        (옮긴 기록 없는) 상대는 그대로 알린다."""
+        look, Stop = self.look, self.Stop
+        there = {"state": "busy", "reach": True}
+        moved = {"a2": "machine-b"}
+
+        class Other(object):
+            def __init__(self, name, machine=None):
+                self.name, self.machine = name, machine or "me"
+                if self.machine != "me" and not there["reach"]:
+                    raise Stop("machine-b 에 닿지 않는다")
+                self.exists = True
+
+            def home(self, *args):
+                if args[0] == "backup":
+                    to = moved.get(self.name)
+                    return {"found": True, "note": {"moved_to": to}} if to else {"found": False}
+                return {"exists": True}
+
+            def state(self):
+                got = "absent" if self.machine == "me" else there["state"]
+                return {"state": got, "claude": {"state": got}}
+
+        class Flow(object):
+            Agent = Other
+        look._flow = lambda: Flow()
+        read = ("ok", {"waits": [{"id": 1, "name": "일1", "who": "a2 리뷰", "why": "답", "check_by": "c1",
+                                  "late_seconds": -60, "counterpart": "a2"}], "open": 1, "idle_ok": True})
+        seen = {"id": SID, "claude": {"state": "idle"}, "due": lambda: read}
+        for state in ("busy", "idle"):  # 그 기기에서 돈다 — 이 기기의 absent 는 찌꺼기
+            there["state"] = state
+            self.assertIsNone(look._wait_gone(self.agent, seen, None), state)
+        there["reach"] = False  # 닿지 않음 — 오경보 대신 건너뜀(기한 지남이 따로 본다)
+        self.assertIsNone(look._wait_gone(self.agent, seen, None))
+        there.update(reach=True, state="absent")  # 그 기기에서도 내려가 있다 — 알린다(기기 표시)
+        self.assertIn("a2 기다림 · 기기 machine-b", look._wait_gone(self.agent, seen, None)["what"])
+        moved.clear()  # 옮긴 기록 없이 이 기기에서 내려간 상대 — 그대로 알린다
+        what = look._wait_gone(self.agent, seen, None)["what"]
+        self.assertIn("a2 기다림 — 답", what)
+
+    def test_a_counterpart_moved_away_but_alive_here_again_is_seen_here(self):
+        """옮긴 기록(moved_to)이 있어도 그 뒤 이 기기에 같은 이름 에이전트가 새로 살아 있으면(작업 경로·홈 있음, 합친 상태 absent 아님)
+        이 기기를 고른다 — 옮긴 기기에 옛 작업 경로·홈이 남아 absent 여도 오경보하지 않는다. 이 기기 쪽이 absent(찌꺼기)면 지금처럼
+        옮긴 기기를 고른다."""
+        look = self.look
+        here = {"state": "idle"}
+
+        class Other(object):
+            exists = True
+
+            def __init__(self, name, machine=None):
+                self.name, self.machine = name, machine or "me"
+
+            def home(self, *args):
+                if args[0] == "backup":
+                    return {"found": True, "note": {"moved_to": "machine-b"}}
+                return {"exists": True}
+
+            def state(self):
+                got = here["state"] if self.machine == "me" else "absent"
+                return {"state": got, "claude": {"state": got}}
+
+        class Flow(object):
+            Agent = Other
+        look._flow = lambda: Flow()
+        for state in ("idle", "busy"):  # 이 기기에서 살아 있다 — 이 기기
+            here["state"] = state
+            self.assertEqual(look._counterpart("a2").machine, "me", state)
+        read = ("ok", {"waits": [{"id": 1, "name": "일1", "who": "a2 리뷰", "why": "답", "check_by": "c1",
+                                  "late_seconds": -60, "counterpart": "a2"}], "open": 1, "idle_ok": True})
+        seen = {"id": SID, "claude": {"state": "idle"}, "due": lambda: read}
+        self.assertIsNone(look._wait_gone(self.agent, seen, None))  # 내려간 machine-b 자리를 보고 알리지 않는다
+        here["state"] = "absent"  # 이 기기 쪽은 찌꺼기 — 옮긴 기기(기존 동작)
+        self.assertEqual(look._counterpart("a2").machine, "machine-b")
 
 
 class DueReadTest(unittest.TestCase):

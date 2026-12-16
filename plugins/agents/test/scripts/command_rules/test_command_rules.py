@@ -913,7 +913,7 @@ class OldKeyTest(HookTest):
         self.assertEqual((code, report["problems"], report["source"]), (0, [], "agents.command-rules"))
 
     def test_config_example_and_skeleton(self):
-        for args, want in ((["example"], {"rules", "paths"}), (["skeleton"], set())):
+        for args, want in ((["example"], {"rules", "paths", "allow_fable"}), (["skeleton"], set())):
             with self.subTest(args=args):
                 done = subprocess.run([sys.executable, ENTRY, "config"] + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       universal_newlines=True, env=self.env)
@@ -1767,6 +1767,94 @@ class ToolDenyHookTest(HookTest):
         self.denied(self.tool("mcp__claude-artifacts__publish_version"))
 
 
+class SubagentModelHookTest(HookTest):
+    """내장 판정 subagent-model — 모든 세션의 Agent·Task 부름은 model 을 적어야 하고 fable 은 세팅
+    agents.command-rules.allow_fable 이 true 일 때만 지나간다. 막으면 PreToolUse JSON(permissionDecision deny + 까닭), 종료 0."""
+
+    def spawn(self, model, tool="Agent", cwd=None, extra=None):
+        data = {"description": "찾기", "prompt": "읽기만", "subagent_type": "general-purpose"}
+        if model is not None:
+            data["model"] = model
+        data.update(extra or {})
+        payload = {"tool_name": tool, "tool_input": data, "cwd": cwd or self.repo}
+        return subprocess.run([sys.executable, ENTRY, "pre-tool"], input=json.dumps(payload), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=cwd or self.repo)
+
+    def denied(self, done):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "deny"))
+        return out["permissionDecisionReason"]
+
+    def passed(self, done):
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+    def test_missing_or_empty_model_blocked(self):
+        for tool in ("Agent", "Task"):
+            for model in (None, "", "   ", 3):
+                with self.subTest(tool=tool, model=model):
+                    why = self.denied(self.spawn(model, tool))
+                    self.assertIn("%s 명령 규칙(내장) subagent-model:" % TAG, why)
+                    self.assertIn("opus 나 sonnet", why)
+
+    def test_fable_blocked_by_default(self):
+        for cwd in (self.repo, self.tmp):  # 저장소 안·밖(세팅 없음)
+            for model in ("fable", "Claude-FABLE-5", " fable[1m] "):
+                with self.subTest(cwd=cwd, model=model):
+                    why = self.denied(self.spawn(model, cwd=cwd))
+                    self.assertIn("fable", why)
+                    self.assertIn("agents.command-rules.allow_fable", why)
+
+    def test_opus_sonnet_pass(self):
+        for model in ("opus", "sonnet", "claude-opus-5-5", "haiku"):
+            with self.subTest(model=model):
+                self.passed(self.spawn(model))
+                self.passed(self.spawn(model, "Task"))
+
+    def test_allow_fable_setting(self):
+        self.machine({"allow_fable": True})
+        self.passed(self.spawn("fable"))
+        self.passed(self.spawn("Claude-Fable-5"))
+        self.assertIn("opus 나 sonnet", self.denied(self.spawn(None)))  # 빈 model 은 그대로 막는다
+        code, report = self.check()
+        self.assertEqual(code, 0, report)
+        self.assertIs(report["allow_fable"], True)
+
+    def test_allow_fable_off_or_wrong_shape_blocks(self):
+        for value in (False, "true", 1, None):
+            with self.subTest(value=value):
+                self.machine({"allow_fable": value} if value is not None else {})
+                self.denied(self.spawn("fable"))
+                code, report = self.check()
+                self.assertIs(report["allow_fable"], False)
+                if value in (False, None):
+                    self.assertEqual(code, 0, report)
+                else:
+                    self.assertEqual(code, 1, report)
+                    self.assertTrue(any("allow_fable" in p for p in report["problems"]), report)
+
+    def test_broken_settings_blocks_fable_but_not_named_models(self):
+        with open(self.settings, "w") as f:
+            f.write("{")
+        self.env["STUDIO_SETTINGS"] = self.settings
+        self.denied(self.spawn("fable"))
+        done = self.spawn("opus")
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_other_tools_untouched(self):
+        payload = {"tool_name": "Read", "tool_input": {"file_path": "/x"}, "cwd": self.repo}
+        done = subprocess.run([sys.executable, ENTRY, "pre-tool"], input=json.dumps(payload), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=self.repo)
+        self.passed(done)
+
+    def test_judge_function(self):
+        self.assertIsNone(cmdrules.subagent_model({"model": "opus"}))
+        self.assertTrue(cmdrules.subagent_model({}))
+        self.assertTrue(cmdrules.subagent_model({"model": "FABLE"}))
+        self.assertIsNone(cmdrules.subagent_model({"model": "FABLE"}, allow_fable=True))
+        self.assertTrue(cmdrules.subagent_model({"model": ""}, allow_fable=True))
+
+
 class ReadmeToolDenyTest(Env):
     """command_rules README "예 — 도구 막기" 의 규칙이 꼴에 맞고 그대로 막는다."""
 
@@ -1862,6 +1950,24 @@ class SourceTest(unittest.TestCase):
             self.assertTrue(re.fullmatch(rows[0]["matcher"], name))
         for name in ("Read", "Bash", "AskUserQuestion", "Agent"):
             self.assertFalse(re.search(rows[0]["matcher"], name))
+
+    def test_hooks_json_subagents(self):
+        """agents hooks.json 이 하위 에이전트 부름(matcher Agent|Task) 앞에도 같은 pre-tool 을 건다 — 내장 판정 subagent-model."""
+        import re
+        with open(os.path.join(PLUGIN_DIR, "src", "hooks", "hooks.json"), encoding="utf-8") as f:
+            data = json.load(f)
+        rows = [r for r in data["hooks"]["PreToolUse"] if r["matcher"] == "Agent|Task"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual([h["command"] for h in rows[0]["hooks"]],
+                         ['python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/command_rules/main.py" pre-tool'])
+        for name in ("Agent", "Task"):
+            self.assertTrue(re.fullmatch(rows[0]["matcher"], name))
+        payload = json.dumps({"tool_name": "Agent", "tool_input": {"prompt": "x"}})
+        done = subprocess.run(["sh", "-c", rows[0]["hooks"][0]["command"]], input=payload, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True,
+                              env=dict(os.environ, CLAUDE_PLUGIN_ROOT=PLUGIN_DIR, STUDIO_SETTINGS="/nonexistent"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
 
 if __name__ == "__main__":

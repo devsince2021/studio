@@ -9,15 +9,15 @@ import subprocess
 import sys
 import time
 
-from coding_job.libs import changes, design, packages, place, requirements, rewrites, watch
+from coding_job.libs import changes, design, narrow as narrowing, packages, place, requirements, reuse, rewrites, watch
 from libs import bundle, codetree, flowlog, records, sock, tuning, verifyrec
 from libs.at import LOCAL
 from libs.errors import Stop
 
 PACKAGE_DIR = place.PACKAGE_DIR
 REST = ("idle", "waiting", "absent")
-SUBAGENT_LINE = ("하위 에이전트를 띄울 때는 model 을 opus 나 sonnet 으로 꼭 적는다(리뷰어는 model: opus) — "
-                 "빠지거나 fable 이면 훅이 막는다.\n")
+SUBAGENT_LINE = ("하위 에이전트는 역할 표의 subagent_type 과 그 model 로만 띄운다 — 리뷰어는 subagent_type: reviewer·model: opus, "
+                 "시험 돌리기·결과 정리는 runner·sonnet, 찾기는 finder·sonnet. 표 밖 역할·다른 model 은 훅이 막는다.\n")
 REBASE_LINE = ("리드가 바탕을 올리다(coding-job rebase·merge) 부딪히면 충돌 풀기를 맡긴다 — 그때만 git rebase --continue·--abort 를 쓴다. "
                "스스로 리베이스를 시작하지 않는다.\n")
 
@@ -61,10 +61,12 @@ def _home():
     return os.path.realpath(found or os.path.join(os.environ.get("HOME", "/"), ".claude"))
 
 
-def gig_settings(fl, role, home, model, trusted=()):
+def gig_settings(fl, role, home, model, trusted=(), small_forbid=None):
     """긱에 --settings 로 얹는 설정 — 모델(실행 줄의 --model 과 겹쳐 건다)·금지 목록·긱용 훅(플러그인 설치 없이 걸린다).
     trusted(설정 gig.trusted_scripts)는 작업 긱에만 — 훅 인자 --trusted 로 넘기고(리드 작업 경로의 그 파일 지문도 — trusted_words),
-    그 파일을 고치는 Edit 를 금지 목록에 더한다. 흐름을 열 때·긱을 다시 띄울 때(resume·reauth·lead-start·move) 이것으로 다시 만든다."""
+    그 파일을 고치는 Edit 를 금지 목록에 더한다. small_forbid(설정 size.small_forbid, 칸이 없으면 None)는 작업 긱의 pre-tool 훅
+    인자 --small-forbid(JSON 배열)로 — None 이면 싣지 않아 guard 가 규칙 기본값을 쓴다. 흐름을 열 때·긱을 다시 띄울 때(resume·
+    reauth·lead-start·move) 이것으로 다시 만든다."""
     trusted = list(trusted) if role == "work" else []
     guard = packages.entry("guard") if fl.at.local else fl.at.entry("guard")
     deny = ["Edit(/%s/**)" % fl.root, "Edit(/%s/**)" % home]
@@ -96,6 +98,8 @@ def gig_settings(fl, role, home, model, trusted=()):
 
     def hook(command):
         extra = "".join(" --trusted %s" % _q(word) for word in words) if command == "pre-tool" else ""
+        if command == "pre-tool" and role == "work" and small_forbid is not None:
+            extra += " --small-forbid %s" % _q(json.dumps(small_forbid, ensure_ascii=False))
         return {"type": "command", "command": "%s %s %s --role %s --rules %s%s%s%s" % (
             _q(fl.at.python()), _q(guard), command, role, _q(rules_at(fl)), anchor_arg, rooted_arg, extra)}
 
@@ -442,10 +446,37 @@ def need_lead_seat(fl, record, what):
                    "— 아무것도 바꾸지 않았다" % (what, _home(), lead_home(fl, record), fl.lead))
 
 
+AGENTS_FLAG = "--agents"
+
+
+def subagents_json(rules):
+    """규칙의 역할 표(subagents.roles)를 claude --agents JSON 글로 — 이름 → {description, prompt, model}."""
+    roles = rules["subagents"]["roles"]
+    return json.dumps(dict((name, {"description": r["description"], "prompt": r["prompt"], "model": r["model"]})
+                           for name, r in roles.items()), ensure_ascii=False, sort_keys=True)
+
+
+def knows_agents(fl):
+    """긱이 있는 기기의 gig launch 가 --agents 를 받는가. 같은 기기면 이 모음(받는다). 다른 기기면 그 기기의 gig launch --help 에
+    그 인자가 있는지 본다 — 없거나 못 물으면 싣지 않고 notices 에 한 줄(knows_anchor 와 같은 꼴)."""
+    if fl.at.local:
+        return True
+    done = fl.at.run([fl.at.python(), fl.at.entry("gig"), "launch", "--help"])
+    if done.returncode == 0 and AGENTS_FLAG in (done.stdout or ""):
+        return True
+    notice("%s 의 gig 가 하위 에이전트 역할(%s)을 모르는 옛 판이라 싣지 않았다 — 그 긱은 역할 표의 하위 에이전트(reviewer·runner·"
+           "finder)를 부르지 못한다. 그 기기의 모음을 올린 뒤 `coding-job pause`·`resume` 으로 다시 띄운다"
+           % (fl.machine or "그 기기", AGENTS_FLAG))
+    return False
+
+
 def launch_gig(fl, record, **kw):
     """긱 띄우기(gig launch) — 긱이 있는 기기에서. 같은 기기면 지금처럼 gig 이 마더 세션의 계정을 스스로 찾는다. 다른 기기면 그
     기기에 마더 세션이 없으므로 이 기기의 gig account --reveal 로 토큰을 받아 그 기기의 gig launch 표준 입력으로만 건넨다(명령
-    글자·결과·기록에 값이 남지 않는다 — 그 기기에서는 같은 기기와 같은 0600 임시 파일을 띄운 쪽이 읽자마자 지운다)."""
+    글자·결과·기록에 값이 남지 않는다 — 그 기기에서는 같은 기기와 같은 0600 임시 파일을 띄운 쪽이 읽자마자 지운다).
+    긱 하위 에이전트 역할(규칙 subagents.roles)은 --agents 로 싣는다(그 기기의 gig 가 알 때만 — knows_agents)."""
+    if knows_agents(fl):
+        kw["agents"] = subagents_json(fl.rules)
     if fl.at.local:
         got = packages.call("gig", "launch", **kw)
     else:
@@ -518,9 +549,34 @@ def _steps(t, name=None):
 
 # ── open ─────────────────────────────────────────────────────────────
 
-def open_(name, requirements_file, lead, terminal, machine=None):
+def _pick_machine(fl, root, lead_branch, terminal):
+    """--machine 없이 연 흐름의 기기 고르기 — 세션 환경에 닿는 법 명령이 있으면 그 명령에 고르게 하고(`--pick --need claude`,
+    터미널이 tmux 면 tmux 도) 고른 기기를 fl 에 건다. 고른 까닭은 그 명령의 알림 한 줄(reached). 고르지 않는 때: 닿는 법 명령이 없음
+    (조용히 — 이 기기), 같은 이름의 흐름 기록·긱 작업 경로·긱 브랜치가 이미 있음(앞선 open 의 자리에서 잇는다 — 조용히), 마더 세션에
+    토큰이 없음(다른 기기의 긱은 토큰이 있어야 한다 — 알림 한 줄). 그 명령이 실패하면(옛 판이라 --pick 을 모름 등) 이 기기에 두고
+    까닭을 알림 한 줄로. 고른 기기가 이 기기면 안 고른 것과 같은 길."""
+    if not os.environ.get(place.REACH_ENV):
+        return
+    if (fl.record() is not None or os.path.lexists(fl.worktree)
+            or place.git(root, "rev-parse", "--verify", "-q", "refs/heads/" + fl.branch).returncode == 0):
+        return
+    if packages.call("gig", "account", home=_home())["source"] == "none":
+        notice("리드 토큰이 없어 다른 기기를 고르지 않고 이 기기에 둔다(다른 기기의 긱에는 리드의 토큰이 있어야 한다)")
+        return
+    need = ["claude"] + (["tmux"] if terminal == "tmux" else [])
+    try:
+        got = place.pick(lead_branch, need, cwd=root)
+    except Stop as stop:
+        notice("기기를 고르지 못해 이 기기에 둔다 — %s" % stop)
+        return
+    fl.far(got["machine"], reached(got))
+
+
+def open_(name, requirements_file, lead, terminal, machine=None, size="normal"):
     """새 흐름만 연다. machine 을 주면 세션 환경의 닿는 법 명령을 불러(리드 브랜치를 그 기기로 보내며) 그 기기의 본 저장소 옆에
-    긱 작업 경로를 둔다 — 같은 기기를 가리키면 안 준 것과 같은 길. 막는 것: 꼭대기가 아닌 자리에서 부름, 리드 작업 경로의 커밋 안 된 추적 변경, 리드 이름의 세션이
+    긱 작업 경로를 둔다 — 같은 기기를 가리키면 안 준 것과 같은 길. 주지 않으면 그 명령에 기기를 고르게 한다(_pick_machine — 못
+    고르면 이 기기). size(small·normal)는 흐름 크기 — small 이면 작업 긱을 설정 model.work_small 로 띄운다(칸이 없으면
+    model.work), 흐름 기록에 크기와 고른 모델을 박아 다시 띄울 때도 그 모델로. 막는 것: 꼭대기가 아닌 자리에서 부름, 리드 작업 경로의 커밋 안 된 추적 변경, 리드 이름의 세션이
     다른 자리에서 돎, 같은 이름의 흐름 기록·브랜치·작업 경로가 이미 있음. 예외 하나 — 앞선 open 이 탭을 못 열고 멈춰
     긱 브랜치에 'req' 커밋 하나만 남았고(기록 없음, 긱 없음, 요구사항 같음) 그 작업 경로가 그대로면 이어 간다."""
     r, root, lead_branch = place.lead_context()
@@ -541,11 +597,14 @@ def open_(name, requirements_file, lead, terminal, machine=None):
     if found:
         raise Stop("요구사항 꼴이 맞지 않아 긱을 열지 않는다:\n- " + "\n- ".join(found))
     conf = place.settings(root, lead, fl.records_root)
-    model = place.model(conf, "work")
+    model = place.work_model(conf, size)
+    place.impl_model(conf, size)  # model.work_impl 칸이 있으면 지금 본다(fable·빈 값은 열기 전에 멈춘다)
     changed = [l for l in place.ok(root, "status", "--porcelain", "--untracked-files=no").splitlines() if l.strip()]
     if changed:
         raise Stop("리드 작업 경로에 커밋 안 된 변경이 있다 — 긱이 갈라질 기준이 흐려지니 커밋하거나 치운 뒤 연다:\n"
                    + "\n".join(changed[:10]))
+    if not machine:
+        _pick_machine(fl, root, lead_branch, terminal or conf.get("terminal"))
     mother = _home()  # 리드(마더)의 홈 — 계정 찾기·리드 이름 확인
     home = fl.gig_home or mother  # 긱이 쓰는 홈(같은 기기면 리드 홈을 같이, 다른 기기면 그 기기의 긱 홈)
     need_account(mother, far=bool(fl.machine))
@@ -592,7 +651,7 @@ def open_(name, requirements_file, lead, terminal, machine=None):
     state = {"req": False}
     try:
         return _open_rest(fl, r, root, lead_branch, name, text, conf, model, home, terminal, record, made, reopened,
-                          lead_check, since, state, mother)
+                          lead_check, since, state, mother, size)
     except Exception as error:  # noqa: BLE001 — open 은 무엇으로 멈추든 트레이스백 대신 보통 멈춤 꼴로, 만든 것은 치운다
         raise _open_failed(fl, root, made, state, error)
 
@@ -637,7 +696,7 @@ def _undo_make(fl, root):
 
 
 def _open_rest(fl, r, root, lead_branch, name, text, conf, model, home, terminal, record, made, reopened, lead_check,
-               since, state, mother=None):
+               since, state, mother=None, size="normal"):
     """open 의 뒷부분 — 제 req 커밋부터 긱 띄우기·기록까지. state["req"] 는 긱 브랜치에 제 req 가 있으면 참."""
     req_path = os.path.join(fl.worktree, fl.folder, "requirements.md")
     req = [c for c in _flow_log(fl, since) if c[1].startswith("%s req:" % name)]
@@ -645,8 +704,9 @@ def _open_rest(fl, r, root, lead_branch, name, text, conf, model, home, terminal
         put_text(fl, req_path, text)
         rel = os.path.join(fl.folder, "requirements.md")
         place.ok(fl.worktree, "add", "--", rel, at=fl.at)
+        body = ["-m", SIZE_LINE % size] if size != "normal" else []  # 크기는 커밋으로 남는다(guard·inspect 가 git 만 보고 안다)
         place.ok(fl.worktree, "commit", "-q", "--only", "-m",
-                 "%s req: %s" % (name, requirements.title(text)), "--", rel, at=fl.at)
+                 "%s req: %s" % (name, requirements.title(text)), *body, "--", rel, at=fl.at)
     else:
         found = fl.at.read(req_path)
         if found is None:
@@ -658,18 +718,24 @@ def _open_rest(fl, r, root, lead_branch, name, text, conf, model, home, terminal
     place.exclude_local(root, fl.rules)
     if fl.machine:
         place.exclude_far(fl.at, fl.root, fl.rules)
-    settings_text = json.dumps(gig_settings(fl, "work", home, model, conf["_trusted"]), ensure_ascii=False, indent=2) + "\n"
+    settings_text = json.dumps(gig_settings(fl, "work", home, model, conf["_trusted"], conf.get("_small_forbid")),
+                               ensure_ascii=False, indent=2) + "\n"
     values = _values(fl)
     values["gig"] = fl.work_name
     values["trusted_line"] = trusted_line(conf["_trusted"], machine_scripts(root))
     if fl.machine:  # 그 기기에는 리드 작업 경로가 없어 step plan 이 설계 안내를 못 읽는다 — 첫 지시에 붙인다
         values["trusted_line"] += _plan_notes(fl, notice)
     brief_text = _render(os.path.join(PACKAGE_DIR, "templates", "work-brief.md"), **values)
+    if size == "small":
+        brief_text = brief_text.rstrip("\n") + "\n\n" + _render_text(SMALL_BRIEF, **values)
     settings_path, brief = _gig_files(fl, "work", settings_text, brief_text)
     record = record or {}
     record.update({"flow": name, "lead": fl.lead, "lead_worktree": root, "lead_branch": lead_branch,
                    "worktree": fl.worktree, "branch": fl.branch, "folder": fl.folder, "home": home,
-                   "records": fl.records_root, "exclude": conf["verify"]["exclude"]})
+                   "records": fl.records_root, "exclude": conf["verify"]["exclude"], "size": size, "model": model,
+                   "phase": "plan", "models": {"plan": model}})
+    if size == "small":
+        record["models"]["impl"] = model  # 작은 흐름은 처음부터 work_small — 구현에서 갈아 띄우지 않는다
     if fl.machine:
         record.update({"machine": fl.machine, "root": fl.root, "lead_home": mother})
     launched = launch_gig(fl, record, worktree=fl.worktree, home=home, name=fl.work_name, model=model,
@@ -815,6 +881,13 @@ def _flow_log(fl, since=None):
     return [(c["sha"], c["title"]) for c in reversed(found)] if found else []
 
 
+SMALL_BRIEF = ("## 작은 흐름(size small)\n\n이 흐름은 작은 흐름이다 — 위 사슬에서 plan-review-ask·plan-review 가 빠진다: plan 커밋 "
+               "뒤 턴을 끝내지 말고 바로 test·run 으로 간다(턴을 끝낼 수 있는 때에서 'plan 뒤'가 빠진다). 코드 검토는 리뷰어 "
+               "하나(`step review` 가 준다)가 설계 커밋도 함께 본다. 계약·인터페이스·proto·마이그레이션·빌드 설정을 바꾸면 done 이 "
+               "막힌다 — 그때는 묻는 글('{flow} ask: …')로 리드에게 알리고 멈춘다(리드가 normal 로 올려 설계 검토·둘째 리뷰어를 돌린다).\n")
+SIZE_LINE = "크기: %s"  # req 커밋 본문의 크기 줄 — 규칙 sizes.line 과 맞춘다
+
+
 # ── step ─────────────────────────────────────────────────────────────
 
 def step(name):
@@ -829,15 +902,29 @@ def step(name):
     seen = packages.call("guard", "can", rules=place.RULES, records=moved_root(fl), worktree=fl.worktree, step=name)
     if not seen["ok"]:
         raise Stop("'%s' 에 들어갈 수 없다:\n- %s" % (name, "\n- ".join(seen["problems"])))
+    small = seen.get("size") == "small"
     values = _values(fl)
     values["gig"] = fl.review_name if name == "plan-review" else fl.work_name
     if name == "review":
-        values.update(_reviewer_prompts(fl))
-    text = (_render(os.path.join(PACKAGE_DIR, "steps", name + ".md"), **values).rstrip("\n") + "\n\n" + SUBAGENT_LINE
+        values.update(_reviewer_prompts(fl, ("single",) if small else ("behavior", "docs")))
+    page = "review-small" if name == "review" and small else name
+    text = (_render(os.path.join(PACKAGE_DIR, "steps", page + ".md"), **values).rstrip("\n") + "\n\n" + SUBAGENT_LINE
             + (REBASE_LINE if table[name]["by"] == "work" else ""))
+    if name == "plan" and small:
+        text += _render_text(SMALL_PLAN_LINE, **values)
+    if name == "review" and seen.get("upsized"):
+        text += UPSIZED_REVIEW_LINE
     if name == "plan":
         text += _plan_notes(fl, lambda line: "\n(알림) %s\n" % line)
-    return {"flow": fl.name, "step": name, "seen": seen["seen"], "text": text}
+    return {"flow": fl.name, "step": name, "seen": seen["seen"], "size": seen.get("size") or "normal", "text": text}
+
+
+SMALL_PLAN_LINE = ("\n작은 흐름(size small)이다 — 설계 검토(리뷰 긱)를 건너뛴다: 위 '다음' 대신 plan 커밋 뒤 턴을 끝내지 말고 바로 "
+                   "`python3 {flow_main} step test` 로 이어 간다. 코드 검토는 리뷰어 하나가 설계 커밋도 함께 본다. 설계하다 "
+                   "계약·인터페이스·proto·마이그레이션·빌드 설정을 바꿔야 하면 asks.md 에 묻는 글을 덧붙여 '{flow} ask: …' 로 "
+                   "커밋하고 멈춘다(리드가 coding-job size {flow} normal 로 올린다 — 작은 흐름은 그것들을 바꾸고 done 할 수 없다).\n")
+UPSIZED_REVIEW_LINE = ("\n크기를 normal 로 올린 흐름이다 — 리뷰어 둘(동작·문서)을 이번에 꼭 돌린다(앞서 리뷰어 하나로 검토했어도). "
+                       "done 관문(upsized)이 설계 검토 뒤의 review 커밋과 reviewers/behavior.md·docs.md 를 본다.\n")
 
 
 def _plan_notes(fl, tell):
@@ -854,13 +941,13 @@ def _plan_notes(fl, tell):
     return said + design.notes_block(got)
 
 
-def _reviewer_prompts(fl):
+def _reviewer_prompts(fl, kinds=("behavior", "docs")):
     log = _flow_log(fl)
     base = place.ok(fl.worktree, "rev-parse", log[-1][0] + "^") if log else "HEAD"
     rng = "%s..HEAD" % base[:12]
     folder = os.path.join(fl.worktree, fl.folder)
     out = {}
-    for kind in ("behavior", "docs"):
+    for kind in kinds:
         got = packages.call("review", "prompt", kind=kind, worktree=fl.worktree,
                             requirements=os.path.join(folder, "requirements.md"),
                             plan=os.path.join(folder, "plan.md"), range=rng,
@@ -895,10 +982,15 @@ def review(name, lead, wait=None):
         raise Stop("리뷰 긱이 이미 돈다: %s" % fl.review_name)
     if "plan-review" in [s["step"] for s in t["steps"]]:
         raise Stop("설계 검토(plan-review)는 이미 끝났다 — coding-job resume %s" % name)
+    if t.get("size") == "small":
+        raise Stop("작은 흐름(size small)은 설계 검토를 건너뛴다 — 설계 검토가 필요하면 `coding-job size %s normal` 로 올린 뒤 "
+                   "연다" % name)
     model = place.model(place.settings(fl.lead_worktree, fl.lead, fl.records_root), "review")
     need_account(lead_home(fl, record), far=bool(fl.machine))
     if "plan-review-ask" not in [s["step"] for s in t["steps"]]:
-        if t["last"] != "plan":
+        # small 을 거쳐 normal 로 올린 흐름(upsized)은 이미 구현으로 갔어도 빠진 설계 검토를 연다 — 마지막 단계가 plan 이 아니어도
+        upsized = bool(t.get("upsized")) and "plan" in [s["step"] for s in t["steps"]]
+        if t["last"] != "plan" and not upsized:
             raise Stop("마지막 단계가 plan 이 아니다(%s) — 설계가 끝난 뒤에 연다" % t["last"])
         t = rested(fl, t, lambda x: x["work"] in REST,
                    lambda x: "작업 긱이 아직 일한다(%s) — 설계를 끝내고 쉴 때 연다" % x["work"], wait)
@@ -975,12 +1067,22 @@ def resume(name, lead, wait=None):
     unanswered = bool(t.get("asked")) and not t.get("answered")
     handoff = (bool(reviews) and t.get("last") == "plan-review" and not unanswered
                and not (down and record.get("resumed") == reviews[-1]["sha"]))
-    if down:
+    conf = place.settings(fl.lead_worktree, fl.lead, fl.records_root) if down or handoff else None
+    swap = None
+    if handoff:
+        # 설계 검토를 통과했다 — 구현 단계의 모델(설정 model.work_impl, 없으면 설계 단계와 같음)로 이어 띄운다
+        impl = place.impl_model(conf, t.get("size") or "normal")
+        running = ((record.get("gigs") or {}).get("work") or {}).get("model")
+        swap = impl if (not down and running and running != impl) else None
+    if down or swap:
         need_account(lead_home(fl, record), far=bool(fl.machine))
-        conf = place.settings(fl.lead_worktree, fl.lead, fl.records_root)
         _, sid, settings_path = _resumable(fl, record, "work", fl.work_name, None, RESUME_REFUSE)
     if handoff:
-        t = rested(fl, t, lambda x: x["review"] in REST, lambda x: "리뷰 긱이 아직 일한다(%s)" % x["review"], wait)
+        t = rested(fl, t, lambda x: x["review"] in REST and (x["work"] in REST or not swap),
+                   lambda x: "리뷰 긱이 아직 일한다(%s)" % x["review"] if x["review"] not in REST
+                   else "작업 긱이 아직 일한다(%s) — 구현 모델로 갈아 띄우려면 쉬어야 한다" % x["work"], wait)
+        _impl_phase(record, impl)
+        fl.save(record)
     out = {"flow": name, "relaunched": False}
     if down:
         launched = _relaunch(fl, record, conf, "work", fl.work_name, sid, settings_path, resume_line(t, handoff),
@@ -1004,15 +1106,46 @@ def resume(name, lead, wait=None):
     record["gigs"]["review"] = None
     record["resumed"] = reviews[-1]["sha"]
     fl.save(record)
+    main_py = os.path.join(code_dir(fl), "main.py")
     text = ("[%s → %s] 설계 검토 끝: %s/plan-review.md — 지적마다 plan.md '## 설계 검토 처리'에 처리를 적고 "
             "`python3 %s step test` 로 이어 간다. plan 을 다시 커밋할 때는 plan.md 에 '## %s' 절이 있어야 한다"
             "(범위 밖 파일·설정에 필요한 변경을 '- <무엇을> · <왜> · <누가 넣어야 하나>' 로, 없으면 '- 없음')"
-            % (fl.lead, fl.work_name, fl.folder, os.path.join(code_dir(fl), "main.py"),
-               fl.rules["plan_outside"]["section"]))
+            % (fl.lead, fl.work_name, fl.folder, main_py, fl.rules["plan_outside"]["section"]))
+    if t.get("upsized") and any(s["step"] in ("test", "run") for s in t["steps"]):
+        text += (" — 크기를 normal 로 올린 흐름이라 이미 구현한 것도 돌아가 받는다: 지적 처리(고칠 것은 fix 커밋)를 마치면 "
+                 "`python3 %s step review` 로 리뷰어 둘(동작·문서)의 코드 검토부터 다시 done 까지 간다" % main_py)
+    if swap:
+        # 작업 긱을 구현 모델로 갈아 띄운다 — 쉬는 작업 긱을 곱게 내리고 같은 대화(--resume)로, 첫 글이 설계 검토 글이다
+        down_now = packages.call("gig", "stop", home=record["home"], worktree=fl.worktree, name=fl.work_name, at=fl.at)
+        work_entry = (record.get("gigs") or {}).get("work") or {}
+        if work_entry.get("handle"):
+            got = close_gig_tab(fl, work_entry, down_now)
+            if got["closed"] or got["gone"]:
+                work_entry["handle"] = None
+        launched = _relaunch(fl, record, conf, "work", fl.work_name, sid, settings_path, text, "resumed_at")
+        notice("작업 긱 %s 을 구현 모델 %s 로 같은 대화(세션 %s)에서 갈아 띄웠다 — 설계 검토 글을 첫 글로 넘겼다"
+               % (fl.work_name, swap, launched["session_id"]))
+        out.update({"review_gig": stopped.get("process"), "tab_closed": bool(closed and closed["closed"]),
+                    "send_to": fl.work_name, "text": text, "sent": True, "msg_id": None, "relaunched": True,
+                    "session_id": launched["session_id"], "pid": launched["pid"], "handle": launched["handle"],
+                    "model": swap, "how": SWAP_HOW})
+        return out
     told = tell(fl, record, fl.work_name, text)
     out.update({"review_gig": stopped.get("process"), "tab_closed": bool(closed and closed["closed"]),
                 "send_to": fl.work_name, "text": text, "sent": True, "msg_id": told["msg_id"], "how": SENT_HOW})
     return out
+
+
+SWAP_HOW = ("설계 검토 뒤 구현 모델(model.work_impl)로 작업 긱을 갈아 띄우며 이 글을 첫 글로 넘겼다(sent) — 리드는 다시 보내지 "
+            "않는다")
+
+
+def _impl_phase(record, impl):
+    """흐름 기록에 구현 단계를 적는다 — 그 단계의 모델(models.impl)과 지금 작업 긱 모델(model). 다시 띄워도(resume·reauth·move)
+    gig_model 이 record model 을 따라 그 단계 모델을 지킨다."""
+    record["model"] = impl
+    record["phase"] = "impl"
+    record.setdefault("models", {})["impl"] = impl
 
 
 SENT_HOW = ("coding-job 이 이 글을 긱의 받은 편지함 소켓에 직접 보냈다(sent) — 리드는 다시 보내지 않는다. send_to·text 는 무엇을 "
@@ -1076,6 +1209,22 @@ def pause(name, lead, wait=None):
     return out
 
 
+# ── narrow(긱 — done 전 좁은 검사, libs/narrow.py) ───────────────────
+
+def narrow():
+    """긱 작업 경로에서 설정 verify.narrow 의 좁은 검사를 흐름이 바꾼 곳에 맞춰 돌리고 증거(규칙 narrow.file)를 흐름 기록 폴더에 쓴다 —
+    done 관문 narrow-checked 가 그 증거를 본다. 설정은 리드 작업 경로의 것(그 기기에 리드 작업 경로가 없으면 긱 작업 경로의 커밋된
+    설정 — 같은 저장소의 같은 자리)."""
+    fl = place.here_gig()
+    if fl is None:
+        raise Stop("coding-job narrow 는 긱 작업 경로(브랜치 gig/<리드>/<흐름>)에서 부른다")
+    base = fl.lead_worktree if os.path.isdir(fl.lead_worktree) else fl.worktree
+    conf = place.settings(base, fl.lead, fl.records_root)
+    got = narrowing.run(fl.worktree, fl.name, fl.rules, fl.folder, _req_parent(fl), conf["verify"]["narrow"],
+                        fl.rules["narrow"]["file"])
+    return dict(got, flow=fl.name, settings=conf["_file"])
+
+
 # ── inspect ──────────────────────────────────────────────────────────
 
 def inspect(name, lead):
@@ -1091,11 +1240,14 @@ def inspect(name, lead):
     for text in got.get("warnings") or []:
         notice(text)
     root = os.path.join(fl.worktree, fl.folder)
-    plan = packages.call("review", "check", root=root, findings="plan-review.md#지적",
-                         handling="plan.md#설계 검토 처리", at=fl.at)
     code = packages.call("review", "check", root=root, findings="review.md#지적", handling="review.md#처리", at=fl.at)
+    seen_checks = [("코드 검토", code)]
+    if got.get("size") != "small":  # 작은 흐름은 설계 검토가 없다(plan-review.md 없음) — 크기는 커밋으로 안다, 모르면 normal
+        plan = packages.call("review", "check", root=root, findings="plan-review.md#지적",
+                             handling="plan.md#설계 검토 처리", at=fl.at)
+        seen_checks.insert(0, ("설계 검토", plan))
     problems = []
-    for label, seen in (("설계 검토", plan), ("코드 검토", code)):
+    for label, seen in seen_checks:
         problems += ["%s: %s" % (label, p) for p in seen["problems"]]
         problems += ["%s: 처리가 없는 지적 %s" % (label, i) for i in seen["unhandled"]]
     warnings = list(got.get("warnings") or [])
@@ -1118,21 +1270,45 @@ def inspect(name, lead):
             "warnings": warnings}
 
 
+UNREACHED = 255  # ssh 가 그 기기에 닿지 못했을 때의 종료 코드(git 은 이 값으로 끝나지 않는다 — git 의 멈춤은 128)
+
+
+class _Reach(object):
+    """다른 기기의 At 을 감싸 그 기기에 닿지 못한 명령(종료 코드 UNREACHED)을 기억한다 — 끝 확인의 '못 찾음'이 판정인지 닿지 못한
+    것인지 가린다."""
+
+    def __init__(self, at):
+        self._at = at
+        self.lost = None
+
+    def __getattr__(self, name):
+        return getattr(self._at, name)
+
+    def run(self, argv, *args, **kw):
+        done = self._at.run(argv, *args, **kw)
+        if done.returncode == UNREACHED and not self._at.local and self.lost is None:
+            self.lost = done
+        return done
+
+
 class FixedCommits(object):
     """'고침' 근거 해시가 이 브랜치의 커밋인가 — 차례: ① 그 해시가 HEAD 의 조상 ② rebase 기록 본문의 짝 표를 사슬로 따라간 새 해시가
-    조상 ③ (짝 표가 없던 옛 흐름) 옛 객체가 저장소에 남아 있으면 그 patch-id 와 같은 흐름 커밋. 못 찾으면 고칠 길(후보)을 돌려준다.
-    흐름 기록 파일 속 해시는 고쳐 쓰지 않는다 — 긱이 쓴 기록은 그대로, 읽는 쪽이 짝 표로 푼다."""
+    조상 ③ (짝 표가 없다 — 짝 표 전의 옛 흐름이나 흐름 밖 도구의 리베이스) 옛 객체가 긱 저장소에, 다른 기기의 긱이면 리드 저장소
+    (check 가 가져온 긱 커밋)에라도 남아 있으면 그 patch-id 와 같은 흐름 커밋. 못 찾으면 고칠 길(후보)을 돌려준다 — 단 못 찾은 까닭이
+    긱 기기에 닿지 못한 것이면 판정하지 않고 멈춘다(review.md 를 고칠 일이 아니다). 옛 객체로 보니 같은 변경이 가지에 없으면(리베이스가
+    잃었다) 막는다. 흐름 기록 파일 속 해시는 고쳐 쓰지 않는다 — 긱이 쓴 기록은 그대로, 읽는 쪽이 짝 표로 푼다."""
 
     def __init__(self, fl):
         self.fl = fl
+        self.at = _Reach(fl.at)
         self._table = self._ids = self._rows = None
         try:
             self.cut = _req_parent(fl)
         except Stop:
-            self.cut = None
+            self.cut = None  # 닿지 못해 못 읽었으면 거절 전에 need_reach 가 멈춘다
 
     def _git(self, *args):
-        return place.git(self.fl.worktree, *args, at=self.fl.at)
+        return place.git(self.fl.worktree, *args, at=self.at)
 
     def _mine(self, sha):
         return self._git("merge-base", "--is-ancestor", sha, "HEAD").returncode == 0
@@ -1143,8 +1319,31 @@ class FixedCommits(object):
 
     def rows(self):
         if self._rows is None:
-            self._rows = rewrites.commits(self.fl.at, self.fl.worktree, "%s..HEAD" % self.cut) if self.cut else []
+            self._rows = rewrites.commits(self.at, self.fl.worktree, "%s..HEAD" % self.cut) if self.cut else []
         return self._rows
+
+    def need_reach(self):
+        """거절하기 전에 — 이 판정의 git 이 긱 기기에 닿았나. 닿지 못했으면(도중에 기기가 잠듦 등) 멈춘다."""
+        lost = self.at.lost
+        if lost is None:
+            probe = self._git("rev-parse", "--verify", "HEAD")
+            lost = probe if probe.returncode != 0 else None
+        if lost is not None:
+            raise Stop("'고침' 근거 해시를 가리지 못했다 — %s 기기의 긱 작업 경로에서 git 이 돌지 않았다(종료 코드 %d: %s). "
+                       "판정이 아니라 닿지 못한 것이다 — 기기에 닿으면 다시 부른다(review.md 는 고치지 않는다)"
+                       % (self.fl.machine or "이", lost.returncode,
+                          (lost.stderr or lost.stdout or "").strip()[:300]))
+
+    def _old(self, sha, full):
+        """옛 객체를 읽을 자리 (at, 저장소, 40자, 알림 꼬리) — 긱 저장소, 없으면 다른 기기의 긱일 때 리드 저장소. 없으면 None."""
+        if full:
+            return self.at, self.fl.worktree, full, ""
+        if self.fl.at.local:
+            return None
+        done = place.git(self.fl.lead_worktree, "rev-parse", "--verify", "--quiet", sha + "^{commit}")
+        if done.returncode != 0:
+            return None
+        return LOCAL, self.fl.lead_worktree, done.stdout.strip(), ", 리드 저장소의 옛 객체로"
 
     def find(self, sha):
         """(이 브랜치의 커밋인가, 알림 또는 고칠 길)."""
@@ -1152,21 +1351,25 @@ class FixedCommits(object):
         if full and self._mine(full):
             return True, None
         if self._table is None:
-            self._table = rewrites.table(self.fl.at, self.fl.worktree, self.fl.name)
+            self._table = rewrites.table(self.at, self.fl.worktree, self.fl.name)
         for new in rewrites.follow(self._table, full or sha):
             if self._mine(new):
                 return True, "%s 는 rebase 로 %s 가 됐다(rebase 기록의 짝 표) — 같은 커밋으로 본다" % (sha, new[:11])
         title = None
-        if full and self.cut:
+        old = self._old(sha, full) if self.cut else None
+        if old:
+            at, where, old_full, tail = old
             if self._ids is None:
                 self._ids = dict((pid, s) for s, pid in reversed(list(
-                    rewrites.patch_ids(self.fl.at, self.fl.worktree, "%s..HEAD" % self.cut).items())))
-            pid = rewrites.patch_ids(self.fl.at, self.fl.worktree, "%s^!" % full).get(full)
+                    rewrites.patch_ids(self.at, self.fl.worktree, "%s..HEAD" % self.cut).items())))
+            pid = rewrites.patch_ids(at, where, "%s^!" % old_full).get(old_full)
             if pid and pid in self._ids:
-                return True, "%s 는 rebase 로 %s 가 됐다(patch-id 가 같다) — 같은 커밋으로 본다" % (sha, self._ids[pid][:11])
-            title = self._git("log", "-1", "--format=%s", full).stdout.strip()
+                return True, ("%s 는 rebase 로 %s 가 됐다(patch-id 가 같다%s) — 같은 커밋으로 본다"
+                              % (sha, self._ids[pid][:11], tail))
+            title = place.git(where, "log", "-1", "--format=%s", old_full, at=at).stdout.strip()
         found = self._candidates(title)
-        if not found and full:
+        self.need_reach()
+        if not found and old:
             return False, None
         return False, ("rebase 로 해시가 바뀌었으면 %s/review.md 의 그 해시를 새 해시(%s)로 고쳐 커밋한 뒤 done 을 다시 남긴다"
                        " — 코드 트리가 같으면 앞 pass 가 유효라 merge 를 바로 다시 부른다"
@@ -1322,6 +1525,10 @@ def check(name, lead, wait=None, again=False):
     head = place.ok(fl.worktree, "rev-parse", "HEAD", at=fl.at)
     tree = place.code_tree(fl.worktree, head, fl.rules, fl.at)
     conf = place.settings(fl.lead_worktree, fl.lead, fl.records_root)
+    if not again:
+        found, _ = _reusable(fl, t, conf, head)
+        if found is not None:
+            return _record_reuse(fl, found, tree, head)
     if place.verify_way(conf) == "run":
         return _check_run(fl, t, conf, tree, head, again)
     if again:
@@ -1618,6 +1825,42 @@ def pass_valid(fl, t):
     return True, None
 
 
+# ── 리베이스 뒤 앞 통과 재사용(libs/reuse.py) ─────────────────────────
+
+def _reusable(fl, t, conf, head):
+    """앞 통과를 다시 쓸 수 있으면 (근거(reuse.decide), None), 아니면 (None, 못 든 까닭 한 줄 또는 None) — 마지막 pass 가
+    마지막 check 뒤이고 그 코드 트리가 지금과 다를 때만 본다(같으면 pass 가 그대로 유효하다). 까닭은 알림에도 남긴다(다시 도는
+    까닭이 보이게 — 멈추는 merge 는 멈춤 글에 붙인다)."""
+    passed, checked = _latest(t, "pass"), _latest(t, "check")
+    if passed is None or checked is None:
+        return None, None
+    order = [s["sha"] for s in t["steps"]]
+    if order.index(checked["sha"]) > order.index(passed["sha"]):
+        return None, None
+    if codetree.moved(fl.worktree, passed["sha"], fl.rules, fl.at) is not True:
+        return None, None
+    found, why = reuse.decide(fl.worktree, fl.rules, fl.name, fl.folder, passed["sha"], checked["sha"], head,
+                              _req_parent(fl), conf["verify"]["reuse_never"], UNVERIFIED, fl.at)
+    if found is not None:
+        return found, None
+    why = "앞 통과를 다시 쓰지 않는다 — %s" % why
+    notice(why)
+    return None, why
+
+
+def _record_reuse(fl, found, tree, head):
+    """재사용 check·pass 빈 커밋을 차례로 남긴다(검증은 띄우지도 맡기지도 않는다). 본문에 근거와 다음 재사용의 근원(커밋)."""
+    text = reuse.body(found, tree, head)
+    check = packages.call("merge", "record", worktree=fl.worktree, title="%s check: 앞 통과 재사용" % fl.name, body=text,
+                          at=fl.at)["commit"]
+    why = reuse.line(found)
+    made = packages.call("merge", "record", worktree=fl.worktree, title="%s pass: %s" % (fl.name, why), body=text,
+                         at=fl.at)["commit"]
+    notice("검증을 다시 돌지 않았다 — %s(바탕 %s → %s)" % (why, _short(found["base_old"]), _short(found["base_new"])))
+    return {"flow": fl.name, "tree": tree, "commit": check, "pass": made, "submitted": False, "launched": False,
+            "reused": found, "note": why}
+
+
 # ── rebase ───────────────────────────────────────────────────────────
 
 def _marker_path(fl):
@@ -1768,7 +2011,13 @@ def rebase(name, lead, wait=None):
         return done
     done["steps"].append("리베이스·rebase 기록 커밋")
     if had_pass and not pass_valid(fl, turn(fl))[0]:
-        notice("바탕이 바뀌어 코드 트리가 달라졌다 — pass 가 무효가 됐다, 합치기 전에 coding-job check·pass %s 를 다시" % name)
+        head = place.ok(fl.worktree, "rev-parse", "HEAD", at=fl.at)
+        found, _ = _reusable(fl, turn(fl), place.settings(fl.lead_worktree, fl.lead, fl.records_root), head)
+        if found is not None:
+            done["reused"] = _record_reuse(fl, found, place.code_tree(fl.worktree, head, fl.rules, fl.at), head)
+            done["steps"].append("앞 통과 재사용·check·pass 기록 커밋")
+        else:
+            notice("바탕이 바뀌어 코드 트리가 달라졌다 — pass 가 무효가 됐다, 합치기 전에 coding-job check·pass %s 를 다시" % name)
     return done
 
 
@@ -1807,9 +2056,19 @@ def merge(name, lead, wait=None):
                 done["steps"].append("리베이스(%s)" % ("함·rebase 기록 커밋" if rebased["rebased"] else "할 것 없음"))
                 t = turn(fl)
                 valid, why = pass_valid(fl, t)
+                kept = None  # 재사용하지 못한 까닭 — 멈춤 글에 붙인다
+                if not valid and rebased["rebased"]:
+                    head = place.ok(fl.worktree, "rev-parse", "HEAD", at=fl.at)
+                    found, kept = _reusable(fl, t, place.settings(fl.lead_worktree, fl.lead, fl.records_root), head)
+                    if found is not None:
+                        done["reused"] = _record_reuse(fl, found, place.code_tree(fl.worktree, head, fl.rules, fl.at), head)
+                        done["steps"].append("앞 통과 재사용·check·pass 기록 커밋")
+                        t = turn(fl)
+                        valid, why = pass_valid(fl, t)
                 if not valid:
                     if rebased["rebased"] and "코드 트리" in why:
                         why = "리베이스로 코드 트리가 바뀌어 pass 가 무효다 — coding-job check %s 부터 다시(check·pass 를 다시 남긴다)" % name
+                        why += "\n" + kept if kept else ""
                     raise Stop(why + ("\n" + left if left else ""))
                 seen_inspect = inspect(name, fl.lead)
                 if not seen_inspect["ok"]:
@@ -2176,7 +2435,7 @@ def status(name, lead):
                     "outside": _outside_row(t, mine), "machine": t.get("machine"), "asked": t.get("asked"),
                     "answered": bool(t.get("answered")), "fix_sent": bool(t.get("fix_sent")),
                     "waiting_for": t.get("waiting_for"),
-                    "facts_at": t.get("facts_at"),
+                    "facts_at": t.get("facts_at"), "size": t.get("size") or "normal", "upsized": bool(t.get("upsized")),
                     "steps": ["%s%s" % (s["step"], "".join(" #%d" % n for n in s["todos"])) for s in t["steps"]]})
     return {"lead_worktree": root, "coding_jobs": out}
 
@@ -2443,9 +2702,10 @@ def _relaunch(fl, record, conf, role, gig_name, sid, settings_path, line, stamp)
     entry = (record.get("gigs") or {}).get(role) or {}
     values = _values(fl)
     values["gig"] = gig_name
-    model = entry.get("model") or place.model(conf, role)
+    model = gig_model(record, conf, role)
     if role == "work":  # 얹을 설정을 지금 것으로 다시 만든다 — 믿는 스크립트 지문을 리드 작업 경로의 지금 내용으로
-        fresh = json.dumps(gig_settings(fl, "work", record["home"], model, conf["_trusted"]), ensure_ascii=False, indent=2) + "\n"
+        fresh = json.dumps(gig_settings(fl, "work", record["home"], model, conf["_trusted"], conf.get("_small_forbid")),
+                           ensure_ascii=False, indent=2) + "\n"
         put_text(fl, settings_path, fresh)
         if fl.machine:  # 리드 쪽 사본도(리드가 볼 자리)
             _write(os.path.join(fl.local, "work-settings.json"), fresh)
@@ -2462,6 +2722,60 @@ def _relaunch(fl, record, conf, role, gig_name, sid, settings_path, line, stamp)
         # 스스로 끝난 긱의 옛 탭이 기록에 남아 있었다(pause 를 거치지 않음) — 새 탭이 뜬 뒤, 셸만 남았을 때만 닫는다
         close_gig_tab(fl, entry)
     return launched
+
+
+def gig_model(record, conf, role):
+    """다시 띄울 긱의 모델 — 작업 긱은 흐름 기록의 model(open --size·coding-job size 가 박은 것), 그다음 긱 기록의 model,
+    둘 다 없으면 지금 설정. 리뷰 긱은 긱 기록의 model, 없으면 지금 설정."""
+    entry = (record.get("gigs") or {}).get(role) or {}
+    return ((record.get("model") if role == "work" else None) or entry.get("model")
+            or (place.model(conf, "work") if role == "work" else place.model(conf, role)))
+
+
+def set_size(name, lead, value, wait=None):
+    """흐름 크기를 바꾼다 — 긱 브랜치에 곁 단계 빈 커밋 '<흐름> size: <크기> …' 를 남기고(크기는 커밋으로 안다 — guard·inspect 가
+    그때부터 그 크기의 규칙으로 본다) 흐름 기록의 size·model·models 를 고친다. 작업 긱이 쉬고 작업 경로가 깨끗해야 한다(--wait).
+    small → normal(올림): 빠진 설계 검토·둘째 리뷰어를 돌려야 done 이다 — plan 이 있으면 다음은 coding-job review(리드 차례
+    upsize). normal → small 은 설계 검토를 열기 전(plan-review-ask 없음)에만. 새 모델은 다음에 작업 긱을 다시 띄울 때부터(pause 뒤
+    resume·reauth·move). 돌려주는 것: 앞뒤 크기·모델, 다시 띄워야 하는지, 다음 할 일."""
+    fl = _lead_flow(name, lead)
+    record = fl.need_record()
+    need_lead_seat(fl, record, "coding-job size")
+    conf = place.settings(fl.lead_worktree, fl.lead, fl.records_root)
+    t = turn(fl)
+    no_rebase(t, name)
+    seen = [s["step"] for s in t["steps"]]
+    now = t.get("size") or record.get("size") or "normal"
+    if value == now:
+        raise Stop("흐름 '%s' 은 이미 %s 다" % (name, value))
+    if "merge" in seen:
+        raise Stop("흐름 '%s' 은 이미 합쳤다 — 크기를 바꾸지 않는다" % name)
+    if value == "small" and "plan-review-ask" in seen:
+        raise Stop("설계 검토를 이미 연 흐름(plan-review-ask)은 small 로 내리지 않는다")
+    phase = record.get("phase") or "plan"
+    model = place.impl_model(conf, value) if phase == "impl" else place.work_model(conf, value)
+    t = rested(fl, t, lambda x: x["work"] in REST and x["review"] in REST,
+               lambda x: "긱이 일하는 중이다(작업 긱 %s, 리뷰 긱 %s) — 쉴 때 크기를 바꾼다" % (x["work"], x["review"]), wait)
+    need_clean(fl)
+    before = {"size": now, "model": gig_model(record, conf, "work")}
+    why = "빠진 설계 검토·둘째 리뷰어를 돌린다" if value == "normal" else "설계 검토를 건너뛰고 리뷰어 하나"
+    packages.call("merge", "record", worktree=fl.worktree, title="%s size: %s — %s" % (name, value, why), at=fl.at)
+    record["size"], record["model"] = value, model
+    record.setdefault("models", {})[phase] = model
+    if value == "small":
+        record["models"]["impl"] = model
+    fl.save(record)
+    running = ((record.get("gigs") or {}).get("work") or {}).get("model")
+    relaunch = bool(running) and running != model
+    if relaunch:
+        notice("작업 긱은 아직 %s 로 돈다 — 새 모델 %s 는 다시 띄울 때부터: `coding-job pause %s` 뒤 `coding-job resume %s`"
+               % (running, model, name, name))
+    upsized = value == "normal" and "plan" in seen and "plan-review-ask" not in seen
+    nxt = ("coding-job review %s — 빠진 설계 검토를 연다(그 뒤 resume: 작업 긱이 지적을 처리하고 리뷰어 둘로 review 부터 "
+           "다시 done)" % name) if upsized else None
+    if nxt:
+        notice("크기를 normal 로 올렸다 — 다음: " + nxt)
+    return {"flow": name, "size": value, "model": model, "before": before, "relaunch_needed": relaunch, "next": nxt}
 
 
 def _render_text(text, **values):

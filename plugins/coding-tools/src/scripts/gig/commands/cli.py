@@ -33,7 +33,7 @@ def make(args):
 
 def launch(args):
     p = _parser("launch", "worktree", "home", "name", "model", "settings", "prompt", terminal=None, token_dir=None,
-                session_id=None, resume=None)
+                session_id=None, resume=None, agents=None)
     p.add_argument("--wait", type=float, default=30.0)
     p.add_argument("--token-stdin", action="store_true",
                    help="계정 토큰을 표준 입력으로 받는다(마더 세션을 찾지 않는다 — 다른 기기에서 띄울 때)")
@@ -48,7 +48,7 @@ def launch(args):
         given = (token, o.account_source)
         del token
     return _out(launching.launch(o.worktree, o.home, o.name, o.model, o.settings, o.prompt, o.terminal, o.token_dir,
-                                 o.wait, o.session_id, o.resume, given))
+                                 o.wait, o.session_id, o.resume, given, o.agents))
 
 
 def ready(args):

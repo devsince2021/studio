@@ -1,8 +1,8 @@
-이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash·`mcp__.*`)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르지 않는다(세팅 검사 `config`는 agents `settings` 스킬이 안내한다).
+이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash·`mcp__.*`·`Agent|Task`)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르지 않는다(세팅 검사 `config`는 agents `settings` 스킬이 안내한다).
 
 # command-rules — 모든 세션의 명령 규칙
 
-**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서 설정으로 정한 명령을, mcp 도구 앞에서 설정으로 정한 도구를 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny·tool-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다 — 예외는 아래 내장 판정 둘). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
+**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서 설정으로 정한 명령을, mcp 도구 앞에서 설정으로 정한 도구를, 하위 에이전트 부름(Agent·Task) 앞에서 model 을 적지 않았거나 허락 없는 fable 인 부름을 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny·tool-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다 — 예외는 아래 내장 판정 셋). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
 
 부르는 꼴:
 
@@ -19,7 +19,7 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 
 ## 훅 `pre-tool` (PreToolUse — mcp 도구, 종류 `tool-deny`)
 
-같은 `pre-tool`을 hooks.json 이 matcher `mcp__.*`로도 건다 — mcp 도구(`mcp__<서버>__<도구>`) 부름마다 돈다. mcp 아닌 도구(Read·Edit·Agent …)에는 돌지 않는다. 훅 입력의 `tool_name`이 `Bash`가 아니면 명령 판정(내장 판정 포함)은 하지 않고 `tool-deny` 규칙만 맞댄다. 맞으면 **종료 0 과 PreToolUse JSON** `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "[agents command-rules] 명령 규칙 <name>: 도구 <도구 이름> 는 막혔다 — <message>"}}`로 막는다 — 까닭이 Claude 에게 보인다. 규칙 자리·합치기·세션 범위(`agents`·`homes`)·설정이 틀릴 때(막지 않고 stderr 한 줄과 세션마다 한 번의 추가 맥락)·자기 오류(지나감)는 Bash 와 같다. 규칙이 없으면 파일 몇 개를 보기만 하고 지나간다.
+같은 `pre-tool`을 hooks.json 이 matcher `mcp__.*`로도 건다 — mcp 도구(`mcp__<서버>__<도구>`) 부름마다 돈다. mcp 아닌 도구(Read·Edit …)에는 돌지 않는다(Agent·Task 는 아래 내장 판정 `subagent-model`만). 훅 입력의 `tool_name`이 `Bash`·`Agent`·`Task`가 아니면 명령 판정(내장 판정 포함)은 하지 않고 `tool-deny` 규칙만 맞댄다. 맞으면 **종료 0 과 PreToolUse JSON** `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "[agents command-rules] 명령 규칙 <name>: 도구 <도구 이름> 는 막혔다 — <message>"}}`로 막는다 — 까닭이 Claude 에게 보인다. 규칙 자리·합치기·세션 범위(`agents`·`homes`)·설정이 틀릴 때(막지 않고 stderr 한 줄과 세션마다 한 번의 추가 맥락)·자기 오류(지나감)는 Bash 와 같다. 규칙이 없으면 파일 몇 개를 보기만 하고 지나간다.
 
 ### 내장 판정 `rm-bare-var` — 설정 없이 늘 건다
 
@@ -136,12 +136,17 @@ claude-artifacts mcp 도구(아티팩트 만들기·올리기·읽기 전부)를
 
 못 보는 것(받아들인 틈): 훑기 자리의 둘째 뒤 실행 파일·실행 권한 없이 셸로 돌리는 인자 파일(한 층 훑기의 값), `$((cd x; ls))`처럼 둘째 `(`의 짝이 끝 `)` 바로 앞인 서브셸(셸도 산술로 읽는다), 인터프리터 스크립트 파일 안의 명령(`python3 run.py`), `python -c 'pytest.main()'`, GNU `parallel`, 변수로 만든 명령 이름(`$P tests/`), 셸 함수·alias, 판정과 실행 사이에 바뀌는 스크립트 파일. 스크립트 뒤 인자를 자리마다 명령으로 보는 것은 막는 쪽으로 넘친다(`./x.sh echo orca terminal send`도 막는다).
 
+## 훅 `pre-tool` (PreToolUse — 하위 에이전트 Agent·Task, 내장 판정 `subagent-model`)
+
+같은 `pre-tool`을 hooks.json 이 matcher `Agent|Task`로도 건다 — 모든 세션의 하위 에이전트 부름마다 돈다. 규칙: **하위 에이전트는 `model`을 `opus`나 `sonnet`으로 적어 부른다. `fable`은 명시적 허락이 있을 때만.** 훅 입력 `tool_input.model`이 없거나 빈 글(공백만·글이 아닌 값 포함)이면 막고, `fable`을 담으면(대소문자 무시 — `Claude-Fable-5`도) 세팅 `agents.command-rules.allow_fable`이 `true`일 때만 지나간다(기본 꺼짐). 그 밖의 값(`opus`·`sonnet`·`haiku`·전체 이름)은 지나간다. 막으면 mcp 도구와 같이 **종료 0 과 PreToolUse JSON** deny — 까닭은 `[agents command-rules] 명령 규칙(내장) subagent-model: …`이고 fable 이면 "사용자가 허락하면 세팅 agents.command-rules.allow_fable 를 true 로 켠다"를 적는다. 세팅은 fable 일 때만 읽고(빈 model 은 칸과 무관하게 막는다), 세팅을 못 읽거나 칸이 `true`·`false`가 아니면 꺼짐(막음)으로 본다. 자기 오류로는 막지 않는다. 규칙 파일·`tool-deny` 규칙은 이 부름에 맞대지 않는다. 판정은 `libs/cmdrules.py`의 `subagent_model`·`fable_allowed`. 까닭: model 을 빼면 하위가 부른 세션의 모델을 물려받아 메인이 fable 인 세션의 하위가 말없이 fable 로 돈다 — 이 판정의 정본은 여기 한 자리다(coding-tools 긱 울타리는 같은 판정을 다시 하지 않고 긱 역할 표 `subagents`만 맞댄다 — 역할 표의 모델이 opus·sonnet 이라 빈 값·fable 은 거기서도 막힌다, 긱은 세팅을 읽지 않으므로 `allow_fable`도 보지 않는다).
+
 ## 세팅 (`libs/settings.py`, `commands/config.py`)
 
 스튜디오 세팅 파일(쓰는 프로젝트의 `<본 저장소>/.claude/studio.local.json`)의 `agents.command-rules` 칸 하나만 읽는다(`config check`가 옛 칸이 남았는지 보는 것만 예외) — 쓰지 않는다. 찾는 차례는 스튜디오 패키지들과 같은 약속(`STUDIO_SETTINGS`(준 경로에 파일이 없으면 기기 몫 없음, 다른 자리는 안 봄) → 자리가 든 git 저장소의 본 저장소 자리(`--git-common-dir`의 부모) `.claude/studio.local.json`)을 이 패키지 안에 따로 둔다 — 훅이 모든 Bash 앞에서 돌아 git 을 부르지 않고 `.git` 파일로 본 저장소를 찾고, 못 찾아도 멈추지 않는다(기기 몫 없음 — 프로젝트 규칙만 건다).
 
 ```json
-{"agents": {"command-rules": {"paths": {"lock_script": "~/<홈 기준 경로>/run-lock.sh"},
+{"agents": {"command-rules": {"allow_fable": false,
+                              "paths": {"lock_script": "~/<홈 기준 경로>/run-lock.sh"},
                               "rules": [{"name": "<기기에서 더 막을 규칙>", "deny": {"names": ["<명령 이름>"]}, "message": "<막을 때 보일 글>"},
                                         {"name": "<감싸서만 돌릴 명령>", "wrap": {"names": ["<명령 이름>"], "except": ["--version"], "with": "@lock_script"}, "message": "<막을 때 보일 글>"},
                                         {"name": "glob-dotdot", "glob-dotdot": {}, "message": "<막을 때 보일 글>"},
@@ -152,12 +157,13 @@ claude-artifacts mcp 도구(아티팩트 만들기·올리기·읽기 전부)를
 |---|---|---|
 | `rules` | 이 기기에서 더 거는 명령 규칙의 배열(위 "규칙 꼴" — 프로젝트 규칙을 끄거나 덮지 못하고 `unless`는 무시) | 기기 규칙 없음(배열이 아니면 알림) |
 | `paths` | 명령 규칙이 `@이름`으로 가리키는 기기 값 `{이름: 경로}`(절대·`~/…`·`$VAR/…`) | 그 `@이름`을 쓰는 wrap 규칙은 걸지 않고, protect 는 그 경로만 빼고 건다(알림) |
+| `allow_fable` | 하위 에이전트 부름(Agent·Task)에 fable 모델을 허락하는가 — **사용자가 허락했을 때만** `true`(내장 판정 `subagent-model`) | 꺼짐(fable 부름을 막는다). `true`·`false`가 아니면 꺼짐으로 보고 `config check`가 문제로 짚는다 |
 
 **옛 칸**: 명령 규칙이 tools `guard`에 있던 때의 칸 `tools.guard.rules`·`paths`와, 그 칸을 통째로 옮긴 `coding-tools.guard.rules`·`paths`. 0.9.0 한 판만 읽었고 0.9.1 에 걷었다 — 훅은 읽지도 알리지도 않는다. `config check`만 옛 칸에 그 둘이 남았는지 보아 칸마다 "옛 칸이라 읽지 않는다 — `agents.command-rules`로 옮긴다"를 `problems`에 넣는다(종료 1, 값은 쓰지 않는다). 옛 칸의 다른 값(리드 훅 스위치·믿는 스크립트)은 coding-tools 몫이라 보지 않는다.
 
 - `config example` — 이 칸의 예시(꼭대기부터).
 - `config skeleton` — 이 칸의 빈 뼈대 `{"agents": {"command-rules": {}}}`(세팅 파일을 읽지 않는다).
-- `config check` — 지금 자리에서 프로젝트 규칙 파일과 기기 몫을 합친 결과 `{"file","section","source","project_file","ok","active":[{"name","kind","source"}],"elsewhere":[…],"problems"}`(`source`는 기기 몫을 읽은 칸 — `agents.command-rules`·`null`). `active`는 이 세션(환경의 `STUDIO_AGENT`·`CLAUDE_CONFIG_DIR`)에 걸리는 규칙, `elsewhere`는 세션 범위가 맞지 않아 여기서는 걸리지 않는 규칙이다. 범위가 있는 규칙은 `agents`·`homes`(실제 경로)를 함께 보인다. 문제(꼴이 틀려 뺀 규칙·무시한 칸·값이 없는 `@이름`·옛 칸에 남은 `rules`·`paths`)가 있으면 종료 1, 없으면 0. 세팅 파일·칸이 없어도 멈추지 않는다.
+- `config check` — 지금 자리에서 프로젝트 규칙 파일과 기기 몫을 합친 결과 `{"file","section","source","project_file","ok","allow_fable","active":[{"name","kind","source"}],"elsewhere":[…],"problems"}`(`source`는 기기 몫을 읽은 칸 — `agents.command-rules`·`null`). `active`는 이 세션(환경의 `STUDIO_AGENT`·`CLAUDE_CONFIG_DIR`)에 걸리는 규칙, `elsewhere`는 세션 범위가 맞지 않아 여기서는 걸리지 않는 규칙이다. 범위가 있는 규칙은 `agents`·`homes`(실제 경로)를 함께 보인다. 문제(꼴이 틀려 뺀 규칙·무시한 칸·값이 없는 `@이름`·옛 칸에 남은 `rules`·`paths`·`true`·`false`가 아닌 `allow_fable`)가 있으면 종료 1, 없으면 0. 세팅 파일·칸이 없어도 멈추지 않는다.
 
 조절 값(`.env.*`)은 없다 — 기다림이 없고, 남은 숫자(ssh 너머를 푸는 깊이 `MAX_REMOTE`)는 환경과 무관한 판정이라 코드에 둔다.
 

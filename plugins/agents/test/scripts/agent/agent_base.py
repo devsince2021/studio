@@ -234,7 +234,13 @@ if "--resume" in args and (not os.path.exists(log) or forgets()):
 if said:
     talk()
 pid = os.getpid()
-start = " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
+def proc_start(pid):  # 판정(agent_home sessions.py)과 같게: 리눅스는 /proc/<pid>/stat 의 starttime(22번째 칸), 그 밖 ps lstart
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(") ", 1)[1].split()[19]
+    except OSError:
+        return None
+start = proc_start(pid) or " ".join(subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
                                 universal_newlines=True, env=dict(os.environ, LC_ALL="C", TZ="UTC")).stdout.split())
 sock_path = os.path.join(bindir, "s%d" % pid)
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -773,7 +779,7 @@ def open_tty(test, argv, env=None, cwd=None):
 
 def tty_args(tty):
     """그 tty 에 붙은 프로세스들의 명령 줄(좀비 빼고)."""
-    done = subprocess.run(["ps", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
+    done = subprocess.run(["ps", "-ww", "-o", "stat=,args=", "-t", tty[len("/dev/"):]], stdout=subprocess.PIPE,
                           universal_newlines=True)
     return [row.split(None, 1)[1] for row in done.stdout.splitlines()
             if row.split() and not row.split()[0].startswith("Z") and len(row.split(None, 1)) > 1]

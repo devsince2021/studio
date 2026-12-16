@@ -1,4 +1,4 @@
-"""prompt --kind plan|behavior|docs [--worktree] [--requirements] [--plan] [--range] [--report] — 리뷰어 지시문(고정 파일 + 값)."""
+"""prompt --kind plan|behavior|docs|single [--worktree] [--requirements] [--plan] [--range] [--report] — 리뷰어 지시문(고정 파일 + 값)."""
 import argparse
 import json
 import sys

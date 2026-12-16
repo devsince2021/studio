@@ -30,7 +30,7 @@ def fingerprint(token):
 
 
 def _parent_and_command(pid):
-    done = subprocess.run(["ps", "-o", "ppid=", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE,
+    done = subprocess.run(["ps", "-ww", "-o", "ppid=", "-o", "command=", "-p", str(pid)], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, universal_newlines=True)
     line = done.stdout.strip()
     if done.returncode != 0 or not line:

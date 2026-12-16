@@ -17,7 +17,7 @@ def alive(pid):
         os.kill(pid, 0)
     except (OSError, TypeError, ValueError):
         return False
-    done = subprocess.run(["ps", "-o", "stat=,command=", "-p", str(pid)], stdout=subprocess.PIPE,
+    done = subprocess.run(["ps", "-ww", "-o", "stat=,command=", "-p", str(pid)], stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, universal_newlines=True)
     text = done.stdout.strip()
     return done.returncode == 0 and bool(text) and not text.startswith("Z") and "claude" in text

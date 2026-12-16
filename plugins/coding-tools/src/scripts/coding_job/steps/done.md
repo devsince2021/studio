@@ -3,8 +3,9 @@
 ## 할 일
 
 1. `{folder}/retro.md` 를 마친다: `## 요구 대조`(요구 번호마다 `- R1 → <채운 커밋·파일·시험>`), `## 끝 검증`(돌린 가벼운 검사), `## 어긋난 것`. 무거운 검증은 돌리지 않는다(리드가 `coding-job check` 로 맡긴다).
-2. 커밋 `{flow} done: <한 줄>`.
-3. 끝 확인 `python3 {flow_main} inspect` — 여섯이 모두 통과해야 한다. 걸리면 고치고 커밋(단계에 맞게) 뒤 `{flow} done: …` 을 다시 남긴다(마지막 작업 커밋은 `done` 이어야 한다).
+2. 좁은 검사 `python3 {flow_main} narrow` — 코드를 모두 커밋한 뒤 돌린다. 저장소 설정(verify.narrow)에서 흐름이 바꾼 곳에 맞는 검사를 골라 돌리고 증거 `{folder}/narrow-check.json` 을 쓴다(맞는 검사가 없으면 그 뜻만 적는다). 실패(종료 1)면 고쳐 `{flow} fix: …` 로 커밋하고 다시 돌린다. 돌린 검사는 retro.md `## 끝 검증` 에 적는다.
+3. 커밋 `{flow} done: <한 줄>` — retro.md 와 narrow-check.json 을 함께 싣는다. 관문(narrow-checked)이 증거가 없거나·실패했거나·지금 코드와 맞지 않거나·기록 폴더 밖에 커밋 안 된 변경이 있으면 막는다.
+4. 끝 확인 `python3 {flow_main} inspect` — 여섯이 모두 통과해야 한다. 걸리면 고치고 커밋(단계에 맞게) 뒤 narrow 를 다시 돌리고 `{flow} done: …` 을 다시 남긴다(마지막 작업 커밋은 `done` 이어야 한다).
 
 ## 다음
 

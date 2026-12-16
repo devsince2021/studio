@@ -357,7 +357,8 @@ def _wait_late(agent, seen, turned):
 def _wait_gone(agent, seen, turned):
     """내려간 상대를 기다림 — 쉬는(idle) 에이전트의 대기 상대(counterpart)가 플러그인 에이전트이고 Claude 가 내려가 있다. 그 상대가
     다시 뜨지 않으면 깨움이 오지 않는다 — 바로 부모에게, 에이전트도 한 번 깨운다. 돌고 있거나 확인 창이면 모른다. 상대가 띄우는 중·
-    내리는 중(starting·stopping — rotate·restart 의 잠깐 내려간 순간)이면 내려간 것으로 치지 않는다(합친 상태가 absent 일 때만)."""
+    내리는 중(starting·stopping — rotate·restart 의 잠깐 내려간 순간)이면 내려간 것으로 치지 않는다(합친 상태가 absent 일 때만).
+    다른 기기로 옮겨 간 상대는 그 기기에서 본다(_counterpart — 못 보면 건너뛴다)."""
     read = _due_read(seen)
     if read is None or read[0] == "fail":
         return UNSEEN
@@ -372,25 +373,49 @@ def _wait_gone(agent, seen, turned):
         if not isinstance(name, str) or not name or name == agent.name:
             continue
         try:
-            other = _flow().Agent(name)
-            if not (other.exists and other.home("show")["exists"]):
+            other = _counterpart(name)
+            if other is None:
                 continue
             state = other.state()
             if state["state"] == "absent" and state["claude"]["state"] == "absent":
-                gone.append((w, name))
+                gone.append((w, name, other))
         except Stop:
-            continue  # 플러그인 에이전트가 아니거나 못 잰다 — 기한 지남이 따로 본다
+            continue  # 플러그인 에이전트가 아니거나 못 잰다(옮겨 간 기기에 닿지 않음 포함) — 기한 지남이 따로 본다
     if not gone:
         return None
-    return {"since": " ".join(sorted("%s:%s" % (w.get("id"), name) for w, name in gone)), "start": None,
-            "what": "; ".join("#%s %s(%s 기다림 — %s)" % (w.get("id"), w.get("name") or "-", name, w.get("why") or "-")
-                              for w, name in gone)}
+    return {"since": " ".join(sorted("%s:%s" % (w.get("id"), name) for w, name, _ in gone)), "start": None,
+            "what": "; ".join("#%s %s(%s 기다림%s — %s)" % (
+                w.get("id"), w.get("name") or "-", name,
+                " · 기기 %s" % other.machine if other.machine != agent.machine else "", w.get("why") or "-")
+                for w, name, other in gone)}
+
+
+def _counterpart(name):
+    """기다림 상대의 지금 자리(flow.Agent) — 없으면(플러그인 에이전트가 아님) None. 이 기기에 작업 경로·홈이 있고 합친 상태가 absent 가
+    아니면(살아 있다) 이 기기 — 옮긴 기록이 있어도 그 뒤 다시 살아난 것이다. 아니면 이 기기에 옮겨 간 기록(move 가 옛 홈을 백업으로
+    돌릴 때 note 에 남긴 moved_to)이 있으면 그 기기를 본다 — 옮긴 뒤 이 기기의 옛 작업 경로 자리에 홈 폴더가 다시 생겨도(옛 세션의
+    훅이 쓴 찌꺼기) absent 로 보지 않게. 그 기기에 작업 경로·홈이 없으면(다시 옮겨 왔다) 이 기기로. 그 기기에 닿지 않으면 Stop
+    — 부르는 쪽이 건너뛴다(오경보 대신)."""
+    local = _flow().Agent(name)
+    here = local.exists and local.home("show")["exists"]
+    kept = local.home("backup", "show")
+    note = kept.get("note") if kept.get("found") else None
+    moved = note.get("moved_to") if isinstance(note, dict) else None
+    if isinstance(moved, str) and moved and moved != local.machine:
+        if here and local.state()["state"] != "absent":
+            return local
+        there = _flow().Agent(name, moved)
+        if there.exists and there.home("show")["exists"]:
+            return there
+    if here:
+        return local
+    return None
 
 
 def _idle_open(agent, seen, turned):
-    """깨움 없는 쉼 — 쉬는(idle) 에이전트에 끝나지 않은 일이 있는데 확인 시각 있는 대기가 없고(idle_ok 거짓) 세션 안에서 도는 일도
-    없다. 아무도 깨우지 않는다 — 쉼이 시작된 때부터 every 가 지나면 에이전트를 깨우고, 또 every 가 지나면 부모에게. 돌고 있거나
-    확인 창이거나 도는 일을 못 재면 모른다(기록을 두어 턴 하나로 풀리지 않게)."""
+    """깨움 없는 쉼 — 쉬는(idle) 에이전트에 끝나지 않은 일이 있는데 쉬어도 되는 꼴이 아니고(idle_ok 거짓 — 열림·진행이 남았거나
+    확인 시각 없는 대기) 세션 안에서 도는 일도 없다. 아무도 깨우지 않는다 — 쉼이 시작된 때부터 every 가 지나면 에이전트를 깨우고,
+    또 every 가 지나면 부모에게. 돌고 있거나 확인 창이거나 도는 일을 못 재면 모른다(기록을 두어 턴 하나로 풀리지 않게)."""
     read = _due_read(seen)
     if read is None or read[0] == "fail":
         return UNSEEN

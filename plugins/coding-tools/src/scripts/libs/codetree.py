@@ -11,10 +11,12 @@ from libs.git import git
 # 따로 둔 인덱스(임시 파일)로 읽고 빼고 써서 트리 id 하나. $1 작업 경로, $2 커밋, 그 뒤 뺄 경로들.
 # 뺄 경로는 파일 이름 그대로만(GIT_LITERAL_PATHSPECS=1) — 글롭·':(…)' 꼴이 pathspec 으로 먹어 트리를 비우지 않게(꼴 검사
 # libs/records.py problem 과 이중 방어 — 검사 전에 박힌 옛 record 도). 스크립트 안에서 걸어 다른 기기에서 돌 때도 같다.
+# git rm 은 -f 로 — 지움 전 안전 검사(인덱스 항목을 작업 경로의 HEAD·작업 파일과 견줌)는 임시 인덱스에 뜻이 없고, 잰 커밋이
+# 그 작업 경로의 HEAD 가 아니며 뺄 경로의 작업 파일도 다르면 'staged content different from both' 로 거절해 재지 못했다.
 SCRIPT = r"""t=$(mktemp "${TMPDIR:-/tmp}/tools-index.XXXXXX") || exit 1; rm -f "$t"
 export GIT_INDEX_FILE="$t" GIT_LITERAL_PATHSPECS=1
 w=$1; r=$2; shift 2
-git -C "$w" read-tree "$r" && git -C "$w" rm -r -q --cached --ignore-unmatch -- "$@" && git -C "$w" write-tree; c=$?
+git -C "$w" read-tree "$r" && git -C "$w" rm -r -q -f --cached --ignore-unmatch -- "$@" && git -C "$w" write-tree; c=$?
 rm -f "$t"; exit $c
 """
 BODY = re.compile(r"^코드 트리: ([0-9a-f]{40,64})$", re.M)

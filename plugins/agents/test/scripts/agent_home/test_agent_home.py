@@ -632,6 +632,12 @@ class CloseTest(RepoBase):
 
 
 def proc_start(pid):
+    """Claude 가 procStart 에 적는 꼴 — 판정(sessions.py)과 같게: 리눅스는 /proc/<pid>/stat 의 starttime(22번째 칸), 그 밖 ps lstart."""
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().rsplit(") ", 1)[1].split()[19]
+    except OSError:
+        pass
     out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdout=subprocess.PIPE,
                          universal_newlines=True, env=dict(os.environ, LC_ALL="C", TZ="UTC")).stdout
     return " ".join(out.split())
