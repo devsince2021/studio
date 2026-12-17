@@ -1,7 +1,7 @@
 {
   "name": "branding-tools",
   "description": "브랜드 작업 도구. foundation-job: 한 번에 하나씩 물어 브랜드 기틀(미션·브랜드 정의·고객과 시장·말투) 네 문서를 단계별 템플릿대로 쓴다. 단계를 주면 그 문서만 고친다. brand-design-brief: 그 네 문서를 근거로 브랜드 디자인 브리프를 작성·갱신한다. 다른 플러그인을 부르지 않는다. 스킬: foundation-job, brand-design-brief.",
-  "version": "0.9.44",
+  "version": "0.9.45",
   "skills": "./src/skills",
   "author": {
     "name": "devsince2021"

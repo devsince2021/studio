@@ -3,7 +3,8 @@
 짝은 patch-id(git patch-id --stable)로 맞추고, 남은 것(빈 커밋·충돌을 풀어 내용이 바뀐 커밋)은 같은 제목으로 차례대로 맞춘다.
 본문 꼴: 머리 줄 HEAD_LINE 아래 `<옛 40자> → <새 40자> <제목>` 줄들. 여러 번 리베이스하면 사슬이 된다(옛 → 중간 → 새).
 흐름 기록 파일 속 해시는 고쳐 쓰지 않는다 — 긱이 쓴 기록은 그대로 두고 읽는 쪽이 짝 표를 따라간다.
-모든 git 은 at(긱이 있는 기기)에서 돈다.
+모든 git 은 at(긱이 있는 기기)에서 돈다. git 출력은 바이트로 받는다 — diff·커밋 글에 UTF-8 이 아닌 바이트(일부러 깨진 시험
+자료 등)가 있어도 멈추지 않게. patch-id 에는 diff 바이트를 그대로 넘기고(글로 바꾸면 id 가 달라질 수 있다), 제목·본문은 바꿔 읽는다.
 """
 import re
 
@@ -13,12 +14,18 @@ SHA = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 def _git(at, worktree, *args, data=None):
-    return at.run(["git", "-c", "core.quotepath=off", "-C", worktree] + list(args), data=data)
+    """바이트로 주고받는다(Done.stdout 은 bytes)."""
+    return at.run(["git", "-c", "core.quotepath=off", "-C", worktree] + list(args), data=data, binary=True)
+
+
+def _text(at, worktree, *args):
+    """git 출력을 글로 — 깨진 바이트는 바꿔 읽는다. 실패하면 빈 글."""
+    done = _git(at, worktree, *args)
+    return done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
 
 
 def _lines(at, worktree, *args):
-    done = _git(at, worktree, *args)
-    return done.stdout.splitlines() if done.returncode == 0 else []
+    return _text(at, worktree, *args).splitlines()
 
 
 def commits(at, worktree, rng):
@@ -28,11 +35,11 @@ def commits(at, worktree, rng):
 
 def patch_ids(at, worktree, rng):
     """{sha: patch-id} — 빈 커밋은 빠진다."""
-    text = _git(at, worktree, "log", "--no-color", "--format=commit %H", "-p", rng).stdout
-    if not text.strip():
+    diff = _git(at, worktree, "log", "--no-color", "--format=commit %H", "-p", rng).stdout
+    if not diff.strip():
         return {}
     out = {}
-    for line in _git(at, worktree, "patch-id", "--stable", data=text).stdout.splitlines():
+    for line in _git(at, worktree, "patch-id", "--stable", data=diff).stdout.decode("ascii", "replace").splitlines():
         parts = line.split()
         if len(parts) == 2:
             out[parts[1]] = parts[0]
@@ -71,7 +78,7 @@ def body(found):
 def table(at, worktree, flow, rng="HEAD"):
     """이 흐름의 rebase 기록 본문들에서 모은 {옛: 새} — 오래된 기록부터 덮는다."""
     out = {}
-    raw = _git(at, worktree, "log", "--reverse", "--format=%s%x00%b%x1e", rng).stdout
+    raw = _text(at, worktree, "log", "--reverse", "--format=%s%x00%b%x1e", rng)
     for text in raw.split("\x1e"):
         title, _, rest = text.lstrip("\n").partition("\0")
         if not title.startswith("%s rebase: " % flow):

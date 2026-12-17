@@ -3922,6 +3922,69 @@ class RebaseTest(FlowCase):
         self.assertIn("커밋 짝 표", git(self.gig, "log", "-1", "--format=%s"))
         self.assertIn("f1 run: #1 구현", git(self.gig, "log", "-1", "--format=%b"))
 
+    # ── diff 에 UTF-8 이 아닌 바이트가 든 흐름 — 리베이스 끝·표지 정리·merge 가 짝 표 기록 커밋을 남긴다 ──
+
+    BAD = b"\xff\xfe broken \xc3\x28\n"
+
+    def open_with_bad_bytes(self):
+        """open 직후 긱 작업 경로에 깨진 바이트 파일을 둔다 — 다음 긱 커밋(f1 plan: 설계)이 더하고, run 이 지운다."""
+        opened = self.open_
+
+        def open_():
+            got = opened()
+            with open(os.path.join(self.gig, "bad-utf8.json"), "wb") as f:
+                f.write(self.BAD)
+            return got
+        self.open_ = open_
+        commit = self.gig_commit
+
+        def gig_commit(title, files=None):
+            if title.startswith("f1 run:"):
+                os.remove(os.path.join(self.gig, "bad-utf8.json"))
+            commit(title, files)
+        self.gig_commit = gig_commit
+
+    def assert_pair_body(self, where, rev="HEAD"):
+        body = git(where, "log", "-1", "--format=%b", rev)
+        self.assertIn("커밋 짝(옛 → 새):", body)
+        for title in ("f1 plan: 설계", "f1 run: #1 구현"):
+            self.assertRegex(body, r"[0-9a-f]{40} → [0-9a-f]{40} %s" % title)
+
+    def test_bad_bytes_clean_rebase_records_pairs(self):
+        self.open_with_bad_bytes()
+        self.until_done()
+        onto = self.lead_commit("lead.txt", "x")
+        got = self.js("rebase", "f1")
+        self.assertTrue(got["rebased"])
+        self.assertEqual(git(self.gig, "merge-base", "HEAD", "main"), onto)
+        self.assertTrue(git(self.gig, "log", "-1", "--format=%s").startswith("f1 rebase: "))
+        self.assert_pair_body(self.gig)
+
+    def test_bad_bytes_resolved_without_record_lead_records_pairs(self):
+        """긱이 푼 리베이스의 표지 정리(settle_marker) — 깨진 바이트가 든 diff 로도 리드가 짝 표 기록을 남긴다."""
+        self.open_with_bad_bytes()
+        self.until_done()
+        self.lead_commit("calc.py", "lead version\n")
+        self.assertTrue(self.js("rebase", "f1")["conflict"])
+        self.write(self.gig, "calc.py", "def add(a, b):\n    return a + b\n")
+        git(self.gig, "add", "calc.py")
+        subprocess.run(["git", "-C", self.gig, "rebase", "--continue"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                       env=dict(os.environ, GIT_EDITOR="true"), check=True)
+        got = self.js("rebase", "f1")
+        self.assertIn("rebase 기록 커밋(긱이 푼 리베이스, 기록은 리드가)", got["steps"])
+        self.assert_pair_body(self.gig)
+
+    def test_bad_bytes_merge_rebases_and_records_pairs(self):
+        self.open_with_bad_bytes()
+        self.until_done()
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        self.lead_commit("lead.txt", "x")
+        done = self.flow("merge", "f1", ok=False)
+        self.assertNotIn("UnicodeDecodeError", done.stderr)
+        self.assertTrue(git(self.gig, "log", "-1", "--format=%s").startswith("f1 rebase: "), done.stderr)
+        self.assert_pair_body(self.gig)
+
     def test_merge_conflict_takes_same_path(self):
         self.until_done()
         self.js("check", "f1")
@@ -4200,6 +4263,60 @@ class RebaseTest(FlowCase):
         self.assertIn("git rebase --continue", brief)
         self.assertIn("스스로 리베이스를 시작하지 않는다", brief)
         self.assertIn("스스로 리베이스를 시작하지 않는다", self.flow("step", "plan", cwd=self.gig).stdout)
+
+
+class RewritesBytesTest(unittest.TestCase):
+    """리베이스 짝(rewrites) — diff·커밋 글에 UTF-8 이 아닌 바이트가 있어도 patch_ids·pairs·commits·table 이 멈추지 않고
+    짝을 찾는다(diff 를 글로 디코드하다 UnicodeDecodeError 로 rebase·merge 의 표지 정리가 멈췄다)."""
+
+    def setUp(self):
+        if SCRIPTS not in sys.path:
+            sys.path.insert(0, SCRIPTS)
+        from coding_job.libs import rewrites
+        from libs.at import At
+        self.rewrites, self.at = rewrites, At()
+        self.repo = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        git(self.repo, "init", "-q", "-b", "main")
+        git(self.repo, "config", "user.name", "t")
+        git(self.repo, "config", "user.email", "t@example.com")
+        self.commit("base.txt", b"base\n", b"base")
+
+    def commit(self, rel, data, title):
+        if data is None:
+            git(self.repo, "rm", "-q", rel)
+        else:
+            with open(os.path.join(self.repo, rel), "wb") as f:
+                f.write(data)
+            git(self.repo, "add", "-A")
+        subprocess.run(["git", "-C", self.repo, "commit", "-qF", "-"], input=title, stderr=subprocess.PIPE, check=True)
+        return git(self.repo, "rev-parse", "HEAD")
+
+    def test_pairs_found_across_bad_utf8_bytes(self):
+        base = git(self.repo, "rev-parse", "HEAD")
+        bad = b"\xff\xfe broken \xc3\x28\n"
+        old_add = self.commit("bad-utf8.json", bad, b"f1 run: add bad bytes \xff")
+        old_rm = self.commit("bad-utf8.json", None, b"f1 run: remove bad bytes")
+        old_head = old_rm
+        git(self.repo, "checkout", "-q", "-b", "onto", base)
+        onto = self.commit("other.txt", b"other\n", b"lead other")
+        new_add = self.commit("bad-utf8.json", bad, b"f1 run: add bad bytes \xff")
+        new_rm = self.commit("bad-utf8.json", None, b"f1 run: remove bad bytes")
+        old_rng, new_rng = "%s..%s" % (base, old_head), "%s..HEAD" % onto
+        ids = self.rewrites.patch_ids(self.at, self.repo, old_rng)
+        self.assertEqual(sorted(ids), sorted([old_add, old_rm]))
+        self.assertEqual(ids, dict((o, i) for o, i in zip((old_add, old_rm), (
+            self.rewrites.patch_ids(self.at, self.repo, new_rng)[new_add],
+            self.rewrites.patch_ids(self.at, self.repo, new_rng)[new_rm]))))
+        found = self.rewrites.pairs(self.at, self.repo, old_rng, new_rng)
+        self.assertEqual([(o, n) for o, n, _ in found], [(old_add, new_add), (old_rm, new_rm)])
+        titles = [t for _, t in self.rewrites.commits(self.at, self.repo, new_rng)]  # 깨진 바이트를 git 이 옮겨 쓰든 바꿔 읽든 글로
+        self.assertEqual(len(titles), 2)
+        self.assertTrue(titles[0].startswith("f1 run: add bad bytes "), titles)
+        self.assertEqual(titles[1], "f1 run: remove bad bytes")
+        body = self.rewrites.body(found).encode("utf-8", "surrogateescape") + b"\n\xff"
+        self.commit("rec.txt", b"rec\n", b"f1 rebase: record\n\n" + body)
+        self.assertEqual(self.rewrites.table(self.at, self.repo, "f1"), {old_add: new_add, old_rm: new_rm})
 
 
 FAR_DOWN_SSH = """#!/bin/sh

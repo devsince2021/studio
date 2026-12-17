@@ -262,13 +262,13 @@
       "agents 살핌 상대 고르기 고침 — 기다림 상대가 예전에 다른 기기로 옮긴 기록(moved_to)이 있어도 이 기기에 같은 이름 에이전트가 살아 있으면 이 기기를 본다(내려간 옛 자리를 보고 '쉬며 내려간 에이전트를 기다린다'를 되풀이하던 오경보, 쓰는 법은 그대로)"
     ],
     "0.9.38": [
-      "agents: agent-auth 쓰는 차례를 7일 창 리셋이 가까운 토큰 먼저로(pick·check·앞 차례 회복) — 같거나 모르면 policy.order, 문턱 판정은 그대로, usage 전체에 turn"
+      "agents: 토큰 인증의 쓰는 차례를 7일 창 리셋이 가까운 토큰 먼저로(pick·check·앞 차례 회복) — 같거나 모르면 policy.order, 문턱 판정은 그대로, usage 전체에 turn"
     ],
     "0.9.39": [
-      "agents: agent-auth 리셋 유예 — 첫째 문턱을 넘은 창이라도 그 창 리셋이 policy.reset_grace 분(기본 15, 0 이면 끔) 안이면 check 는 옮기지 않고 pick 은 건너뛰지 않음. 둘째 문턱·rejected·리셋 모름은 지금처럼, set --reset-grace"
+      "agents: 토큰 인증 리셋 유예 — 첫째 문턱을 넘은 창이라도 그 창 리셋이 policy.reset_grace 분(기본 15, 0 이면 끔) 안이면 check 는 옮기지 않고 pick 은 건너뛰지 않음. 둘째 문턱·rejected·리셋 모름은 지금처럼, set --reset-grace"
     ],
     "0.9.40": [
-      "agents: rotate 내리기 직전 다시 판정 — 쉴 때 기다려 옮기는 rotate 가 내리기 바로 전 agent-auth check 를 다시 해 keep·none 이면 거둠(cancelled, '교대를 거뒀다' 글), to 가 바뀌면 새 to, 못 재면 처음 판정대로"
+      "agents: rotate 내리기 직전 다시 판정 — 쉴 때 기다려 옮기는 rotate 가 내리기 바로 전 토큰 인증 check 를 다시 해 keep·none 이면 거둠(cancelled, '교대를 거뒀다' 글), to 가 바뀌면 새 to, 못 재면 처음 판정대로"
     ],
     "0.9.41": [
       "branding-tools: 범용 3D 디자인 스킬 여덟 — design-3d(길잡이)와 grammar·concept·turnaround·blockout·sculpt·lookdev·deliver, 캐릭터·제품·소품에 쓴다"
@@ -281,6 +281,9 @@
     ],
     "0.9.44": [
       "공개판에 실을 수 없는 낱말을 일반어로 바꿈(문서·시험의 기기 이름 등). 기본 세팅 verify.reuse_never 의 특정 이름 글롭은 일반 경로 마디 \"ci\" 로 — 다른 이름을 막아야 하면 프로젝트 세팅에 넣는다"
+    ],
+    "0.9.45": [
+      "diff 에 UTF-8 이 아닌 바이트가 든 흐름의 rebase·merge 고침 — 리베이스 짝 표(patch-id)를 바이트로 읽어, 깨진 바이트 파일이 실려도 rebase 끝·긱이 푼 리베이스의 표지 정리·merge 가 UnicodeDecodeError 로 멈추지 않고 짝 표 rebase 기록 커밋을 남긴다(쓰는 법은 그대로)"
     ]
   }
 }
