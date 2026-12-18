@@ -1,6 +1,7 @@
 """리베이스가 다시 쓴 커밋의 옛 → 새 짝 — rebase 기록 커밋 본문에 남기고(쓰기), 흐름 기록 속 옛 해시를 새 해시로 읽는다(읽기).
 
 짝은 patch-id(git patch-id --stable)로 맞추고, 남은 것(빈 커밋·충돌을 풀어 내용이 바뀐 커밋)은 같은 제목으로 차례대로 맞춘다.
+흐름 안의 병합 커밋은 첫째 부모 줄만 본다(--first-parent) — 다른 부모 쪽 커밋(받은 가지의 것)은 리베이스가 옮기지 않아 짝이 없다.
 본문 꼴: 머리 줄 HEAD_LINE 아래 `<옛 40자> → <새 40자> <제목>` 줄들. 여러 번 리베이스하면 사슬이 된다(옛 → 중간 → 새).
 흐름 기록 파일 속 해시는 고쳐 쓰지 않는다 — 긱이 쓴 기록은 그대로 두고 읽는 쪽이 짝 표를 따라간다.
 모든 git 은 at(긱이 있는 기기)에서 돈다. git 출력은 바이트로 받는다 — diff·커밋 글에 UTF-8 이 아닌 바이트(일부러 깨진 시험
@@ -30,12 +31,12 @@ def _lines(at, worktree, *args):
 
 def commits(at, worktree, rng):
     """[(sha, 제목)] 오래된 것부터."""
-    return [tuple(l.split("\0", 1)) for l in _lines(at, worktree, "log", "--reverse", "--format=%H%x00%s", rng) if "\0" in l]
+    return [tuple(l.split("\0", 1)) for l in _lines(at, worktree, "log", "--first-parent", "--reverse", "--format=%H%x00%s", rng) if "\0" in l]
 
 
 def patch_ids(at, worktree, rng):
     """{sha: patch-id} — 빈 커밋은 빠진다."""
-    diff = _git(at, worktree, "log", "--no-color", "--format=commit %H", "-p", rng).stdout
+    diff = _git(at, worktree, "log", "--first-parent", "--no-color", "--format=commit %H", "-p", rng).stdout
     if not diff.strip():
         return {}
     out = {}

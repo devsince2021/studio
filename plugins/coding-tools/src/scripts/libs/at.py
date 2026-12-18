@@ -32,6 +32,23 @@ _LIMITED = ('t=$1; shift; '
             'exec "$@"') % (FAR_KILL_AFTER, shlex.quote(_PERL))
 
 
+UNREACHED = 255  # ssh 가 그 기기에 닿지 못했을 때의 종료 코드(원격 명령 `true` 는 이 값으로 끝나지 않는다)
+# 그 기기에 닿지 못한(도달 실패) 글의 낱말 — ssh·이름 풀이·연결의 실패 글(소문자로 견준다). 명령 오류와 가르는 데만 쓴다
+REACH_FAIL = ("timed out", "connection refused", "no route to host", "network is unreachable", "host is down",
+              "could not resolve hostname", "name or service not known", "nodename nor servname", "connection reset",
+              "connection closed", "temporary failure in name resolution", "host is unreachable")
+
+
+class Unreached(Stop):
+    """그 기기에 닿지 못했다(연결 시간 초과·거부 등 도달 실패) — 명령 오류(Stop)와 가른다. Stop 이라 잡는 쪽은 그대로다."""
+
+
+def unreached(text):
+    """글이 도달 실패(REACH_FAIL 의 낱말)를 말하는가."""
+    low = (text or "").lower()
+    return any(word in low for word in REACH_FAIL)
+
+
 def limited(line, seconds):
     """그 기기의 셸 한 줄(line)을 그 기기 쪽 시간 한계 seconds 초로 감싼 셸 한 줄(위 감싸는 길)."""
     words = ["sh", "-c", _LIMITED, "sh", "%g" % seconds, "sh", "-c", line]
@@ -93,12 +110,28 @@ class At(object):
         try:
             out, err = proc.communicate(given, timeout=timeout)
         except subprocess.TimeoutExpired:
-            _cut(proc)
+            cut(proc)
             raise Stop("시간 한계 %g초를 넘어 끊었다(%s 기기)" % (timeout, self.machine or "이"))
         except BaseException:
-            _cut(proc)  # 기다리다 끊겼다(지켜보기를 내리는 SIGTERM 등) — 띄운 것을 남기지 않는다
+            cut(proc)  # 기다리다 끊겼다(지켜보기를 내리는 SIGTERM 등) — 띄운 것을 남기지 않는다
             raise
         return Done(proc.returncode, out, err)
+
+    def need_reach(self, seconds):
+        """그 기기에 닿는지 짧게 본다 — 그 기기에서 `true` 하나를 seconds 초 한계로. 한계를 넘거나 앞머리가 닿지 못했다고
+        끝나면(종료 UNREACHED) Unreached, 다른 실패는 Stop. 이 기기면 보지 않는다."""
+        if self.local:
+            return
+        try:
+            done = self.run(["true"], timeout=seconds)
+        except Stop as error:
+            raise Unreached("%s 기기에 닿지 못했다(%g초 안에 답이 없다): %s" % (self.machine, seconds, error))
+        if done.returncode == UNREACHED:
+            raise Unreached("%s 기기에 닿지 못했다(종료 코드 %d): %s" % (self.machine, done.returncode,
+                                                                 (done.stderr.strip() or done.stdout.strip())[:300]))
+        if done.returncode != 0:
+            raise Stop("%s 기기에서 true 가 실패했다(종료 코드 %d): %s" % (self.machine, done.returncode,
+                                                                 (done.stderr.strip() or done.stdout.strip())[:300]))
 
     def ok(self, argv, data=None, cwd=None):
         done = self.run(argv, data, cwd)
@@ -134,7 +167,7 @@ class At(object):
         return os.path.join(self.plugin, "src", "scripts", folder, "main.py")
 
 
-def _cut(proc):
+def cut(proc):
     """시간 한계를 넘은 프로세스 묶음을 끊고 거둔다 — 묶음 밖으로 빠져나가 파이프를 쥔 것이 있어도 오래 기다리지 않는다."""
     try:
         os.killpg(proc.pid, signal.SIGKILL)

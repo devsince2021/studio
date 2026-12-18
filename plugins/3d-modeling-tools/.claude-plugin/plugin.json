@@ -1,7 +1,7 @@
 {
   "name": "3d-modeling-tools",
   "description": "3D 모델링 도구. 캐릭터·제품·소품을 조형 문법·2D 원화에서 3D 모델까지 만든다. design-3d: 단계 스킬(문법·원화·턴어라운드·기본 메시·세부 조형·재질과 조명·전달) 가운데 필요한 구간을 잇는 길잡이. 다른 플러그인을 부르지 않는다. 스킬: design-3d, design-3d-grammar, design-3d-concept, design-3d-turnaround, design-3d-blockout, design-3d-sculpt, design-3d-lookdev, design-3d-deliver.",
-  "version": "0.9.45",
+  "version": "0.9.48",
   "skills": "./src/skills",
   "author": {
     "name": "devsince2021"

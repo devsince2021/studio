@@ -1,14 +1,15 @@
-이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash·`mcp__.*`·`Agent|Task`)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르지 않는다(세팅 검사 `config`는 agents `settings` 스킬이 안내한다).
+이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash·`mcp__.*`·`Agent|Task`·`Read|Grep`)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르는 것은 `secret-view` 하나 — 훅이 비밀 읽기를 막을 때 그 줄을 그대로 주고, agents `settings` 스킬이 세팅 파일 보기로 안내한다(스킬을 따로 두지 않는다). 세팅 검사 `config`도 `settings` 스킬이 안내한다.
 
 # command-rules — 모든 세션의 명령 규칙
 
-**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서 설정으로 정한 명령을, mcp 도구 앞에서 설정으로 정한 도구를, 하위 에이전트 부름(Agent·Task) 앞에서 model 을 적지 않았거나 허락 없는 fable 인 부름을 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny·tool-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다 — 예외는 아래 내장 판정 셋). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
+**모든 세션**(플러그인이 켜진 홈이면 손 세션·에이전트·긱 모두)의 Bash 앞에서 설정으로 정한 명령을, mcp 도구 앞에서 설정으로 정한 도구를, 하위 에이전트 부름(Agent·Task) 앞에서 model 을 적지 않았거나 허락 없는 fable 인 부름을, Bash·Read·Grep 앞에서 비밀 파일·Vault 비밀을 값 그대로 읽는 부름을 막는다. 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny·tool-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다 — 예외는 아래 내장 판정 넷). 다른 패키지를 부르지 않고, 엮는 `agent`도 이 패키지를 부르지 않는다 — 훅 하나로 혼자 돈다. coding-tools 플러그인 `guard`에 `rules-pre-tool`로 있다가 옮겨 왔다.
 
 부르는 꼴:
 
 ```
 python3 plugins/agents/src/scripts/command_rules/main.py pre-tool              # 훅(표준 입력 = 훅 JSON)
 python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton|check
+python3 plugins/agents/src/scripts/command_rules/main.py secret-view <파일|->   # 비밀을 키 이름과 꼴만(아래 "secret-view")
 ```
 
 ## 훅 `pre-tool` (PreToolUse — Bash)
@@ -19,7 +20,7 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 
 ## 훅 `pre-tool` (PreToolUse — mcp 도구, 종류 `tool-deny`)
 
-같은 `pre-tool`을 hooks.json 이 matcher `mcp__.*`로도 건다 — mcp 도구(`mcp__<서버>__<도구>`) 부름마다 돈다. mcp 아닌 도구(Read·Edit …)에는 돌지 않는다(Agent·Task 는 아래 내장 판정 `subagent-model`만). 훅 입력의 `tool_name`이 `Bash`·`Agent`·`Task`가 아니면 명령 판정(내장 판정 포함)은 하지 않고 `tool-deny` 규칙만 맞댄다. 맞으면 **종료 0 과 PreToolUse JSON** `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "[agents command-rules] 명령 규칙 <name>: 도구 <도구 이름> 는 막혔다 — <message>"}}`로 막는다 — 까닭이 Claude 에게 보인다. 규칙 자리·합치기·세션 범위(`agents`·`homes`)·설정이 틀릴 때(막지 않고 stderr 한 줄과 세션마다 한 번의 추가 맥락)·자기 오류(지나감)는 Bash 와 같다. 규칙이 없으면 파일 몇 개를 보기만 하고 지나간다.
+같은 `pre-tool`을 hooks.json 이 matcher `mcp__.*`로도 건다 — mcp 도구(`mcp__<서버>__<도구>`) 부름마다 돈다. mcp 아닌 도구에는 돌지 않는다(Agent·Task 는 아래 내장 판정 `subagent-model`만, Read·Grep 은 내장 판정 `secret-read`만 — matcher `Read|Grep`). 훅 입력의 `tool_name`이 `Bash`·`Agent`·`Task`·`Read`·`Grep`이 아니면 명령 판정(내장 판정 포함)은 하지 않고 `tool-deny` 규칙만 맞댄다. 맞으면 **종료 0 과 PreToolUse JSON** `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "[agents command-rules] 명령 규칙 <name>: 도구 <도구 이름> 는 막혔다 — <message>"}}`로 막는다 — 까닭이 Claude 에게 보인다. 규칙 자리·합치기·세션 범위(`agents`·`homes`)·설정이 틀릴 때(막지 않고 stderr 한 줄과 세션마다 한 번의 추가 맥락)·자기 오류(지나감)는 Bash 와 같다. 규칙이 없으면 파일 몇 개를 보기만 하고 지나간다.
 
 ### 내장 판정 `rm-bare-var` — 설정 없이 늘 건다
 
@@ -28,6 +29,27 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 ### 내장 판정 `cd-file-op` — 설정 없이 늘 건다
 
 규칙: **자리를 옮긴(`cd`·`pushd`) 뒤 같은 명령에서 파일을 바꾸지 않는다 — cd 없이 전체 경로로 한 명령씩 돌린다**(`rm /abs/dir/file`, git 은 `git -C <dir> …`). 명령 안에서 `cd`·`pushd`로 기준 자리가 바뀐 뒤(이음 `&&`·`;`·`||`·줄바꿈·`( )` 서브셸 모두)에 오는 명령 자리의 바탕 이름이 `rm`·`rmdir`·`mv`·`cp`·`ln`·`chmod`·`chown`·`touch`·`mkdir`이면 대상 꼴(상대·절대·`~/`·변수)과 상관없이 막는다(`[agents command-rules] 명령 규칙(내장) cd-file-op: 자리를 옮긴(cd) 뒤 같은 명령에서 … 로 파일을 바꾼다 — …`와 고친 꼴). 지나가는 것: `cd` 앞의 명령, `git -C <dir> rm`·`git rm` 같은 다른 이름, 다른 명령(`cd dir && ls`), `$( )` 안의 `cd`(바깥 자리를 바꾸지 않는다), 디스크 스크립트 파일 본문, 읽지 못한 명령. 글에 `cd`·`pushd` 낱말과 그 이름들이 함께 없으면 명령 풀기를 부르지 않는다. 판정은 `libs/cmdrules.py`의 `cd_file_op`. 까닭: Claude Code 의 자체 검사는 명령 안의 자리 옮김을 따라가지 못해, 그 뒤의 쓰기(만들기·바꾸기·지우기·옮기기·복사)를 대상과 상관없이 확인 창으로 묻고(`rm` 의 위험 꼴은 bypass 에서도 — `Dangerous rm operation … can't follow the directory changes`) 세션이 멈춘다. 절대 경로 대상도 같은 갈래라 대상 꼴로 가르지 않는다.
+
+### 내장 판정 `secret-read` — 설정 없이 늘 건다
+
+규칙: **비밀을 담은 파일과 Vault 비밀은 원문을 찍지 않는다 — 키 이름과 꼴만 `secret-view`로 본다.** 비밀 파일은 마지막 이름이 `studio.local.json`(스튜디오 세팅 파일)·`tokens.json`(토큰 풀)·`.env`·`.env.<무엇>`인 것(`.env.example`·`.env.sample`·`.env.template`은 값 없는 본보기라 뺀다). 명령 자리(`sh -c`·heredoc·`$( )`·ssh 너머 포함)에서 막는 것:
+
+| 꼴 | 예 |
+|---|---|
+| 값을 그대로 내는 명령의 파일 인자·`<` — `cat`·`tac`·`nl`·`head`·`tail`·`less`·`more`·`sort`·`uniq`·`diff`·`comm`·`base64`·`xxd`·`hexdump`·`od`·`strings`·`bat`·`cut`·`paste`·`rev`·`fold`·`column`·`pr`, `dd if=` | `cat .claude/studio.local.json`, `head -n 5 tokens.json`, `cut -d= -f2 .env`, `cat < .env` |
+| 식이 먼저인 명령(`grep`·`rg`·`sed`·`awk`·`jq`)의 식 뒤 파일 | `grep TOKEN .env`, `jq . studio.local.json`, `sed -n 1,5p .env` |
+| 인터프리터 코드(`python -c`·`node -e`·heredoc 표준 입력)에 비밀 파일 이름 | `python3 -c "json.load(open('.claude/studio.local.json'))"` |
+| `vault kv get`(어느 mount 든)·`vault read secret/…` — 출력이 `secret-view`로 파이프되지 않으면 | `vault kv get -field=password secret/app`, `vault kv get -format=json secret/app \| jq .` |
+| `curl`·`wget`로 Vault HTTP API `…/v1/secret/…`(metadata 빼고) GET — `secret-view`로 파이프되지 않으면 | `curl -H 'X-Vault-Token: …' https://<vault>/v1/secret/data/app` |
+| Read 도구의 `file_path`, Grep 도구의 내용 꼴(`output_mode: content`)에서 `path`가 비밀 파일이거나 `glob`이 비밀 이름을 고름 | `Read(…/.env)` |
+
+글롭(`cat .env*`)은 펼친 파일도 본다. 막는 글은 `[agents command-rules] 명령 규칙(내장) secret-read: … 값 대신 키 이름과 꼴만 본다:` 뒤에 부를 줄 `python3 <이 패키지>/main.py secret-view <파일>`(Vault 는 `vault kv get -format=json <경로> | python3 <이 패키지>/main.py secret-view -`) — 이 패키지 입구의 절대 경로를 적어 그대로 부르면 된다. Bash 는 종료 2와 stderr, Read·Grep 은 종료 0과 PreToolUse deny JSON.
+
+지나가는 것: 쓰기(`secret-put <경로> <키>`·`vault kv put`·`vault kv patch`, Edit·Write 도구 — 이 판정의 범위 밖), 이름·권한만 보기(`ls`·`stat`·`test -f`·`chmod`·`git check-ignore`·`git status`), 값을 내지 않는 읽기(`grep -l`·`-L`·`-c`·`-q`, `rg -l`, `wc`·`shasum` 같은 지문, `sed -i`, Grep 의 `files_with_matches`·`count`), 불러 쓰기(`source .env`)와 복사(`cp`), 본보기(`.env.example` 등), `secret-view`에 준 경로, 비밀 파일을 인자로 받지 않는 도구 안 읽기(`python3 …/agent_auth/main.py show`), `echo`·`printf`·커밋 메시지 안 글자로서의 경로, `vault kv list`·`vault kv metadata …`·`vault read secret/` 밖 경로, `-X PUT`·`-d` 같은 보내기 curl, 읽지 못한 명령, 디스크 스크립트 파일 본문. 글에 비밀 이름·`vault`·`v1/secret`이 없으면 명령 풀기를 부르지 않는다. Read·Grep 갈래는 세팅·규칙 파일을 읽지 않는다. 판정은 `libs/cmdrules.py`의 `secret_read`·`secret_tool`.
+
+파일 이름은 코드에 둔다 — 이 플러그인이 아는 비밀 파일(세팅 파일·토큰 풀)과 어디에나 있는 `.env`뿐이라 프로젝트마다 다르지 않다. 프로젝트마다 더 막을 파일은 세팅 칸을 새로 두지 않고 세션 권한 `permissions.deny`의 `Read(…)`와 규칙 종류 `settings-deny`로 더한다(셸 읽기까지 막는다). 끄는 칸은 없다 — 값을 볼 길(`secret-view`)이 늘 있다.
+
+**받아들인 틈**(막지 않는다 — 이 판정은 실수로 통째로 찍는 것을 막는 자리이고, 일부러 돌아가는 길까지 막지는 못한다): 재귀 검색(`grep -r TOKEN .`, Grep 도구의 폴더 검색) — 폴더 안 어느 파일인지 글에 없다. 변수·`$( )`·심볼릭 링크로 가리킨 경로(`cat "$F"`), xargs·파이프로 받은 경로(`find . -name .env | xargs cat`, `find … -exec cat {} +`), 디스크 스크립트 파일 안 읽기와 인터프리터에 준 스크립트 파일 안의 열기(`python3 read.py`), `while read …; done < .env`, `git show <커밋>:.env`·`git diff`, 다른 이름으로 복사한 뒤 읽기(`cp .env /tmp/x; cat /tmp/x`), `source .env` 뒤 `echo $KEY`·`env`, `vault kv get` 밖 Vault 읽기(`vault read` 의 다른 mount, `vault kv get`을 감싼 스크립트), `curl`이 아닌 HTTP 도구, 다른 이름의 비밀 파일(`settings-deny`로 더한다), `secret-view`로 파이프한다는 꼴만 흉내 낸 명령(이름이 `command_rules/main.py secret-view`인 다른 스크립트). JSON 의 객체 열쇠 자체가 비밀인 꼴(값이 아닌 열쇠에 토큰을 담은 것)은 `secret-view`도 열쇠를 그대로 보인다. 인터프리터 코드에 비밀 이름이 나오면 쓰기 코드여도 막는다(쓰기는 Edit·Write 나 `secret-put`으로).
 
 ### 두 곳을 읽어 합친다
 
@@ -39,7 +61,7 @@ python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton
 - **기기 세팅은 더하기만 한다.** 프로젝트 규칙이 먼저 걸리고, 기기 규칙은 뒤에 붙는다. 프로젝트 규칙과 **같은 이름**의 기기 규칙은 덮어쓰지 못하고 빠진다(알림). **예외 표지(`unless`)는 프로젝트 규칙에만** — 기기 규칙의 `unless`는 그 칸만 무시하고 예외 없이 건다(알림). 기기마다 다른 값은 프로젝트 규칙이 `@이름`으로 가리키고 기기 세팅 `paths`가 값을 준다 — `@이름`은 `paths`로만 풀고, 프로젝트가 글자로 적은 값은 기기가 바꾸지 못한다.
 - **값이 없으면**(`@이름`이 `paths`에 없음): wrap 규칙은 **걸지 않고 알린다** — 감쌀 스크립트가 없는 기기에서 막으면 따를 길이 없어 그 기기의 모든 해당 명령이 멈춘다. protect 는 그 경로만 빼고 나머지 경로로 건다(남는 것이 없으면 걸지 않음), 알림. `$VAR` 경로는 그 환경 값이 없으면 명령 글의 `$VAR`·`${VAR}` 참조만 본다(알림 없음 — 보통의 꼴).
 - **설정이 틀리면 막지 않는다.** 규칙 파일이 JSON 이 아니거나 `{"rules": […]}` 꼴이 아니면 그 파일 전체를, 꼴이 틀린 규칙은 그 규칙만 빼고 나머지를 건다(모르는 칸은 무시하고 건다). 세팅이 깨졌으면 기기 규칙만 빠진다. 훅은 stderr 한 줄(`명령 규칙 설정에 문제가 있어 그 부분은 걸지 않는다(config check): …`, 종료 0)과 **세션마다 한 번 에이전트에게 보이는 알림**(종료 0 의 PreToolUse JSON `hookSpecificOutput.additionalContext` — Claude 가 다음 요청에서 읽는다. 종료 0 의 stderr 는 Claude 에게 닿지 않는다. 같은 세션의 같은 문제 묶음은 다시 내지 않는다 — 표지는 임시 폴더 `studio-agents-command-rules-notices/<세션 id>.json`)로, `config check`는 `problems`(종료 1)로 짚는다. 막을 때(종료 2)는 막는 글만 낸다. 까닭: 이 훅은 모든 Bash 앞에서 돌아, 설정 하나가 틀렸다고 막으면 그 저장소의 세션 전부가 멈춘다. 규칙 하나만 빼면 나머지 지킴은 그대로다.
-- **빠르기**: 규칙이 없으면(규칙 파일 없음·기기 세팅에 `rules` 없음, 그리고 글에 `rm`과 `$`가 함께 있지 않으면 — 있으면 내장 판정이 명령을 푼다) 파이썬 시작, 훅 입력 읽기, 위로 `.git` 찾기(stat 몇 번), 규칙 파일 자리 stat, 세팅 파일 읽기(있을 때)뿐이고 종료 0 — git 을 부르지 않고 명령 풀기(`shell.py`)를 불러오지도 않는다.
+- **빠르기**: 규칙이 없으면(규칙 파일 없음·기기 세팅에 `rules` 없음, 그리고 글에 `rm`과 `$`가 함께, `cd`·`pushd`와 파일 바꾸기 이름이 함께, 비밀 이름·`vault`·`v1/secret`이 있지 않으면 — 있으면 내장 판정이 명령을 푼다) 파이썬 시작, 훅 입력 읽기, 위로 `.git` 찾기(stat 몇 번), 규칙 파일 자리 stat, 세팅 파일 읽기(있을 때)뿐이고 종료 0 — git 을 부르지 않고 명령 풀기(`shell.py`)를 불러오지도 않는다.
 
 ### 규칙 꼴
 
@@ -140,6 +162,21 @@ claude-artifacts mcp 도구(아티팩트 만들기·올리기·읽기 전부)를
 
 같은 `pre-tool`을 hooks.json 이 matcher `Agent|Task`로도 건다 — 모든 세션의 하위 에이전트 부름마다 돈다. 규칙: **하위 에이전트는 `model`을 `opus`나 `sonnet`으로 적어 부른다. `fable`은 명시적 허락이 있을 때만.** 훅 입력 `tool_input.model`이 없거나 빈 글(공백만·글이 아닌 값 포함)이면 막고, `fable`을 담으면(대소문자 무시 — `Claude-Fable-5`도) 세팅 `agents.command-rules.allow_fable`이 `true`일 때만 지나간다(기본 꺼짐). 그 밖의 값(`opus`·`sonnet`·`haiku`·전체 이름)은 지나간다. 막으면 mcp 도구와 같이 **종료 0 과 PreToolUse JSON** deny — 까닭은 `[agents command-rules] 명령 규칙(내장) subagent-model: …`이고 fable 이면 "사용자가 허락하면 세팅 agents.command-rules.allow_fable 를 true 로 켠다"를 적는다. 세팅은 fable 일 때만 읽고(빈 model 은 칸과 무관하게 막는다), 세팅을 못 읽거나 칸이 `true`·`false`가 아니면 꺼짐(막음)으로 본다. 자기 오류로는 막지 않는다. 규칙 파일·`tool-deny` 규칙은 이 부름에 맞대지 않는다. 판정은 `libs/cmdrules.py`의 `subagent_model`·`fable_allowed`. 까닭: model 을 빼면 하위가 부른 세션의 모델을 물려받아 메인이 fable 인 세션의 하위가 말없이 fable 로 돈다 — 이 판정의 정본은 여기 한 자리다(coding-tools 긱 울타리는 같은 판정을 다시 하지 않고 긱 역할 표 `subagents`만 맞댄다 — 역할 표의 모델이 opus·sonnet 이라 빈 값·fable 은 거기서도 막힌다, 긱은 세팅을 읽지 않으므로 `allow_fable`도 보지 않는다).
 
+## `secret-view` — 비밀을 키 이름과 꼴만 (`commands/secret_view.py`, `libs/secretview.py`)
+
+```
+python3 <플러그인>/src/scripts/command_rules/main.py secret-view <파일>
+vault kv get -format=json secret/<경로> | python3 <플러그인>/src/scripts/command_rules/main.py secret-view -
+```
+
+스튜디오 세팅 파일·토큰 풀·`.env`·Vault 비밀을 **키 이름과 꼴만** 보인다. 값은 모두 `***`이고 길이·앞 몇 글자도 내지 않는다 — 키 이름(`token`·`password` 등)과 상관없이 모든 말단 값을 가린다.
+
+- JSON 이면 같은 모양(객체의 키·배열의 차례·빈 `{}`·`[]`)을 두고 말단 값마다 `"***(글)"`·`"***(수)"`·`"***(참거짓)"`·`"***(null)"`. 첫 줄 `JSON — 값은 모두 ***(꼴)`.
+- JSON 이 아니고 빈 줄·주석이 아닌 줄이 모두 `KEY=VAL`(앞에 `export ` 가능) 꼴이면 줄마다 `KEY=***`, 주석 줄은 `# ***`(주석에도 값이 있을 수 있다), 빈 줄은 그대로. 첫 줄 `KEY=VAL <수>개 — 값은 모두 ***`.
+- 그것도 아니면(`vault kv get`의 표 꼴 등) `줄 <수>, 바이트 <수>`만.
+
+Vault 는 이 명령이 부르지 않는다 — 플러그인은 쓰는 프로젝트의 비밀 저장소를 모르므로 출력을 파이프(`-`)로 받는다. 파일을 열지 못하면 값 없이 `command-rules: 열지 못했다: <경로> (<까닭>)`와 종료 2, 인자가 하나가 아니거나 `-` 밖의 옵션이면 쓰는 법과 종료 2.
+
 ## 세팅 (`libs/settings.py`, `commands/config.py`)
 
 스튜디오 세팅 파일(쓰는 프로젝트의 `<본 저장소>/.claude/studio.local.json`)의 `agents.command-rules` 칸 하나만 읽는다(`config check`가 옛 칸이 남았는지 보는 것만 예외) — 쓰지 않는다. 찾는 차례는 스튜디오 패키지들과 같은 약속(`STUDIO_SETTINGS`(준 경로에 파일이 없으면 기기 몫 없음, 다른 자리는 안 봄) → 자리가 든 git 저장소의 본 저장소 자리(`--git-common-dir`의 부모) `.claude/studio.local.json`)을 이 패키지 안에 따로 둔다 — 훅이 모든 Bash 앞에서 돌아 git 을 부르지 않고 `.git` 파일로 본 저장소를 찾고, 못 찾아도 멈추지 않는다(기기 몫 없음 — 프로젝트 규칙만 건다).
@@ -173,4 +210,4 @@ claude-artifacts mcp 도구(아티팩트 만들기·올리기·읽기 전부)를
 
 ## 시험
 
-`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, wrap 이름 목록 꼴(`NameWrapTest`)·glob-dotdot(`GlobDotdotTest`)·settings-deny(임시 세션 홈·프로젝트 설정 — `SettingsDenyTest`)와 그 셋의 훅 전체(`NewKindsHookTest`), 도구 막기 tool-deny(`ToolDenyTest`)와 그 훅 전체(`ToolDenyHookTest`)·이 README 의 도구 막기 예(`ReadmeToolDenyTest`), 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`).
+`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, wrap 이름 목록 꼴(`NameWrapTest`)·glob-dotdot(`GlobDotdotTest`)·settings-deny(임시 세션 홈·프로젝트 설정 — `SettingsDenyTest`)와 그 셋의 훅 전체(`NewKindsHookTest`), 도구 막기 tool-deny(`ToolDenyTest`)와 그 훅 전체(`ToolDenyHookTest`)·이 README 의 도구 막기 예(`ReadmeToolDenyTest`), 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`). 내장 판정 secret-read 는 막히는 꼴·지나가는 꼴 표(`SECRET_BLOCKED`·`SECRET_PASSED`)와 Read·Grep 판정(`SecretReadTest`), 훅 전체(`SecretReadHookTest`), `secret-view`는 가짜 값(`sk-ant-oat-FAKE…`·`hunter2`)이 어떤 꼴로도 결과에 나오지 않음과 막는 글의 줄을 그대로 돌림(`SecretViewTest`) — 모두 임시 가짜 파일로만.

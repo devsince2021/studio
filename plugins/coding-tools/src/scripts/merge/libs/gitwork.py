@@ -1,7 +1,8 @@
 """리베이스·기록 커밋·합치기. 받은 작업 경로와 브랜치만 다룬다(흐름·긱을 모른다).
 
 강제 지우기·강제 되돌리기와 푸시는 없다(소스 검사 시험이 지킨다). 리베이스가 부딪히면 rebase --abort 로 되돌리고 멈춘다
-(부딪힌 파일과 두 머리를 알린다) — upstream 을 받으면 그 뒤 커밋만 옮긴다(--onto), keep_conflict 면 되돌리지 않고 진행 중인 채로 두고 부딪힌 파일을 돌려준다(긱이 푼다). 리베이스로 바탕이 바뀌면 사라진 추적 폴더에 무시된 파일만 남은 것을 leftovers 로 알린다(지우지 않는다).
+(부딪힌 파일과 두 머리를 알린다). 옮길 커밋 가운데 병합 커밋은 병합 그대로 둔다(--rebase-merges — 펴서 다른 부모 쪽 커밋을
+새 해시로 다시 놓지 않는다, 다른 부모 쪽이 옮길 바탕의 자손이 아니면 그 커밋들은 해시가 그대로다) — upstream 을 받으면 그 뒤 커밋만 옮긴다(--onto), keep_conflict 면 되돌리지 않고 진행 중인 채로 두고 부딪힌 파일을 돌려준다(긱이 푼다). 리베이스로 바탕이 바뀌면 사라진 추적 폴더에 무시된 파일만 남은 것을 leftovers 로 알린다(지우지 않는다).
 """
 import os
 import time
@@ -73,9 +74,9 @@ def rebase(worktree, onto, keep_conflict=False, upstream=None):
                 "leftovers": []}
     if upstream is not None:
         base = cut
-        done = git(worktree, "rebase", "--onto", target, cut)
+        done = git(worktree, "rebase", "--rebase-merges", "--onto", target, cut)
     else:
-        done = git(worktree, "rebase", onto)
+        done = git(worktree, "rebase", "--rebase-merges", onto)
     if done.returncode != 0:
         clashed = git(worktree, "diff", "--name-only", "--diff-filter=U").stdout.split()
         if keep_conflict and rebasing(worktree):

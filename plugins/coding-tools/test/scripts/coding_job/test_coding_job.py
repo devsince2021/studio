@@ -1741,14 +1741,19 @@ class TellTest(FlowCase):
 # ── 다른 기기의 긱(open --machine) — 가짜 닿는 법 명령(STUDIO_REACH)·가짜 ssh·그 기기의 본 저장소 ─────────
 
 FAKE_SSH = """#!/bin/sh
+if [ -e "$(dirname "$0")/ssh-down" ]; then
+  echo "ssh: connect to host far-host port 22: Operation timed out" >&2
+  exit 255
+fi
 for a; do last=$a; done
 if [ -n "$FAKE_FAR_STUDIO" ]; then export STUDIO_SETTINGS="$FAKE_FAR_STUDIO"; fi
 export FAKE_AT=far
 exec sh -c "$last"
-"""  # FAKE_FAR_STUDIO: 그 기기의 세팅 파일(리드 쪽과 다른 세팅 흉내). FAKE_AT: 그 기기에서 돈 명령의 표지(리드 기기는 비어 있다)
+"""  # FAKE_FAR_STUDIO: 그 기기의 세팅 파일(리드 쪽과 다른 세팅 흉내). FAKE_AT: 그 기기에서 돈 명령의 표지(리드 기기는 비어 있다).
+# 옆에 ssh-down 파일이 있으면 그 기기에 닿지 못하는 꼴(ssh 의 연결 시간 초과, 종료 255) — 지켜보기 프로세스에도 같이 걸린다
 
 FAKE_REACH = r"""#!%(python)s
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 args = sys.argv[1:]
 machine = args[0]
 branch = args[args.index("--branch") + 1] if "--branch" in args else None
@@ -1769,6 +1774,13 @@ if machine == "me":
 if machine != "far":
     sys.stderr.write("agent: 설정에 없는 기기: %%s\n" %% machine)
     sys.exit(2)
+down = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "reach-down")  # 있으면 그 기기에 닿지 못하는 꼴
+if os.path.exists(down):
+    how = open(down).read()
+    if how == "hang":  # 연결이 붙지도 끊기지도 않는다
+        time.sleep(30)
+    sys.stderr.write(how + "\n")
+    sys.exit(1)
 root = %(root)r
 made = "present"
 if not os.path.isdir(root):
@@ -3042,7 +3054,9 @@ class TuningTest(unittest.TestCase):
               # 새로 — 밖에 맡긴 검증의 상태 명령(verify.status)을 묻는 간격 1분(ssh 를 탈 수 있어 15초 틱보다 길게)
               "CODING_TOOLS_CODING_JOB_WATCH_VERIFY_STATUS_SECONDS": 60.0,
               # 새로 — 상태 명령 한 번의 시간 한계 30초(걸린 ssh 가 지켜보기 전체를 멈췄다, 넘으면 '돌리지 못했다')
-              "CODING_TOOLS_CODING_JOB_WATCH_VERIFY_STATUS_LIMIT_SECONDS": 30.0}
+              "CODING_TOOLS_CODING_JOB_WATCH_VERIFY_STATUS_LIMIT_SECONDS": 30.0,
+              # 새로 — reauth·pause 가 다른 기기의 긱에 닿는지 가리는 한계 15초(넘으면 닿지 못함 — 리드 턴 끝을 막지 않고 밀림)
+              "CODING_TOOLS_CODING_JOB_REACH_SECONDS": 15.0}
 
     def files(self):
         # 플러그인 한 벌 .env.* 에서 이 패키지 몫(열쇠 앞머리 CODING_TOOLS_CODING_JOB_)만
@@ -3984,6 +3998,83 @@ class RebaseTest(FlowCase):
         self.assertNotIn("UnicodeDecodeError", done.stderr)
         self.assertTrue(git(self.gig, "log", "-1", "--format=%s").startswith("f1 rebase: "), done.stderr)
         self.assert_pair_body(self.gig)
+
+    # ── 흐름 안의 진짜 병합 커밋(다른 가지를 merge --no-ff 로 받음) — 리베이스가 펴지 않고, 끝 확인이 다른 부모 쪽을 세지 않는다 ──
+
+    def side_branch(self, named=True):
+        """리드 저장소에 side_root 에서 갈라진 가지 side 를 만들고 커밋 둘(open 뒤에 만들어 req 보다 새 커밋)을 얹는다 —
+        named=False 면 이름 없이(떨어진 HEAD — 어느 가지에도 없는 커밋). 돌려주는 것: side 커밋 해시 [오래된 것부터]."""
+        side = os.path.join(self.tmp, "side")
+        git(self.lead, "worktree", "add", "-q", *(["-b", "side"] if named else ["--detach"]), side, self.side_root)
+        out = []
+        for name in ("side1.txt", "side2.txt"):
+            self.write(side, name, name)
+            git(side, "add", "-A")
+            git(side, "commit", "-qm", "side %s" % name)
+            out.append(git(side, "rev-parse", "HEAD"))
+        return out
+
+    def open_with_side_merge(self, named=True):
+        """긱이 run 커밋 전에 side 가지를 진짜 병합 커밋(merge --no-ff)으로 받는다. side 는 리드 브랜치의 더 앞 커밋에서 갈라진
+        바탕 쪽 가지다 — open 전에 리드 커밋을 하나 더 얹어 제 req 의 부모가 side 의 조상이 아니게 한다."""
+        state = {}
+        self.side_root = git(self.lead, "rev-parse", "main")
+        self.lead_commit("base.txt", "base")
+        commit = self.gig_commit
+
+        def gig_commit(title, files=None):
+            if title.startswith("f1 run:") and "side" not in state:
+                state["side"] = self.side_branch(named)
+                git(self.gig, "merge", "-q", "--no-ff", "-m", "Merge branch 'side'", state["side"][-1])
+                state["merge"] = git(self.gig, "rev-parse", "HEAD")
+            commit(title, files)
+        self.gig_commit = gig_commit
+        return state
+
+    def test_side_merge_kept_through_rebase_and_inspect_passes(self):
+        state = self.open_with_side_merge()
+        self.until_done()
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        onto = self.lead_commit("lead.txt", "x")
+        got = self.js("rebase", "f1")
+        self.assertTrue(got["rebased"])
+        self.assertEqual(git(self.gig, "merge-base", "HEAD", "main"), onto)
+        # 병합은 병합 그대로 — side 커밋은 해시가 그대로이고 새 병합 커밋의 둘째 부모가 side 머리다
+        merges = git(self.gig, "rev-list", "--merges", "%s..HEAD" % onto).split()
+        self.assertEqual(len(merges), 1, git(self.gig, "log", "--oneline", "--graph", "-20"))
+        self.assertEqual(git(self.gig, "rev-parse", merges[0] + "^2"), state["side"][-1])
+        for sha in state["side"]:
+            self.assertEqual(subprocess.run(["git", "-C", self.gig, "merge-base", "--is-ancestor", sha, "HEAD"]).returncode, 0)
+        # 긱 브랜치에 흐름 커밋이 아닌 단일 부모 커밋이 따라오지 않았다(첫째 부모 줄)
+        first = git(self.gig, "log", "--first-parent", "--no-merges", "--format=%s", "%s..HEAD" % onto).splitlines()
+        self.assertTrue(all(t.startswith("f1 ") for t in first), first)
+        done = self.flow("inspect", cwd=self.gig, ok=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("사슬 밖", done.stdout)
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        merged = self.js("merge", "f1")
+        self.assertIn("fast-forward 합침", merged["steps"])
+        for sha in state["side"]:
+            self.assertEqual(subprocess.run(["git", "-C", self.lead, "merge-base", "--is-ancestor", sha, "main"]).returncode, 0)
+
+    def test_side_merge_without_rebase_inspect_passes(self):
+        """리베이스 전에도 — 병합 커밋과 그 다른 부모 쪽 커밋(다른 가지에 있는 것)은 사슬 밖으로 세지 않는다."""
+        self.open_with_side_merge()
+        self.until_done()
+        done = self.flow("inspect", cwd=self.gig, ok=False)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertNotIn("사슬 밖", done.stdout)
+
+    def test_side_merge_of_commits_on_no_other_branch_is_refused(self):
+        """병합의 다른 부모 쪽 커밋이 어느 다른 가지에도 없으면(긱 브랜치로만 들어온 커밋) 끝 확인이 막는다."""
+        state = self.open_with_side_merge(named=False)
+        self.until_done()
+        done = self.flow("inspect", cwd=self.gig, ok=False)
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        self.assertIn(state["merge"][:10], done.stdout)
+        self.assertIn("다른 가지에 없는", done.stdout)
 
     def test_merge_conflict_takes_same_path(self):
         self.until_done()
@@ -5884,6 +5975,95 @@ class PausedFarTest(FarCase):
                 return json.load(f)
         except OSError:
             return None
+
+
+class FarUnreachedTest(FarCase):
+    """계정이 어긋난 다른 기기의 긱 — 그 기기에 닿지 못하면(연결 시간 초과·거부) reauth·pause 가 실패해도 리드 턴 끝을 막지
+    않는다: 밀린 명령을 흐름 기록(unreached)에 남기고 알리기만 하고, 그 기기의 사실(facts.json)이 그 뒤에 새로 쓰이면(지켜보기·
+    status 가 다시 닿음) 다시 요구한다. 닿지 못함이 아닌 실패(명령 오류)는 지금처럼 막는다."""
+
+    lead_stop = ResumeTest.lead_stop
+    OTHER = "sk-test-far-other-888"
+
+    def stale_far(self):
+        self.open_()
+        self.env["CLAUDE_CODE_OAUTH_TOKEN"] = self.OTHER  # 리드가 다른 토큰으로 옮겼다
+        row = self.js("status")["coding_jobs"][0]
+        self.assertEqual((row["stale_token"], row["turn"]), (["work"], "lead"))
+        hook = self.lead_stop()
+        self.assertEqual(hook.returncode, 2, hook.stderr)
+        self.assertIn("coding-job reauth f1", hook.stderr)
+
+    def deferred(self, command, *more):
+        started = time.time()
+        done = self.flow(command, "f1", *more, ok=False)
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertLess(time.time() - started, 20)  # 짧은 한계로 가린다
+        out = json.loads(done.stdout)
+        self.assertTrue(out["unreached"], out)
+        self.assertIn("닿지 못", done.stderr)
+        self.assertTrue(any("coding-job %s f1" % command in n for n in out["notices"]), out["notices"])
+        mark = self.record()["unreached"]
+        self.assertEqual((mark["command"], mark["machine"]), (command, "far"))
+        hook = self.lead_stop()
+        self.assertEqual(hook.returncode, 0, hook.stderr)
+        told = json.loads(hook.stdout)["systemMessage"]
+        self.assertIn("f1", told)
+        self.assertIn("coding-job %s f1" % command, told)
+        return out
+
+    def test_reauth_on_a_machine_ssh_cannot_reach_is_deferred_until_it_is_seen_again(self):
+        self.stale_far()
+        self.write(self.bin, "ssh-down", "")
+        self.deferred("reauth")
+        row = self.js("status")["coding_jobs"][0]  # 그 기기에 닿지 못해 사실을 새로 쓰지 못한다 — 알림 그대로
+        self.assertEqual((row["turn"], row["reason"]), ("none", "unreached"))
+        self.assertIn("coding-job reauth f1", row["action"])
+        self.assertEqual(self.lead_stop().returncode, 0)
+        # 기기가 돌아왔다 — status(지켜보기도 같은 길)가 사실을 새로 쓰면 다시 막는다
+        os.remove(os.path.join(self.bin, "ssh-down"))
+        time.sleep(0.05)
+        row = self.js("status")["coding_jobs"][0]
+        self.assertEqual((row["turn"], row["reason"]), ("lead", "reauth"))
+        hook = self.lead_stop()
+        self.assertEqual(hook.returncode, 2, hook.stderr)
+        self.assertIn("coding-job reauth f1", hook.stderr)
+        got = self.js("reauth", "f1", "--now")
+        self.assertEqual(got["gigs"][0]["role"], "work")
+        self.assertNotIn("unreached", self.record())
+
+    def test_pause_when_reaching_the_machine_hangs_is_deferred_quickly(self):
+        self.stale_far()
+        self.write(self.bin, "reach-down", "hang")
+        self.deferred("pause")
+        self.assertNotIn("paused", self.record())
+
+    def test_reach_refused_is_deferred_and_reauth_all_goes_on(self):
+        self.stale_far()
+        self.write(self.bin, "reach-down", "agent: far 기기를 준비하지 못했다: ssh: connect to host far-host port 22: "
+                                           "Connection refused")
+        self.deferred("reauth")
+        done = self.flow("reauth", "--all", ok=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        rows = json.loads(done.stdout)["gigs"]
+        self.assertEqual([(r["flow"], r["result"]) for r in rows], [("f1", "unreached")])
+        self.assertEqual(self.lead_stop().returncode, 0)
+
+    def test_other_failures_still_block(self):
+        self.stale_far()
+        self.write(self.bin, "reach-down", "agent: 설정에 없는 기기: far")  # 닿지 못함이 아니라 명령 오류
+        done = self.flow("reauth", "f1", ok=False)
+        self.assertEqual(done.returncode, 2)
+        self.assertNotIn("unreached", self.record())
+        self.assertEqual(self.lead_stop().returncode, 2)
+        # 앞서 남은 표시도 닿지 못함이 아닌 실패는 걷는다(그 실패를 리드가 봐야 한다)
+        self.write(self.bin, "reach-down", "ssh: connect to host far-host port 22: Connection refused")
+        self.flow("reauth", "f1", ok=False)
+        self.assertIn("unreached", self.record())
+        self.write(self.bin, "reach-down", "agent: 설정에 없는 기기: far")
+        self.flow("reauth", "f1", ok=False)
+        self.assertNotIn("unreached", self.record())
+        self.assertEqual(self.lead_stop().returncode, 2)
 
 
 class AbandonTest(FlowCase):

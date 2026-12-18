@@ -326,14 +326,15 @@ def judge(rules, view):
     """차례 판정의 몸통 한 벌 — 리드 턴 끝 훅·turns·status·지켜보기·긱 멈춤 훅이 모두 이것을 탄다(git·파일을 보지 않는다).
     view: steps([{sha, step}] 오래된 것부터, 곁 단계 포함)·work·review(absent|idle|busy|waiting|unknown)·rebase(None|flow|other)·
     verify({state…}|None)·pass_stale·answered(가장 새 ask 에 리드가 답함)·fix_sent(검증 실패 뒤 리드가 마지막 check 이후
-    작업 긱에게 보냄)·paused(긱 기록의 pause 표시)·stale(계정 어긋남)·
+    작업 긱에게 보냄)·paused(긱 기록의 pause 표시)·stale(계정 어긋남)·unreached(긱 기기에 닿지 못해 밀린 reauth·pause)·
     ending(턴을 끝내는 긱의 역할 — 그 긱은 아직 제 턴 안이라 일함으로 본다). 돌려주는 것: {turn, reason(lead_actions 열쇠 또는
     None), prompt(확인 창에 걸린 역할 또는 None), then(답 안 한 물음 뒤 리드 몫으로 남은 할 일의 열쇠 또는 None)}.
 
     판정 순서(앞이 이긴다) — coding-tools .agents/decisions.md '차례 판정의 순서':
       1 내려 둠(pause 표시 + 긱 둘 다 없음) → none. 단 마지막 단계가 check 이고 흐름이 직접 돌린 검증 기록(running·passed·
         failed·dead)이 있으면 6 의 검증 판정 그대로(검증 기다림·리드 차례) — 물음·내려감은 보지 않는다
-      2 계정 어긋남 → 리드(reauth)
+      2 계정 어긋남 → 리드(reauth). 단 긱 기기에 닿지 못해 reauth·pause 가 밀렸으면(unreached — 흐름 기록의 표시가 그 기기의
+        사실보다 새것) none 에 까닭 unreached(막지 않고 리드 턴 끝 훅이 알리기만)
       3 확인 창(waiting) → 그 긱 차례(창이 먼저 — 답 안 한 물음도 창 뒤에 쌓인다)
       4 리베이스 중 → 흐름이 건 것이고 작업 긱이 일하면 긱, 아니면 리드
       5 답 안 한 물음 → 리드(답하기, 받을 긱이 없으면 다시 띄우기). 답한 물음은 없는 것처럼 본다
@@ -362,6 +363,9 @@ def judge(rules, view):
             return _by_step(rules, main, state, ending, view, False)
         return dict(out, reason="paused" if "paused" in actions else None)
     if view.get("stale") and "reauth" in actions:
+        if view.get("unreached") and "unreached" in actions:
+            # 긱 기기에 닿지 못해 reauth·pause 가 밀렸다 — 리드가 지금 할 수 있는 것이 없어 막지 않고 알리기만(none)
+            return dict(out, reason="unreached")
         return lead("reauth")
     for role in ("work", "review"):
         # 창이 먼저는 리드 쪽 판정이다 — 턴을 끝내는 긱(긱 멈춤 훅)은 다른 긱의 창 때문에 제 몫에서 풀려나지 않는다
@@ -518,10 +522,11 @@ def turn_of(rules, gig, home_dir, lead_worktree=None, current=None, ending=None)
         out["answered"] = bool(asked) and record.get("answered_ask") == asked["sha"]
         # 검증 실패 뒤 리드가 coding-job send 로 작업 긱에게 보냈다(긱 기록의 fix_sent = 그때의 마지막 check 커밋)
         out["fix_sent"] = bool(last) and last["step"] == "check" and record.get("fix_sent") == last["sha"]
+    out["unreached"] = held_back(record, got.get("at")) if far else None
     got_turn = judge(rules, {"steps": steps, "work": work, "review": review, "rebase": got.get("rebase"),
                              "verify": out["verify"], "pass_stale": got.get("pass_stale"), "answered": out["answered"],
                              "fix_sent": out["fix_sent"], "paused": bool(record.get("paused")), "paused_at": paused_at(record),
-                             "stale": bool(out["stale_token"]), "ending": ending})
+                             "stale": bool(out["stale_token"]), "unreached": bool(out["unreached"]), "ending": ending})
     out["turn"], out["reason"], out["prompt"] = got_turn["turn"], got_turn["reason"], got_turn["prompt"]
     # 내려간 작업 긱을 다시 띄우면(coding-job resume) 볼 차례 — 같은 judge 에 pause 표시를 걷고 작업 긱을 쉼으로 넘긴다.
     # resume 이 긱에게 보낼 첫 글을 이것으로 고른다(물음을 기다림·이어 감·리드 차례)
@@ -530,17 +535,31 @@ def turn_of(rules, gig, home_dir, lead_worktree=None, current=None, ending=None)
                           "answered": out["answered"], "fix_sent": out["fix_sent"], "paused": False, "stale": False})
     out["on_resume"] = {"turn": again["turn"], "reason": again["reason"]}
     out["paused"] = got_turn["reason"] == "paused"
-    out["action"] = action_text(rules, got_turn, gig["flow"], out["verify"])
+    out["action"] = action_text(rules, got_turn, gig["flow"], out["verify"], out["unreached"])
     return out
 
 
-def action_text(rules, got, flow, verify=None):
-    """judge 의 답(reason·then)을 리드가 할 일 글로. 이유가 없으면 None."""
+def held_back(record, facts_at):
+    """긱 기기에 닿지 못해 밀린 리드 명령(coding-job 이 흐름 기록에 남긴 unreached — reauth·pause)이 아직 살아 있으면 그 표시,
+    아니면 None. 그 뒤에 그 기기의 사실(facts.json 의 at)이 새로 쓰였으면 기기가 돌아온 것이라 죽은 표시다(다시 요구한다).
+    guard 는 그 기기에 닿지 않는다 — 기록의 시각만 견준다."""
+    mark = record.get("unreached") if isinstance(record, dict) else None
+    if not isinstance(mark, dict) or not isinstance(mark.get("time"), (int, float)):
+        return None
+    if isinstance(facts_at, (int, float)) and facts_at > mark["time"]:
+        return None
+    return mark
+
+
+def action_text(rules, got, flow, verify=None, unreached=None):
+    """judge 의 답(reason·then)을 리드가 할 일 글로. 이유가 없으면 None. unreached: 밀린 명령 표시(held_back)."""
     actions = rules["lead_actions"]
     if not got.get("reason") or got["reason"] not in actions:
         return None
     seen = verify or {}
-    values = {"flow": flow, "code": str(seen.get("exit_code")), "log": seen.get("log") or ""}
+    mark = unreached or {}
+    values = {"flow": flow, "code": str(seen.get("exit_code")), "log": seen.get("log") or "",
+              "command": str(mark.get("command") or "reauth"), "machine": str(mark.get("machine") or "")}
     text = flowrules.fill(actions[got["reason"]], **values)
     if got.get("then") and got["then"] in actions:
         text += " — 답한 뒤 리드 몫: " + flowrules.fill(actions[got["then"]], **values)
@@ -654,14 +673,17 @@ def gig_reason(rules, role, gig, payload):
             "(지금 마지막 단계: %s) — 이어 가거나, 막혔으면 %s" % (last or "없음", ask))
 
 
-def lead_reason(rules, cwd):
+def lead_check(rules, cwd):
+    """리드 턴 끝의 (막는 까닭 또는 None, 알릴 글 또는 None). 알릴 글: 막지 않는 흐름 가운데 긱 기기에 닿지 못해 리드 명령이
+    밀린 것(까닭 unreached) — 무엇이 밀렸는지와 기기가 돌아오면 부를 명령."""
     root = flowrules.top(cwd)
     if root is None:
-        return None
-    lines = ["%s: %s" % (t["flow"], t["action"]) for t in turns(rules, root) if t["turn"] == "lead"]
-    if not lines:
-        return None
-    return "리드 차례인 흐름이 있다 — " + " / ".join(lines)
+        return None, None
+    found = turns(rules, root)
+    lines = ["%s: %s" % (t["flow"], t["action"]) for t in found if t["turn"] == "lead"]
+    held = ["%s: %s" % (t["flow"], t["action"]) for t in found if t["reason"] == "unreached" and t["action"]]
+    note = ("긱 기기에 닿지 못해 밀린 리드 명령이 있다 — " + " / ".join(held)) if held else None
+    return ("리드 차례인 흐름이 있다 — " + " / ".join(lines)) if lines else None, note
 
 
 def released(cwd, role, reason, active):

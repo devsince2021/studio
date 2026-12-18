@@ -36,12 +36,31 @@ def records(worktree, folder, rules):
             for name in rules["records"] if not os.path.isfile(os.path.join(worktree, folder, name))]
 
 
+def merged_in(worktree, c):
+    """흐름 안의 병합 커밋(첫째 부모 줄에 든 다른 가지 받기) — 다른 부모 쪽에서 들어온 커밋(첫째 부모에 없는 것)이 이 브랜치 밖의
+    가지(로컬 가지·원격 가지)에 모두 있어야 한다. 어느 다른 가지에도 없는 커밋은 흐름 사슬을 거치지 않고 들어온 것이라 막는다."""
+    branch = chain.git(worktree, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+    argv = ["rev-list"] + c["parents"][1:] + ["--not", c["parents"][0]]
+    argv += (["--exclude=%s" % branch] if branch else []) + ["--branches", "--remotes"]
+    done = chain.git(worktree, *argv)
+    if done.returncode != 0:
+        return ["병합 %s 의 다른 부모 쪽 커밋을 보지 못했다: %s" % (c["sha"][:10], done.stderr.strip()[:200])]
+    alone = done.stdout.split()
+    if not alone:
+        return []
+    return ["병합 %s %s 의 다른 부모 쪽에 다른 가지에 없는 커밋 %d개(%s)가 있다 — 흐름 사슬을 거치지 않고 들어온 커밋이다"
+            % (c["sha"][:10], c["title"], len(alone), ", ".join(s[:10] for s in alone[:SHOWN]) + (" …" if len(alone) > SHOWN else ""))]
+
+
 def order(worktree, rules, flow, found):
     """2 단계 커밋이 순서대로 다 있음. 사슬은 커밋마다 그때 크기의 규칙(libs/sizes.py)으로, 꼭 있을 단계는 마지막 크기로 본다
     — 작은 흐름은 설계 검토가 없고, 작게 시작해 normal 로 올린 흐름은 올린 뒤의 설계 검토가 꼭 있다."""
     problems, seen = [], []
     table = chain.steps_by_name(rules)
     for i, c in enumerate(found):
+        if c["step"] is None and len(c.get("parents") or []) > 1:
+            problems += merged_in(worktree, c)  # 병합 커밋 — 사슬에 들지 않고, 다른 부모 쪽만 본다
+            continue
         if c["step"] is None:
             problems.append("사슬 밖 커밋이 있다: %s %s" % (c["sha"][:10], c["title"]))
             continue

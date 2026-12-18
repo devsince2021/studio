@@ -1855,6 +1855,308 @@ class SubagentModelHookTest(HookTest):
         self.assertTrue(cmdrules.subagent_model({"model": ""}, allow_fable=True))
 
 
+# ── 내장 판정 secret-read 와 secret-view(비밀 파일·Vault 비밀을 값 그대로 읽지 않고 키 이름과 꼴만 본다) ──
+
+FAKE_TOKEN = "sk-ant-oat-FAKE0123456789abcdef"
+FAKE_PASSWORD = "hunter2"
+VIEW = "python3 %s secret-view" % ENTRY
+
+SECRET_BLOCKED = (
+    # (명령, 막는 글에 나올 낱말)
+    ("cat .claude/studio.local.json", ".claude/studio.local.json"),
+    ("cat ~/.claude/studio.local.json", "studio.local.json"),
+    ("head -n 5 tokens.json", "tokens.json"),
+    ("tail .env", ".env"),
+    ("less .env.local", ".env.local"),
+    ("more .env.production", ".env.production"),
+    ("jq . studio.local.json", "studio.local.json"),
+    ("jq '.agents' /x/.claude/studio.local.json", "/x/.claude/studio.local.json"),
+    ("sed -n 1,5p .env", ".env"),
+    ("awk -F= '{print $2}' .env", ".env"),
+    ("grep TOKEN .env", ".env"),
+    ("grep -n token studio.local.json", "studio.local.json"),
+    ("rg -n KEY .env.local", ".env.local"),
+    ("cut -d= -f2 .env", ".env"),
+    ("xxd tokens.json", "tokens.json"),
+    ("base64 .env", ".env"),
+    ("strings tokens.json", "tokens.json"),
+    ("cat < .env", ".env"),
+    ("cat a.txt .env | sort", ".env"),
+    ("diff .env .env.example", ".env"),
+    ("bash -c 'cat .env'", ".env"),
+    ("ssh machine-b cat ~/.claude/studio.local.json", "studio.local.json"),
+    ("ssh machine-b 'jq . /w/.claude/studio.local.json'", "/w/.claude/studio.local.json"),
+    ("python3 -c \"import json; print(json.load(open('.claude/studio.local.json')))\"", "studio.local.json"),
+    ("python3 - <<'E'\nprint(open('.env').read())\nE", ".env"),
+    ("node -e \"console.log(require('fs').readFileSync('.env', 'utf8'))\"", ".env"),
+    ("vault kv get secret/app", "vault kv get"),
+    ("vault kv get -field=password secret/app", "vault kv get"),
+    ("vault kv get -format=json secret/app | jq .", "vault kv get"),
+    ("vault read secret/data/app", "vault read"),
+    ("ssh machine-b vault kv get secret/app", "vault kv get"),
+    ("curl -s -H 'X-Vault-Token: x' https://vault.example:8200/v1/secret/data/app", "/v1/secret/data/app"),
+    ("curl -X GET https://vault.example/v1/secret/data/app", "/v1/secret/data/app"),
+    ("curl -G -d version=2 https://vault.example/v1/secret/data/app", "/v1/secret/data/app"),
+    ("wget -qO- https://vault.example/v1/secret/data/app", "/v1/secret/data/app"),
+)
+
+SECRET_PASSED = (
+    "secret-put secret/app PASSWORD",
+    "vault kv put secret/app a=b",
+    "vault kv patch secret/app a=b",
+    "vault kv list secret/",
+    "vault kv metadata get secret/app",
+    "vault read sys/health",
+    "vault kv get -format=json secret/app | %s -" % VIEW,
+    "vault kv get -format=json secret/app | python3 %s secret-view -" % os.path.join(".", "command_rules", "main.py"),
+    "python3 /x/plugins/agents/src/scripts/agent_auth/main.py show",
+    "ls -la .claude/studio.local.json",
+    "stat .env",
+    "test -f .env && echo y",
+    "chmod 600 .claude/studio.local.json",
+    "git -C /x check-ignore -q .claude/studio.local.json",
+    "git status",
+    "grep -l TOKEN .env",
+    "grep -c TOKEN .env",
+    "grep -q TOKEN .env && echo y",
+    "rg -l KEY .env.local",
+    "wc -l .env",
+    "shasum -a 256 tokens.json",
+    "cat .env.example",
+    "cat .env.sample",
+    "head .env.template",
+    "%s .claude/studio.local.json" % VIEW,
+    "%s .env" % VIEW,
+    "echo 'cat .env'",
+    "echo .claude/studio.local.json",
+    "printf '%s\\n' 'jq . studio.local.json'",
+    "git commit -m 'cat studio.local.json 을 막는다'",
+    "source .env",
+    "cp .env.example .env",
+    "sed -i '' 's/a/b/' .env",
+    "cat README.md environment.txt",
+    "python3 -c 'import os; print(os.environ[\"HOME\"])'",
+    "curl -X PUT -d @body.json https://vault.example/v1/secret/data/app",
+    "curl -d '{}' https://vault.example/v1/secret/data/app",
+    "curl https://vault.example/v1/secret/metadata/app",
+    "curl -s https://vault.example/v1/secret/data/app | %s -" % VIEW,
+    "wget --post-data=x https://vault.example/v1/secret/data/app",
+    "cat 'unclosed .env",
+)
+
+
+class SecretReadTest(Env):
+    """내장 판정 secret-read — 비밀 파일(studio.local.json·tokens.json·.env·.env.* — 본보기 .example·.sample·.template 빼고)과
+    Vault 비밀을 값 그대로 읽는 명령을 설정 없이 막고, 막는 글에 secret-view 의 정확한 줄을 준다."""
+
+    def s(self, cmd):
+        return cmdrules.secret_read(cmd, self.cwd)
+
+    def test_blocks_raw_reads(self):
+        for cmd, word in SECRET_BLOCKED:
+            with self.subTest(cmd=cmd):
+                why = self.s(cmd) or ""
+                self.assertIn("명령 규칙(내장) secret-read:", why)
+                self.assertIn(word, why)
+                self.assertIn("%s" % ENTRY, why)
+                self.assertIn("secret-view", why)
+
+    def test_passes_writes_names_and_views(self):
+        for cmd in SECRET_PASSED:
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.s(cmd), cmd)
+
+    def test_message_gives_exact_line(self):
+        self.assertIn("`%s .env`" % VIEW, self.s("cat .env"))
+        self.assertIn("`vault kv get -format=json secret/app | %s -`" % VIEW, self.s("vault kv get secret/app"))
+        self.assertIn("`vault kv get -format=json secret/data/app | %s -`" % VIEW, self.s("vault read secret/data/app"))
+
+    def test_glob_that_picks_a_secret_file(self):
+        for name in (".env", "notes.txt"):
+            with open(os.path.join(self.cwd, name), "w") as f:
+                f.write("A=%s\n" % FAKE_PASSWORD)
+        self.assertIn(os.path.join(self.cwd, ".env"), self.s("cat .env*") or "")
+        self.assertIsNone(self.s("cat *.txt"))
+
+    def test_names(self):
+        for name in ("studio.local.json", "/a/tokens.json", ".env", "x/.env.local", ".env.production", "/a/.env/"):
+            self.assertTrue(cmdrules.secret_name(name), name)
+        for name in (".env.example", ".env.SAMPLE", ".env.template", "env", "a.env.txt", "environment", "tokens.json.bak",
+                     "studio.json", ""):
+            self.assertFalse(cmdrules.secret_name(name), name)
+
+    def test_fast_path_does_not_parse(self):
+        """비밀 이름·vault·v1/secret 글이 없으면 명령 풀기를 부르지 않는다(모든 Bash 앞이라)."""
+        import unittest.mock
+        with unittest.mock.patch("command_rules.libs.shell.parse", side_effect=AssertionError("parsed")):
+            for cmd in ("ls -la", "cat README.md", "grep -rn x src", "curl https://example.com/v1/items"):
+                self.assertIsNone(self.s(cmd), cmd)
+
+    def test_tool_judge(self):
+        for path in ("/x/.claude/studio.local.json", "/x/tokens.json", "/x/.env", "/x/.env.local"):
+            with self.subTest(path=path):
+                why = cmdrules.secret_tool("Read", {"file_path": path}) or ""
+                self.assertIn("secret-read", why)
+                self.assertIn("%s %s" % (VIEW, path), why)
+        for path in ("/x/.env.example", "/x/README.md", "/x/environment.py", None):
+            self.assertIsNone(cmdrules.secret_tool("Read", {"file_path": path}), path)
+        for data in ({"pattern": "T", "path": "/x/.env", "output_mode": "content"},
+                     {"pattern": "T", "path": "/x/.claude/studio.local.json", "output_mode": "content"},
+                     {"pattern": "T", "glob": "*.env*", "output_mode": "content"},
+                     {"pattern": "T", "glob": "**/tokens.json", "output_mode": "content"}):
+            with self.subTest(data=data):
+                self.assertIn("secret-read", cmdrules.secret_tool("Grep", data) or "")
+        for data in ({"pattern": "T", "path": "/x/.env"}, {"pattern": "T", "path": "/x/.env", "output_mode": "count"},
+                     {"pattern": "T", "path": "/x/.env", "output_mode": "files_with_matches"},
+                     {"pattern": "T", "path": "/x/src", "output_mode": "content"},
+                     {"pattern": "T", "glob": "*.py", "output_mode": "content"},
+                     {"pattern": "T", "path": "/x/.env.example", "output_mode": "content"}):
+            with self.subTest(data=data):
+                self.assertIsNone(cmdrules.secret_tool("Grep", data))
+        self.assertIsNone(cmdrules.secret_tool("Edit", {"file_path": "/x/.env"}))
+        self.assertIsNone(cmdrules.secret_tool("Read", "nonsense"))
+
+
+class SecretReadHookTest(HookTest):
+    """훅 pre-tool 전체 — Bash 는 종료 2와 stderr 한 줄, Read·Grep 은 PreToolUse deny JSON(종료 0). 설정 없이 늘."""
+
+    def tool(self, name, data):
+        payload = {"tool_name": name, "tool_input": data, "cwd": self.repo}
+        return subprocess.run([sys.executable, ENTRY, "pre-tool"], input=json.dumps(payload), stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, env=self.env, cwd=self.repo)
+
+    def test_bash_blocked_without_settings(self):
+        for cmd in ("cat .claude/studio.local.json", "vault kv get secret/app", "grep TOKEN .env"):
+            with self.subTest(cmd=cmd):
+                done = self.hook(cmd)
+                self.assertEqual(done.returncode, 2, done.stderr)
+                self.assertIn("%s 명령 규칙(내장) secret-read:" % TAG, done.stderr)
+                self.assertIn(VIEW, done.stderr)
+
+    def test_bash_passes(self):
+        for cmd in ("ls .claude/studio.local.json", "vault kv get -format=json secret/app | %s -" % VIEW,
+                    "%s .env" % VIEW, "grep -l TOKEN .env"):
+            with self.subTest(cmd=cmd):
+                done = self.hook(cmd)
+                self.assertEqual((done.returncode, done.stderr), (0, ""), cmd)
+
+    def test_read_and_grep_denied(self):
+        for name, data in (("Read", {"file_path": os.path.join(self.repo, ".claude", "studio.local.json")}),
+                           ("Read", {"file_path": os.path.join(self.repo, ".env")}),
+                           ("Grep", {"pattern": "T", "path": os.path.join(self.repo, ".env"), "output_mode": "content"})):
+            with self.subTest(name=name, data=data):
+                done = self.tool(name, data)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                out = json.loads(done.stdout)["hookSpecificOutput"]
+                self.assertEqual((out["hookEventName"], out["permissionDecision"]), ("PreToolUse", "deny"))
+                self.assertIn("secret-read", out["permissionDecisionReason"])
+                self.assertIn(VIEW, out["permissionDecisionReason"])
+
+    def test_read_grep_edit_write_pass(self):
+        for name, data in (("Read", {"file_path": os.path.join(self.repo, ".env.example")}),
+                           ("Read", {"file_path": os.path.join(self.repo, "README.md")}),
+                           ("Grep", {"pattern": "T", "path": os.path.join(self.repo, ".env")}),
+                           ("Edit", {"file_path": os.path.join(self.repo, ".env"), "old_string": "a", "new_string": "b"}),
+                           ("Write", {"file_path": os.path.join(self.repo, ".claude", "studio.local.json"), "content": "{}"})):
+            with self.subTest(name=name):
+                done = self.tool(name, data)
+                self.assertEqual((done.returncode, done.stdout, done.stderr), (0, "", ""))
+
+
+class SecretViewTest(Env):
+    """secret-view — 키 이름과 꼴만 보이고 값은 모두 ***. 가짜 값(FAKE_TOKEN·FAKE_PASSWORD)이 어떤 꼴로도 결과에 나오지 않는다."""
+
+    def view(self, *args, stdin=""):
+        return subprocess.run([sys.executable, ENTRY, "secret-view"] + list(args), input=stdin, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, cwd=self.cwd)
+
+    def clean(self, done):
+        for text in (done.stdout, done.stderr):
+            for secret in (FAKE_TOKEN, FAKE_PASSWORD, FAKE_TOKEN[:12], "FAKE", "hunt"):
+                self.assertNotIn(secret, text)
+
+    def write(self, name, text):
+        path = os.path.join(self.cwd, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def test_settings_file_shape_only(self):
+        data = {"agents": {"agent-auth": {"tokens": {"main": {"token": FAKE_TOKEN, "account": FAKE_PASSWORD, "issued": None,
+                                                              "policy": {"order": 1, "enabled": True, "ratio": 0.5}}}}},
+                "list": [FAKE_PASSWORD, 3, [FAKE_TOKEN]], "empty": {}, "none": []}
+        path = self.write(os.path.join(".claude", "studio.local.json"), json.dumps(data))
+        done = self.view(path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.clean(done)
+        shown = json.loads(done.stdout.split("\n", 1)[1])
+        tokens = shown["agents"]["agent-auth"]["tokens"]["main"]
+        self.assertEqual(tokens["token"], "***(글)")
+        self.assertEqual(tokens["issued"], "***(null)")
+        self.assertEqual(tokens["policy"], {"order": "***(수)", "enabled": "***(참거짓)", "ratio": "***(수)"})
+        self.assertEqual(shown["list"], ["***(글)", "***(수)", ["***(글)"]])
+        self.assertEqual((shown["empty"], shown["none"]), ({}, []))
+
+    def test_vault_json_from_stdin(self):
+        payload = json.dumps({"request_id": FAKE_PASSWORD, "data": {"data": {"password": FAKE_PASSWORD, "api": FAKE_TOKEN},
+                                                                    "metadata": {"version": 3}}})
+        done = self.view("-", stdin=payload)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.clean(done)
+        self.assertIn('"password": "***(글)"', done.stdout)
+        self.assertIn('"version": "***(수)"', done.stdout)
+
+    def test_env_lines(self):
+        path = self.write(".env", "# token %s\nexport API_KEY=%s\n\nPASSWORD = '%s'\nEMPTY=\n" % (FAKE_TOKEN, FAKE_TOKEN,
+                                                                                                  FAKE_PASSWORD))
+        done = self.view(path)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.clean(done)
+        self.assertEqual(done.stdout.splitlines()[1:], ["# ***", "export API_KEY=***", "", "PASSWORD=***", "EMPTY=***"])
+
+    def test_other_text_counts_only(self):
+        for text in ("plain %s line\nA=%s\n" % (FAKE_PASSWORD, FAKE_TOKEN), "Key Value\n--- -----\npassword %s\n" % FAKE_PASSWORD):
+            with self.subTest(text=text):
+                done = self.view("-", stdin=text)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.clean(done)
+                self.assertIn("줄 %d, 바이트 %d" % (len(text.splitlines()), len(text.encode())), done.stdout)
+
+    def test_scalar_and_empty(self):
+        done = self.view("-", stdin=json.dumps(FAKE_TOKEN))
+        self.clean(done)
+        self.assertIn('"***(글)"', done.stdout)
+        done = self.view("-", stdin="")
+        self.assertIn("줄 0, 바이트 0", done.stdout)
+
+    def test_open_failure_and_usage(self):
+        done = self.view(os.path.join(self.cwd, "missing.env"))
+        self.assertEqual((done.returncode, done.stdout), (2, ""))
+        self.assertIn("열지 못했다", done.stderr)
+        for args in ([], ["a", "b"], ["--x"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.view(*args).returncode, 2)
+
+    def test_line_from_block_message_runs_clean(self):
+        """막는 글이 준 줄을 그대로 셸로 돌리면 가린 꼴이 나온다 — 파일과 Vault(파이프) 둘 다."""
+        import re
+        self.write(".env", "API_KEY=%s\n" % FAKE_TOKEN)
+        line = re.search(r"`([^`]*secret-view[^`]*)`$", cmdrules.secret_read("cat .env", self.cwd)).group(1)
+        done = subprocess.run(["sh", "-c", line], stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                              cwd=self.cwd)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.clean(done)
+        self.assertIn("API_KEY=***", done.stdout)
+        line = re.search(r"`([^`]*secret-view[^`]*)`$", cmdrules.secret_read("vault kv get secret/app", self.cwd)).group(1)
+        fake_vault = "printf '%%s' '%s'" % json.dumps({"data": {"data": {"password": FAKE_PASSWORD}}})
+        done = subprocess.run(["sh", "-c", line.replace("vault kv get -format=json secret/app", fake_vault)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True, cwd=self.cwd)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.clean(done)
+        self.assertIn('"password": "***(글)"', done.stdout)
+
+
 class ReadmeToolDenyTest(Env):
     """command_rules README "예 — 도구 막기" 의 규칙이 꼴에 맞고 그대로 막는다."""
 

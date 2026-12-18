@@ -13,7 +13,7 @@ python3 plugins/coding-tools/src/scripts/inspect_/main.py run --worktree <긱 �
 | 번호 | 무엇 | 규칙 칸 |
 |---|---|---|
 | 1 | 기록 파일이 다 있음(`<흐름 폴더>/` 아래) | `records` |
-| 2 | 단계 커밋이 순서대로 다 있음 — 흐름 커밋(HEAD에서 제 `req`까지 — 제목 `<흐름> req:`이면서 제 기록 폴더의 `requirements.md`를 건드린 커밋, guard와 같은 판정)마다 제목이 사슬 안(`title`)이고 앞 단계(`needs`)·한 번만(`once`)·멈춤(`pause`)을 지킴, 빈 단계(`empty`)는 빈 커밋, 할 일 단계(`todo`)는 `#N`(명시적인 다른 저장소 번호 `owner/repo#3`·`example-repo#3`·`PR #246`·`issue #5`는 할 일 번호가 아니고, 그 밖의 낱말 뒤 `implement parser #3`·`example-repo #246`은 할 일 번호다 — 규칙 `todo`), 필수 단계(`required`)가 다 있음, 마지막 작업 긱 커밋이 `done` | `steps`·`pause`·`title`·`todo` |
+| 2 | 단계 커밋이 순서대로 다 있음 — 흐름 커밋(HEAD에서 첫째 부모 줄로 제 `req`까지 — 제목 `<흐름> req:`이면서 제 기록 폴더의 `requirements.md`를 건드린 커밋, guard와 같은 판정)마다 제목이 사슬 안(`title`)이고 앞 단계(`needs`)·한 번만(`once`)·멈춤(`pause`)을 지킴, 빈 단계(`empty`)는 빈 커밋, 할 일 단계(`todo`)는 `#N`(명시적인 다른 저장소 번호 `owner/repo#3`·`example-repo#3`·`PR #246`·`issue #5`는 할 일 번호가 아니고, 그 밖의 낱말 뒤 `implement parser #3`·`example-repo #246`은 할 일 번호다 — 규칙 `todo`), 필수 단계(`required`)가 다 있음, 마지막 작업 긱 커밋이 `done`. 흐름 안의 병합 커밋(부모 둘 이상, 단계 없음)은 사슬 밖으로 세지 않고, 다른 부모 쪽에서 들어온 커밋(첫째 부모에 없는 것)이 이 브랜치 밖의 가지(로컬 가지·원격 가지)에 다 있는지만 본다 — 어느 다른 가지에도 없는 커밋이 있으면 막는다 | `steps`·`pause`·`title`·`todo` |
 | 3 | 할 일마다 시험이 구현보다 먼저 — `plan.md` `## 할 일`(`- [x] N. …`)이 모두 `[x]`, 할 일마다 `run: #N`, `TDD 예외`가 아니면 첫 `test: #N`이 첫 `run: #N`보다 앞, 할 일에 없는 번호의 커밋 없음 | `plan_todos` |
 | 5 | 요구 번호(`requirements.md` `## 요구`의 R1…)가 `plan.md`나 `retro.md`에서 모두 가리켜짐 | `requirements_refs` |
 | 6 | 작업 경로가 깨끗함(`git status --porcelain --untracked-files=all`이 빔) | |

@@ -2693,6 +2693,34 @@ class SizeTurnTest(unittest.TestCase):
         self.assertEqual(got["turn"], "work")
 
 
+class UnreachedTurnTest(unittest.TestCase):
+    """계정 어긋남(stale)인데 긱 기기에 닿지 못해 reauth·pause 가 밀렸으면(unreached) 리드 차례가 아니라 none 에 까닭
+    unreached(턴을 막지 않고 알리기만). 표시는 그 기기의 사실(facts.json 의 at)이 그 뒤에 새로 쓰이면 죽는다."""
+
+    def test_stale_and_unreached_is_none_with_a_note(self):
+        stop, r = stop_module(), rules()
+        view = {"steps": [{"sha": "1" * 40, "step": "req"}], "work": "busy", "review": "absent", "stale": True}
+        got = stop.judge(r, view)
+        self.assertEqual((got["turn"], got["reason"]), ("lead", "reauth"))
+        got = stop.judge(r, dict(view, unreached=True))
+        self.assertEqual((got["turn"], got["reason"]), ("none", "unreached"))
+        text = stop.action_text(r, got, "f1", None, {"command": "pause", "machine": "m1"})
+        self.assertIn("coding-job pause f1", text)
+        self.assertIn("m1", text)
+        # stale 이 아니면 표시만으로는 바뀌지 않는다
+        got = stop.judge(r, dict(view, stale=False, unreached=True))
+        self.assertNotEqual(got["reason"], "unreached")
+
+    def test_mark_dies_when_the_machine_is_seen_again(self):
+        stop = stop_module()
+        mark = {"time": 100.0, "command": "reauth", "machine": "m1"}
+        self.assertEqual(stop.held_back({"unreached": mark}, None), mark)
+        self.assertEqual(stop.held_back({"unreached": mark}, 99.0), mark)
+        self.assertIsNone(stop.held_back({"unreached": mark}, 101.0))
+        self.assertIsNone(stop.held_back({}, None))
+        self.assertIsNone(stop.held_back({"unreached": {"time": "x"}}, None))
+
+
 class ProbeTest(Base):
     """probe — 긱이 있는 기기에서 긱 쪽 사실만 모아 낸다(리드 쪽 기록·마더 지문은 보지 않는다). 다른 기기의 긱은 coding-job 이
     접두 너머로 부르고, 받은 것을 리드 쪽 긱 기록 자리의 facts.json 에 둔다 — turns 는 그 기록으로 그 긱의 차례를 가린다."""

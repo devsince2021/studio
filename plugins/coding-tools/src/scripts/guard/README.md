@@ -122,7 +122,7 @@ python3 plugins/coding-tools/src/scripts/guard/main.py <명령> …
 
 ### `lead-stop --rules <파일>` (리드 Stop)
 
-이 리드 작업 경로가 연 긱(`git worktree list`에서 `<리드 작업 경로>-gig-<흐름>`이고 브랜치 `gig/<리드>/<흐름>`)마다 차례(`turns`)를 셈해 리드 차례가 하나라도 있으면 막는다. 세 번 풀어 주기는 긱과 같다(역할 `lead`).
+이 리드 작업 경로가 연 긱(`git worktree list`에서 `<리드 작업 경로>-gig-<흐름>`이고 브랜치 `gig/<리드>/<흐름>`)마다 차례(`turns`)를 셈해 리드 차례가 하나라도 있으면 막는다. 세 번 풀어 주기는 긱과 같다(역할 `lead`). 막을 것이 없고 밀린 흐름(`reason` `unreached`)만 있으면 종료 0 과 stdout `{"systemMessage": "[coding-tools guard] …"}` 한 줄로 알리기만 한다(`stop.lead_check` — 막는 까닭과 알릴 글).
 
 ## 명령 규칙 (옮김)
 
@@ -139,7 +139,7 @@ python3 plugins/coding-tools/src/scripts/guard/main.py <명령> …
 판정은 `libs/stop.py`의 `judge` 한 벌(git·파일을 보지 않는 몸통)이다 — `turns`·리드 턴 끝 훅·`coding-job status`·지켜보기(`reason`·`prompt`를 그대로 옮긴다)·긱 멈춤 훅(`gig_block`, 그 긱을 '턴을 끝내는 중'으로)이 모두 이것을 탄다. 결과의 `reason`은 할 일의 `lead_actions` 열쇠, `prompt`는 확인 창에 걸린 역할. **판정 순서**(앞이 이긴다):
 
 1. **내려 둠**(아래) → `none`.
-2. **옛 토큰**(아래) → 리드(`reauth`).
+2. **옛 토큰**(아래) → 리드(`reauth`). 단 긱 기기에 닿지 못해 `reauth`·`pause`가 밀렸으면(아래) `none`(`unreached`).
 3. **확인 창**(`waiting`) → 그 긱 차례(`prompt`) — 답 안 한 물음도 창 뒤에 쌓인다(지켜보기가 창 알림에 싣는다). 리드 턴 끝 훅은 붙잡지 않는다. 긱 멈춤 판정에서는 보지 않는다(다른 긱의 창이 턴을 끝내는 긱을 제 몫에서 풀어 주지 않는다).
 4. **리베이스 중**(아래) → 흐름이 건 것이고 작업 긱이 일하면 긱(`rebase-work`), 아니면 리드(`rebase-stuck`).
 5. **답 안 한 물음**(가장 새로 들은 것이 `ask`, 바탕 올리기 기록은 건너뜀) → 리드: `ask`(작업 긱에게), 설계 검토 중(`plan-review-ask` 뒤)이면 `ask-review`(`--to review`), 받을 긱이 없으면 `down`(`coding-job resume`)·`review-gone`(`coding-job review`). 리드의 다음 단계가 남았으면(긱이 쉰다고 볼 때의 6) 할 일 글에 `— 답한 뒤 리드 몫: …`을 붙인다. **답한 물음은 없는 것처럼** 6으로.
@@ -178,6 +178,8 @@ pass 무효 판정은 coding-tools 공용 `src/scripts/libs/codetree.py` 한 벌
 **내려 둠**: 리드 쪽 긱 기록 `record.json`에 `paused` 칸이 있고(`coding-job pause`가 남긴다) 작업·리뷰 긱이 둘 다 없으면 마지막 단계와 상관없이 리드 차례가 아니다(`turn` `none`, 결과 `paused: true`, 할 일 `lead_actions.paused` — `coding-job resume <흐름>`). 자원 비움 시간처럼 일부러 세운 흐름을 리드 턴 끝 훅이 되돌리지 않게. 표시 없이 긱이 없으면 위 표 그대로(리드 차례). 단 마지막 단계가 `check`이고 흐름이 직접 돌린 검증 기록이 **pause 뒤에도 리드가 기다리는 것**이면 내려 둠이 가리지 않는다 — 도는 중은 검증 기다림(`verify`), 끝은 리드 차례(`verify-*`), 물음·내려감은 보지 않는다(pause 중 check — 검증은 긱이 필요 없다, 0.4.14). 기다리는 것: pause 를 건 뒤에 띄운 검증(기록의 `started` > pause 시각)·pause 를 걸 때 돌던 검증(아직 도는 중이거나 `ended` > pause 시각). pause 전에 이미 끝난 검증(`ended` < pause 시각)·`dead`인데 pause 전에 띄운 것(언제 죽었는지 모른다)은 내려 둠 그대로(0.4.14 의 되돌림을 고침 — 버려 둔 흐름이 며칠 전 검증 통과로 되살아나 리드 턴 끝 훅이 붙잡았다). pause 시각은 긱 기록 `paused.time`(유닉스 초, 없으면 `paused.at` 글), 둘 다 없는 옛 기록은 'pause 전에 끝난 것'으로 본다(되살아나지 않는 쪽). 기록 없음(밖에 맡긴 길)은 내려 둠 그대로.
 
 그 위에 **옛 토큰**: 떠 있는 긱의 토큰 지문(리드 쪽 긱 기록 `record.json`의 `gigs.<역할>.fingerprint`)이 마더 세션의 지금 토큰 지문과 다르면 마지막 단계와 상관없이 리드 차례이고 할 일은 `lead_actions.reauth`(`coding-job reauth <흐름>`). 결과의 `stale_token`에 그 역할들. 마더 세션 찾기는 `libs/mother.py`(gig 의 계정 찾기와 같은 약속을 이 패키지 안에 따로 — 조상 프로세스에서 같은 홈의 claude 프로세스, 이 프로세스의 환경이 먼저). 지금 지문을 모르면 보지 않는다.
+
+**밀림**(옛 토큰 안에서): 다른 기기 흐름이고 리드 쪽 긱 기록에 `unreached`(coding-job 의 `reauth`·`pause`가 그 기기에 닿지 못해 남긴 것 — `time`·`machine`·`command`)가 있으며, 그 기기의 사실 기록(`facts.json`의 `at`)이 없거나 그 시각 이하면 `turn` `none`·`reason` `unreached`·할 일 `lead_actions.unreached`(밀린 명령과 기기가 돌아오면 부를 명령), 결과 `unreached`에 그 표시. 사실 기록이 그 뒤에 새로 쓰였으면(기기가 돌아옴) 표시는 죽고 다시 `reauth`. guard 는 그 기기에 닿지 않고 시각만 견준다(`stop.held_back`).
 
 ### `whoami --rules <파일> --cwd <자리>` (읽기 — 이 세션이 긱인가)
 

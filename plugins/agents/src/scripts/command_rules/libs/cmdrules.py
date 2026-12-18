@@ -6,6 +6,9 @@
 막고 cd 없이 전체 경로를 쓰게 한다). 둘 다 Claude Code 가 확인 창을 띄워 세션이 멈추는 꼴이라 내용이 프로젝트마다 다르지 않다.
 셋째 내장 판정 subagent-model(subagent_model: Bash 가 아니라 하위 에이전트 부름 Agent·Task 의 model — 없거나 빈 글이면 막고, fable 은
 세팅 agents.command-rules.allow_fable 이 true 일 때만 지나간다)도 설정 없이 늘 건다.
+넷째 내장 판정 secret-read(secret_read·secret_tool: 비밀 파일 — studio.local.json·tokens.json·.env·.env.<무엇>, 본보기
+.env.example 등은 뺀다 — 을 값 그대로 내는 셸 읽기·인터프리터 코드, secret-view 로 파이프되지 않은 vault kv get·vault read secret/…·
+Vault HTTP GET, Read 도구와 Grep 도구의 내용 꼴 읽기를 막고, 값 없이 키 이름과 꼴만 보는 secret-view 줄을 준다)도 설정 없이 늘 건다.
 - deny: 명령 자리의 이름(`names` — 바탕 이름)과 인자 꼴(`args` — 인자를 빈칸 하나로 이은 글에 찾는 정규식, 없으면 아무 인자나)이
   맞으면 막는다. `sub`(하위 명령 낱말 목록)를 두면 하위 명령이 그 하나일 때만 — git 은 값을 받는 전역 옵션(`-C <자리>`·`-c k=v`·
   `--git-dir` 등)과 다른 앞 옵션을 건너뛴 첫 낱말, 다른 이름은 `-`로 시작하지 않는 첫 낱말 — 이고 `args`는 그 뒤 낱말에 찾는다.
@@ -590,6 +593,202 @@ def fable_allowed(cwd):
     if not isinstance(found, bool):
         return False, ["%s.%s 는 true·false 다(지금 %r) — 꺼짐으로 본다" % (settings.WHERE, settings.ALLOW_FABLE, found)]
     return found, []
+
+
+# ── 내장 판정 secret-read(설정 없이 늘 건다 — 비밀 파일·Vault 비밀을 셸·도구로 통째로 읽기) ──
+# 규칙: 비밀을 담은 파일(스튜디오 세팅 파일·토큰 풀·.env)과 Vault 의 비밀은 원문을 찍지 않는다 — 찍은 값은 대화 기록에 남는다(가릴
+# 칸을 손으로 고르다 샌 일). 대신 같은 패키지의 secret-view 로 키 이름과 꼴만 본다(막는 글이 그 줄을 그대로 준다). 파일 이름은 이
+# 플러그인이 아는 비밀 파일과 어디에나 있는 .env 뿐이라 코드에 둔다 — 프로젝트마다 더 막을 파일은 settings-deny(permissions.deny 의
+# Read(…))로 더한다. 쓰기(Edit·Write·`vault kv put`)·이름만 보기(ls·stat·grep -l)·불러 쓰기(source)는 막지 않는다.
+SECRET_READ = "secret-read"
+SECRET_FILES = ("studio.local.json", "tokens.json")
+ENV_SAFE = ("example", "sample", "template")  # .env.<이것> 은 값 없는 본보기 — 둔다
+SECRET_HINTS = ("studio.local.json", "tokens.json", ".env", "vault", "v1/secret")  # 빠른 거름 — 이 글이 없으면 풀지 않는다
+DIGESTS = {"wc", "cmp", "md5", "md5sum", "shasum", "sha1sum", "sha256sum", "cksum"}  # 읽어도 값을 내지 않는다
+SECRET_TAKES = {"cut": {"-d", "-f", "-c", "-b"}, "fold": {"-w"}, "column": {"-s", "-t", "-c"}, "pr": {"-l", "-w"}}
+GREP_QUIET = {"-l", "-L", "-c", "-q", "--files-with-matches", "--files-without-match", "--count", "--quiet", "--silent",
+              "--files"}
+CODE_SECRET = re.compile(r"(?<![\w.\-/])(?:[\w.\-]*/)?(studio\.local\.json|tokens\.json|\.env(?:\.[\w.\-]+)?)(?![\w\-])")
+VAULT_PATH = re.compile(r"^/?secret/")
+CURL_SECRET = re.compile(r"/v1/secret/(?!metadata/)")
+CURL_SEND = {"-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "--data-ascii", "-F", "--form",
+             "--form-string", "--json", "-T", "--upload-file", "-I", "--head"}
+WGET_SEND = {"--post-data", "--post-file", "--body-data", "--body-file", "--spider"}
+
+
+def secret_name(path):
+    """이 경로(낱말)의 마지막 이름이 비밀 파일인가 — studio.local.json·tokens.json·.env·.env.<무엇>(.env.example·.sample·.template 빼고)."""
+    name = os.path.basename(str(path).rstrip("/"))
+    if name in SECRET_FILES or name == ".env":
+        return True
+    return name.startswith(".env.") and name[len(".env."):].lower() not in ENV_SAFE
+
+
+def viewer():
+    """secret-view 를 부르는 줄의 앞머리(이 패키지 입구의 절대 경로)."""
+    return "python3 %s secret-view" % shlex.quote(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                                 "main.py"))
+
+
+def secret_view_call(argv):
+    """이 명령이 secret-view 부름인가 — command_rules 입구(main.py) 바로 뒤 낱말이 secret-view."""
+    for at, word in enumerate(argv[:-1]):
+        if word.endswith("main.py") and os.path.basename(os.path.dirname(word)) == "command_rules" \
+                and argv[at + 1] == "secret-view":
+            return True
+    return False
+
+
+def _piped_to_viewer(cmds, at):
+    """cmds[at] 의 출력이 같은 파이프라인 뒤쪽에서 secret-view 로 들어가는가."""
+    for cmd in cmds[at + 1:]:
+        if not cmd.get("piped"):
+            return False
+        if secret_view_call(cmd["argv"]):
+            return True
+    return False
+
+
+def _secret_words(shell, cmd):
+    """값을 그대로 내는 읽기의 파일 낱말들 — 출력 명령의 파일 인자, 식이 먼저인 명령(grep·sed·awk·jq)의 식 뒤 인자(grep -l·-c·-q 와
+    sed -i 는 빼고), dd if=, 그런 명령의 `<`."""
+    argv = cmd["argv"]
+    if not argv:
+        return []
+    head, args = os.path.basename(argv[0]), argv[1:]
+    out = []
+    if head in (READ_ALL - DIGESTS) or head in SECRET_TAKES or head in ("paste", "rev"):
+        out += shell._positionals(args, READ_TAKES.get(head) or SECRET_TAKES.get(head, ()))
+    elif head in PATTERN_FIRST:
+        short = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--") and len(a) > 1)
+        if head in ("grep", "egrep", "fgrep", "rg", "ag") and (any(a in GREP_QUIET for a in args)
+                                                              or any(c in short for c in "lLcq")):
+            return []
+        if head == "sed" and ("i" in short or any(a.startswith("--in-place") for a in args)):
+            return []
+        flags, takes = PATTERN_FIRST[head]
+        pos = shell._positionals(args, takes)
+        given = any(a.split("=", 1)[0] in flags or any(len(f) == 2 and a.startswith(f) and not a.startswith("--")
+                                                       for f in flags) for a in args)
+        out += pos if given else pos[1:]
+    elif head == "dd":
+        out += [a[3:] for a in args if a.startswith("if=")]
+    else:
+        return []
+    return out + [t for op, t in cmd["redirects"] if op in ("<", "<>")]
+
+
+def _secret_file(shell, cmd):
+    """이 명령이 값을 그대로 내며 읽는 비밀 파일(보일 낱말) 또는 None. 글롭은 펼친 것도 본다."""
+    for word in _secret_words(shell, cmd):
+        if secret_name(word):
+            return word
+        for path in _target_paths(shell, cmd, word):
+            if secret_name(path):
+                return path
+    return None
+
+
+def _code_secret(code):
+    """인터프리터 코드 글에 나온 비밀 파일 이름 또는 None."""
+    for match in CODE_SECRET.finditer(code or ""):
+        if secret_name(match.group(1)):
+            return match.group(0)
+    return None
+
+
+def _vault_read(argv):
+    """비밀 값을 그대로 찍는 vault 부름이면 (보일 명령, Vault 경로), 아니면 None — `vault kv get`(어느 mount 든)과
+    `vault read secret/…`. put·patch·list·metadata 는 둔다."""
+    words = [w for w in argv[1:] if not w.startswith("-")]
+    if words[:2] == ["kv", "get"]:
+        return "vault kv get", (words[2] if len(words) > 2 else "<경로>")
+    if words[:1] == ["read"] and len(words) > 1 and VAULT_PATH.match(words[1]):
+        return "vault read", words[1]
+    return None
+
+
+def _curl_read(shell, argv):
+    """Vault HTTP API 로 비밀(/v1/secret/…, metadata 빼고)을 GET 으로 읽는 curl·wget 이면 그 주소, 아니면 None."""
+    head, args = os.path.basename(argv[0]), argv[1:]
+    url = next((a for a in args if CURL_SECRET.search(a)), None)
+    if url is None:
+        return None
+    if head == "curl":
+        method = shell._option(args, ("-X", "--request"))
+        if method is not None and method.upper() != "GET":
+            return None
+        if any(a.split("=", 1)[0] in CURL_SEND for a in args) and not any(a in ("-G", "--get") for a in args):
+            return None
+        return url
+    if head == "wget":
+        method = shell._option(args, ("--method",))
+        if (method is not None and method.upper() != "GET") or any(a.split("=", 1)[0] in WGET_SEND for a in args):
+            return None
+        return url
+    return None
+
+
+def secret_read(command, cwd):
+    """비밀 파일·Vault 비밀을 값 그대로 읽는 명령이면 막을 까닭 한 줄(secret-view 로 볼 정확한 줄과 함께), 아니면 None.
+    비밀 이름·vault·/v1/secret 글이 없으면 풀지 않는다. ssh 너머도 본다. 읽지 못한 명령·디스크 스크립트 파일 본문은 지나간다.
+    secret-view 로 파이프한 vault·curl 과 secret-view 에 준 경로, echo·문서 안 글자로서의 경로는 둔다."""
+    if not any(hint in command for hint in SECRET_HINTS):
+        return None
+    from command_rules.libs import shell
+    try:
+        cmds = _with_remote(shell, shell.parse(command, cwd, wide=True), None, 0)
+    except shell.Unreadable:
+        return None
+    for at, cmd in enumerate(cmds):
+        argv = cmd["argv"]
+        if cmd.get("in_file") or secret_view_call(argv):
+            continue
+        found = _secret_file(shell, cmd)
+        if found:
+            return ("명령 규칙(내장) %s: `%s` 가 비밀 파일 `%s` 의 값을 그대로 낸다 — 찍은 값은 대화 기록에 남는다. 값 대신 키 이름과 "
+                    "꼴만 본다: `%s %s`" % (SECRET_READ, _show(argv or [w for _, w in cmd["redirects"]]), found,
+                                            viewer(), shlex.quote(found)))
+        found = _code_secret(cmd.get("code"))
+        if found:
+            return ("명령 규칙(내장) %s: `%s` 의 코드가 비밀 파일 `%s` 를 연다 — 찍은 값은 대화 기록에 남는다. 값 대신 키 이름과 "
+                    "꼴만 본다: `%s %s`" % (SECRET_READ, _show(argv), found, viewer(), shlex.quote(found)))
+        if not argv or _piped_to_viewer(cmds, at):
+            continue
+        head = os.path.basename(argv[0])
+        vault = _vault_read(argv) if head == "vault" else None
+        if vault:
+            return ("명령 규칙(내장) %s: `%s` 는 Vault 비밀 값을 그대로 찍는다 — 찍은 값은 대화 기록에 남는다. 값 대신 키 이름과 꼴만 "
+                    "본다: `vault kv get -format=json %s | %s -`" % (SECRET_READ, vault[0], vault[1], viewer()))
+        url = _curl_read(shell, argv) if head in ("curl", "wget") else None
+        if url:
+            return ("명령 규칙(내장) %s: `%s` 가 Vault 비밀(%s)을 그대로 읽는다 — 찍은 값은 대화 기록에 남는다. 값 대신 키 이름과 꼴만 "
+                    "본다: `<그 명령> | %s -`" % (SECRET_READ, head, url, viewer()))
+    return None
+
+
+def secret_tool(tool, tool_input):
+    """Read·Grep 도구가 비밀 파일의 값을 낼 때 막을 까닭 한 줄 또는 None — Read 는 file_path 가 비밀 파일이면, Grep 은 내용을 내는
+    꼴(output_mode content)에서 path 가 비밀 파일이거나 glob 이 비밀 이름을 고를 때. 이름·수만 내는 Grep 은 둔다."""
+    if not isinstance(tool_input, dict):
+        return None
+    if tool == "Read":
+        path = tool_input.get("file_path")
+        if isinstance(path, str) and secret_name(path):
+            return ("명령 규칙(내장) %s: Read 가 비밀 파일 `%s` 의 값을 그대로 낸다 — 읽은 값은 대화 기록에 남는다. 값 대신 키 이름과 "
+                    "꼴만 본다: `%s %s`" % (SECRET_READ, path, viewer(), shlex.quote(path)))
+        return None
+    if tool == "Grep" and tool_input.get("output_mode") == "content":
+        path, pattern = tool_input.get("path"), tool_input.get("glob")
+        hit = path if isinstance(path, str) and secret_name(path) else None
+        if hit is None and isinstance(pattern, str) and any(w in pattern for w in ("env", "studio", "tokens")):
+            hit = next((n for n in SECRET_FILES + (".env", ".env.local") if fnmatch.fnmatchcase(n, os.path.basename(pattern))),
+                       None)
+        if hit:
+            return ("명령 규칙(내장) %s: Grep(output_mode content)이 비밀 파일 `%s` 의 줄을 그대로 낸다 — 값은 대화 기록에 남는다. "
+                    "어느 파일에 있는지만 보려면 output_mode files_with_matches, 키 이름과 꼴은 `%s <파일>`"
+                    % (SECRET_READ, hit, viewer()))
+    return None
 
 
 def ssh_remote(argv):

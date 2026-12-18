@@ -16,7 +16,7 @@ import subprocess
 import tempfile
 
 from libs import codetree, records, reusenever
-from libs.at import LOCAL, At
+from libs.at import LOCAL, At, Unreached, cut, unreached
 from libs.errors import Stop
 from libs import paths
 from libs.git import git
@@ -54,11 +54,12 @@ KIT_LIST = os.path.join(".claude-plugin", "marketplace.json")
 KIT_TOOLS = os.path.join("plugins", "coding-tools")  # 모음 안 이 플러그인 자리를 지금 기기에서 못 가릴 때
 
 
-def reach(machine, branch=None, cwd=None):
+def reach(machine, branch=None, cwd=None, timeout=None):
     """세션 환경의 닿는 법 명령을 부른다: `<명령 줄> <기기> [--branch <가지>]` → JSON(machine·local·exec_prefix·root·
     marketplace·prepared). 이 플러그인은 그 명령이 누구 것인지·안에서 무엇을 하는지 모른다(입출력 꼴만 안다). 환경 변수가
-    없으면 멈춘다(NO_REACH). 실패하면 그 명령이 낸 글로 멈춘다."""
-    return _reach([machine] + (["--branch", branch] if branch else []), "%s 기기에 닿지" % machine, cwd)
+    없으면 멈춘다(NO_REACH). 실패하면 그 명령이 낸 글로 멈춘다 — 그 글이 도달 실패(연결 시간 초과·거부 등, libs.at.unreached)면
+    Unreached. timeout(초): 넘으면 그 명령(과 자식)을 끊고 Unreached(그 기기에 닿지 못한 것으로 본다)."""
+    return _reach([machine] + (["--branch", branch] if branch else []), "%s 기기에 닿지" % machine, cwd, timeout)
 
 
 def pick(branch=None, need=(), cwd=None):
@@ -70,18 +71,30 @@ def pick(branch=None, need=(), cwd=None):
     return _reach(tail + (["--branch", branch] if branch else []), "기기를 고르지", cwd)
 
 
-def _reach(tail, what, cwd):
+def _reach(tail, what, cwd, timeout=None):
     line = os.environ.get(REACH_ENV)
     if not line:
         raise Stop(NO_REACH)
     argv = shlex.split(line) + tail
     try:
-        done = subprocess.run(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        # 새 세션 — 한계를 넘으면 그 명령이 띄운 것(ssh 등)까지 묶음째 끊는다
+        proc = subprocess.Popen(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                                start_new_session=True)
     except OSError as error:
         raise Stop("닿는 법 명령(%s)을 부르지 못했다: %s" % (REACH_ENV, error))
-    if done.returncode != 0:
-        raise Stop("닿는 법 명령이 %s 못했다(종료 코드 %d): %s"
-                   % (what, done.returncode, (done.stderr.strip() or done.stdout.strip())[:600]))
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        cut(proc)  # 묶음째 끊고 거둔다(libs.at — 다른 기기 명령의 시간 한계와 같은 길)
+        raise Unreached("닿는 법 명령이 %s 못했다(%g초 안에 끝나지 않았다)" % (what, timeout))
+    except BaseException:
+        cut(proc)
+        raise
+    if proc.returncode != 0:
+        said = (err.strip() or out.strip())[:600]
+        text = "닿는 법 명령이 %s 못했다(종료 코드 %d): %s" % (what, proc.returncode, said)
+        raise Unreached(text) if unreached(said) else Stop(text)
+    done = subprocess.CompletedProcess(argv, proc.returncode, out, err)
     try:
         got = json.loads(done.stdout)
         if not isinstance(got.get("exec_prefix"), list) or not got.get("root") or not got.get("machine"):

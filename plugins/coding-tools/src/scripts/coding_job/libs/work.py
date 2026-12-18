@@ -11,7 +11,7 @@ import time
 
 from coding_job.libs import changes, design, narrow as narrowing, packages, place, requirements, reuse, rewrites, watch
 from libs import bundle, codetree, flowlog, records, sock, tuning, verifyrec
-from libs.at import LOCAL
+from libs.at import LOCAL, Unreached
 from libs.errors import Stop
 
 PACKAGE_DIR = place.PACKAGE_DIR
@@ -178,14 +178,15 @@ def lead_seen(root, lead):
 REACHED = {}  # 이 명령 안에서 물은 닿는 법(기기 → 결과) — 명령이 끝나면 버린다(어디에도 적지 않는다)
 
 
-def attach(fl, record, branch=None):
+def attach(fl, record, branch=None, timeout=None):
     """긱 기록에 기기 칸이 있으면(다른 기기의 긱) 세션 환경의 닿는 법 명령에 물어 그 기기의 자리·실행 앞머리를 fl 에 건다.
-    branch 를 주면 그 가지(리드 브랜치)를 그 기기로 다시 보내게 한다. 기기 칸이 없으면(이 기능 전에 연 흐름도) 같은 기기."""
+    branch 를 주면 그 가지(리드 브랜치)를 그 기기로 다시 보내게 한다. 기기 칸이 없으면(이 기능 전에 연 흐름도) 같은 기기.
+    timeout(초): 닿는 법 명령의 한계(넘으면 Unreached — place.reach)."""
     machine = (record or {}).get("machine")
     if not machine:
         return fl
     if branch or machine not in REACHED:
-        REACHED[machine] = reached(place.reach(machine, branch, cwd=fl.lead_worktree))
+        REACHED[machine] = reached(place.reach(machine, branch, cwd=fl.lead_worktree, timeout=timeout))
     return fl.far(machine, REACHED[machine])
 
 
@@ -201,6 +202,56 @@ def _lead_flow(name, lead):
     lead_seen(fl.lead_worktree, fl.lead)
     attach(fl, fl.record())
     return fl
+
+
+UNREACHED_LINE = ("긱 기기(%s)에 닿지 못해 `coding-job %s %s` 가 밀렸다 — 리드 턴 끝을 막지 않고 흐름 기록(unreached)에 남겼다. "
+                  "기기가 돌아오면(지켜보기·status 가 다시 닿으면 턴 끝 훅이 다시 요구한다) `coding-job %s %s`")
+
+
+def _reaching(name, lead, command, body):
+    """긱 기기에 닿아야 하는 리드 명령(reauth·pause)의 감싸개 — 흐름을 찾아 다른 기기면 짧은 한계
+    (CODING_TOOLS_CODING_JOB_REACH_SECONDS)로 닿는 법을 묻고 그 기기에 닿는지 본 뒤 body(fl)를 부른다. 그 기기에 닿지 못하면
+    (Unreached — 한계 넘음·연결 시간 초과·거부 등, 몸통 도중도) 흐름 기록에 밀린 명령(unreached)을 남기고 알림 한 줄과 함께
+    멈춘다(결과 unreached: true) — guard 가 그 표시를 보고 계정 어긋남으로 리드 턴 끝을 막지 않는다(그 기기의 사실이 그 뒤에
+    새로 쓰이면 다시 막는다). 닿지 못함이 아닌 실패와 성공은 앞서 남은 표시를 걷는다(그 실패는 리드가 봐야 한다)."""
+    fl = place.find_flow(name, lead)
+    lead_seen(fl.lead_worktree, fl.lead)
+    record = fl.record()
+    machine = (record or {}).get("machine")
+    limit = tuning.seconds("CODING_TOOLS_CODING_JOB_REACH_SECONDS")
+    try:
+        attach(fl, record, timeout=limit)
+        fl.at.need_reach(limit)
+        got = body(fl)
+    except Unreached as error:
+        if not machine:
+            raise
+        raise _unreached(fl, machine, command, error)
+    except Stop:
+        _reached_again(fl)
+        raise
+    _reached_again(fl)
+    return got
+
+
+def _unreached(fl, machine, command, error):
+    """닿지 못한 명령을 흐름 기록에 남기고(unreached — at·time·machine·command·error) 알린 뒤 던질 Stop."""
+    record = fl.record()
+    if record is not None:
+        record["unreached"] = {"at": _now(), "time": time.time(), "machine": machine, "command": command,
+                               "error": str(error)[:300]}
+        fl.save(record)
+    text = UNREACHED_LINE % (machine, command, fl.name, command, fl.name)
+    notice(text)
+    return Stop("%s — %s" % (error, text), result={"flow": fl.name, "unreached": True, "machine": machine,
+                                                   "command": command})
+
+
+def _reached_again(fl):
+    """앞서 남은 밀린 명령 표시(unreached)를 걷는다 — 이번에는 그 기기에 닿았거나 닿지 못함이 아닌 까닭으로 끝났다."""
+    record = fl.record()
+    if record is not None and record.pop("unreached", None) is not None:
+        fl.save(record)
 
 
 def keep_watch(fl, waiting=False):
@@ -1158,8 +1209,12 @@ def pause(name, lead, wait=None):
     """긱(작업·리뷰)이 쉬면 곱게 내리고(gig stop — SIGTERM 하나) 탭을 닫는다. 작업 경로·브랜치·기록·세션은 그대로 두고, 긱 기록에
     pause 로 내렸다는 표시(paused)를 남긴다 — guard 가 그 흐름을 리드 차례로 되돌리지 않고 status 가 resume 을 가리킨다.
     일하는 중이면 기본은 멈춤, --wait [초] 면 쉴 때까지. 이미 내려가 있으면 그 사실만 돌려준다(오류 아님, 기록도 그대로).
-    커밋 안 된 변경은 지우지 않고 notices 로 알린다. 프로젝트 쪽 정리(빌드 데몬·컨테이너)는 하지 않는다(경계 8)."""
-    fl = _lead_flow(name, lead)
+    커밋 안 된 변경은 지우지 않고 notices 로 알린다. 프로젝트 쪽 정리(빌드 데몬·컨테이너)는 하지 않는다(경계 8).
+    긱 기기에 닿지 못하면 밀린 명령으로 남기고 멈춘다(_reaching)."""
+    return _reaching(name, lead, "pause", lambda fl: _pause(fl, name, wait))
+
+
+def _pause(fl, name, wait):
     record = fl.need_record()
     t = turn(fl)
     entry = (record.get("gigs") or {}).get("work") or {}
@@ -2585,8 +2640,9 @@ REAUTH_LINE = ("[{lead} → {gig}] 토큰을 갈아 끼워 같은 대화로 다�
 def reauth(name, lead, wait=False, now=False):
     """떠 있는 긱(작업·리뷰)을 내리고 마더 세션의 지금 토큰으로 **같은 세션 id** 의 대화를 이어 띄운다(claude --resume).
     작업 경로는 건드리지 않는다. 일하는 중이면 기본은 멈춤, wait 면 쉴 때까지 기다림, now 면 바로 내림(토큰이 막혀 턴이 안
-    끝날 때). 세션 id 는 긱 기록 → 홈의 세션 등록 차례로 찾고, 그 대화 기록이 없으면 내리기 전에 멈춘다(새 대화로 바꾸지 않는다)."""
-    return {"flow": name, "gigs": _reauth(_lead_flow(name, lead), ("work", "review"), wait, now)}
+    끝날 때). 세션 id 는 긱 기록 → 홈의 세션 등록 차례로 찾고, 그 대화 기록이 없으면 내리기 전에 멈춘다(새 대화로 바꾸지 않는다).
+    긱 기기에 닿지 못하면 밀린 명령으로 남기고 멈춘다(_reaching)."""
+    return {"flow": name, "gigs": _reaching(name, lead, "reauth", lambda fl: _reauth(fl, ("work", "review"), wait, now))}
 
 
 def reauth_all(lead):
@@ -2594,7 +2650,8 @@ def reauth_all(lead):
     길) 같은 대화로 다시 띄운다. 어긋났으면 기다리지 않는 까닭: 리드의 계정이 바뀌었다는 것은 리드가 옛 토큰을 떠났다는 것이고
     (토큰 정책이 옮겼다 — 대개 한도·문턱), 같은 옛 토큰의 긱은 한도 대기 화면에서 쉼으로 잡히지 않아 기다림이 끝나지 않거나 곧
     못 한다. 이어 띄움은 같은 세션 id 의 대화라 잃는 것은 길어야 도는 중이던 한 턴이다. 리뷰 긱은 대상이 아니다(그때마다 새로 뜬다).
-    지문이 없는 옛 긱은 guard 가 어긋났다고 하지 않는다(모름). 하나가 실패해도 이어 간다."""
+    지문이 없는 옛 긱은 guard 가 어긋났다고 하지 않는다(모름). 하나가 실패해도 이어 간다. 긱 기기에 닿지 못한 흐름은 result
+    unreached(밀림 — 실패로 세지 않는다)."""
     _, root, _ = place.lead_context()
     lead_hooks_notice(root)
     found = packages.call("guard", "turns", rules=place.RULES, worktree=root)["coding_jobs"]
@@ -2612,10 +2669,12 @@ def reauth_all(lead):
         if "work" not in stale:
             continue
         try:
-            for got in _reauth(_lead_flow(t["flow"], t["lead"]), ("work",), False, True):
+            for got in _reaching(t["flow"], t["lead"], "reauth", lambda fl: _reauth(fl, ("work",), False, True)):
                 rows.append(dict(got, flow=t["flow"], result="relaunched", reason=None))
         except Stop as stop:
-            rows.append({"flow": t["flow"], "role": "work", "result": "failed", "reason": str(stop)})
+            # 긱 기기에 닿지 못함은 실패가 아니라 밀림(unreached — 흐름 기록에 남았다, 기기가 돌아오면 다시 요구된다)
+            result = "unreached" if (stop.result or {}).get("unreached") else "failed"
+            rows.append({"flow": t["flow"], "role": "work", "result": result, "reason": str(stop)})
     return {"lead_worktree": root, "gigs": rows}
 
 

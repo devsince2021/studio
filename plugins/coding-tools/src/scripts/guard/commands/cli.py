@@ -219,12 +219,17 @@ def lead_stop(args):
         cwd = payload.get("cwd") or os.getcwd()
         if flowrules.top(cwd) is None or flowrules.session_gig(rules, cwd)[0] is not None:
             return 0  # git 밖, 또는 긱 세션(시작한 자리나 cwd 가 긱 작업 경로 — 긱도 리드 홈이라 이 훅이 돈다)
-        reason = stop.lead_reason(rules, cwd)
+        reason, note = stop.lead_check(rules, cwd)
         if stop.released(cwd, "lead", reason, bool(payload.get("stop_hook_active"))):
             return 0
     except Exception as error:  # noqa: BLE001
         return _open_fail(error)
-    return _block(reason) if reason else 0
+    if reason:
+        return _block(reason)
+    if note:
+        # 막지 않는 알림(긱 기기에 닿지 못해 밀린 명령) — 턴은 끝나고 사람에게 한 줄 보인다
+        sys.stdout.write(json.dumps({"systemMessage": "%s %s" % (TAG, note)}, ensure_ascii=False) + "\n")
+    return 0
 
 
 def turns(args):

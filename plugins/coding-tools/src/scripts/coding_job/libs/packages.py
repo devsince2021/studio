@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 
+from libs.at import UNREACHED, Unreached, unreached
 from libs.errors import Stop
 
 PACKAGES_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -37,7 +38,10 @@ def call(package, command, *flags, **options):
                               stderr=subprocess.PIPE, universal_newlines=True)
     if done.returncode != 0:
         where = " (%s 기기)" % at.machine if far else ""
-        raise Stop((done.stderr.strip() or "%s %s 실패(종료 코드 %d)" % (package, command, done.returncode)) + where)
+        text = (done.stderr.strip() or "%s %s 실패(종료 코드 %d)" % (package, command, done.returncode)) + where
+        if far and done.returncode == UNREACHED and unreached(done.stderr):
+            raise Unreached(text)  # 앞머리(ssh)가 그 기기에 닿지 못했다 — 명령 오류와 가른다
+        raise Stop(text)
     try:
         return json.loads(done.stdout)
     except ValueError:
