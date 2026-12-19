@@ -6565,3 +6565,314 @@ class NarrowTest(FlowCase):
         self.until_review()
         self.conf([{"paths": [], "run": ["true"]}])  # 설정을 읽는 모든 명령이 멈춘다 — 열고 나서 바꾼다
         self.assertIn("verify.narrow", self.flow("narrow", cwd=self.gig, ok=False).stderr)
+
+
+class BatchTest(FlowCase):
+    """묶음 검증(쌓기, coding_job/libs/batch.py) — done 흐름들을 리드 머리 위에 차례로 쌓아 맨 위 트리를 한 번 검증하고 한 번에
+    합친다. 설정 verify.batch 가 없으면 batch 명령만 멈춘다. 검증 명령은 종료 코드만 내는 가짜(밖에 맡기는 길 — bad.txt 가 있으면
+    확인 명령이 실패한다)."""
+
+    CONFIRM = ["sh", "-c", "test ! -e bad.txt"]
+
+    def conf(self, batch={"size": 3}, **verify):
+        verify = dict({"submit": ["true"], "confirm": self.CONFIRM}, **verify)
+        if batch is not None:
+            verify["batch"] = batch
+        self.write(self.tmp, "settings.json", json.dumps({"terminal": "fake", "verify": verify}))
+
+    def setUp(self):
+        super().setUp()
+        self.conf()
+
+    def gig_of(self, name):
+        return self.lead + "-gig-" + name
+
+    def done_flow(self, name, files, early=None):
+        """흐름 name 을 열어 done 까지(작은 흐름 — 설계 검토 없이). files 는 구현 커밋의 코드 파일, early 는 시험 커밋에 함께 싣는
+        코드 파일."""
+        self.js("open", name, "--requirements", self.req, "--lead", "l1", "--size", "small")
+        gig = self.gig_of(name)
+        rec = os.path.join(".agents", "coding-jobs", "l1", name)
+
+        def commit(title, more):
+            for rel, text in more.items():
+                self.write(gig, rel, text)
+            git(gig, "add", "-A")
+            git(gig, "commit", "-q", "--allow-empty", "-m", title)
+
+        commit("%s plan: 설계" % name, {os.path.join(rec, "plan.md"): plan_text()})
+        commit("%s test: #1 시험" % name, dict(early or {}, **{"test_%s.py" % name.replace("-", "_"): "x = 1\n"}))
+        commit("%s run: #1 구현" % name, dict(files, **{os.path.join(rec, "plan.md"): plan_text("x")}))
+        commit("%s review: 지적 없음" % name, {os.path.join(rec, "reviewers/single.md"): "## 지적\n\n- 없음\n",
+                                            os.path.join(rec, "review.md"): "## 지적\n\n- 없음\n\n## 처리\n\n- 없음\n"})
+        commit("%s done: 끝" % name, {os.path.join(rec, "retro.md"): "## 요구 대조\n\n- R1 → 코드\n"})
+
+    def three(self):
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        self.done_flow("fc", {"c.txt": "c\n"})
+
+    def subjects(self, where, n=30):
+        return git(where, "log", "--format=%s", "-%d" % n).splitlines()
+
+    def test_three_stacked_pass_and_merge(self):
+        self.three()
+        got = self.js("batch", "open", "b1", "fa", "fb", "fc")
+        self.assertEqual([m["flow"] for m in got["members"]], ["fa", "fb", "fc"])
+        self.assertEqual(git(self.lead, "rev-parse", "batch/l1/b1~1"), got["members"][-1]["head"])
+        # 흐름 k 는 k-1 의 머리 위에 선다
+        self.assertEqual(git(self.gig_of("fb"), "merge-base", "HEAD", got["members"][0]["head"]), got["members"][0]["head"])
+        self.assertEqual(git(self.gig_of("fc"), "show", "HEAD:a.txt"), "a")
+        self.assertIn("b1", self.js("batch", "status")["batches"][0]["batch"])
+        stopped = self.flow("merge", "fb", ok=False)
+        self.assertIn("묶음 'b1' 의 구성원", stopped.stderr)
+        self.assertIn("batch drop b1 fb", stopped.stderr)
+        self.assertIn("구성원", self.flow("check", "fa", ok=False).stderr)
+        self.assertIn("batch check b1 부터", self.flow("batch", "pass", "b1", ok=False).stderr)
+        checked = self.js("batch", "check", "b1")
+        self.assertEqual([s["flow"] for s in checked["slots"]], ["fc"])
+        self.js("batch", "pass", "b1")
+        done = self.js("batch", "merge", "b1")
+        self.assertIn("fast-forward 합침", done["steps"])
+        self.assertEqual(sorted(done["flows"]), ["fa", "fb", "fc"])
+        subjects = self.subjects(self.lead)
+        for name in ("fa", "fb", "fc"):
+            self.assertIn("%s merge: main 에 합침" % name, subjects)
+            self.assertTrue(any(s.startswith("%s pass: 묶음 b1 통과" % name) for s in subjects), subjects)
+        self.assertIn("b1 merge: main 에 합침", subjects)
+        self.assertEqual(git(self.lead, "branch", "--list", "batch/*"), "")
+        states = self.js("state", "fa", "fb", "fc", "--lead", "l1")
+        self.assertEqual(set(s["state"] for s in states["flows"]), {"merged"}, states)
+        self.assertFalse(os.path.exists(self.gig_of("fa")))
+
+    def test_failed_then_drop_then_check(self):
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"bad.txt": "b\n"})
+        self.done_flow("fc", {"c.txt": "c\n"})
+        self.js("batch", "open", "b1", "fa", "fb", "fc")
+        self.js("batch", "check", "b1")
+        failed = self.flow("batch", "pass", "b1", ok=False)
+        self.assertIn("batch drop b1", failed.stderr)
+        self.assertIn("batch split b1", failed.stderr)
+        dropped = self.js("batch", "drop", "b1", "fb")
+        self.assertEqual(dropped["members"], ["fa", "fc"])
+        self.assertIn("다시 검증", dropped["next"])
+        self.assertIn("batch check b1 부터", self.flow("batch", "pass", "b1", ok=False).stderr)  # 새 트리 — 앞 check 는 죽었다
+        self.assertFalse(os.path.exists(os.path.join(self.gig_of("fc"), "bad.txt")))
+        self.js("batch", "check", "b1")
+        self.js("batch", "pass", "b1")
+        self.js("batch", "merge", "b1")
+        self.assertFalse(os.path.exists(os.path.join(self.lead, "bad.txt")))
+        self.assertTrue(os.path.exists(os.path.join(self.lead, "c.txt")))
+        self.assertIsNone(re.search("묶음", self.flow("check", "fb").stderr))  # 빠진 흐름은 혼자 간다
+
+    def test_drop_member_whose_head_moved(self):
+        """구성원 머리가 움직이면(resume·send 뒤 새 커밋) 다른 명령은 멈추고 drop 으로 뺀다 — 빼는 흐름의 준비는 보지 않고, 그
+        흐름은 다른 구성원 커밋 없이 리드 가지 위로 놓인다."""
+        self.three()
+        self.js("batch", "open", "b1", "fa", "fb", "fc")
+        git(self.gig_of("fb"), "commit", "-q", "--allow-empty", "-m", "fb done: 다시 끝")
+        self.assertIn("batch drop b1 fb", self.flow("batch", "check", "b1", ok=False).stderr)
+        dropped = self.js("batch", "drop", "b1", "fb")
+        self.assertEqual(dropped["members"], ["fa", "fc"])
+        self.assertEqual(git(self.gig_of("fb"), "ls-files", "a.txt"), "")
+        self.assertEqual(git(self.gig_of("fc"), "ls-files", "b.txt"), "")
+        self.assertEqual(git(self.gig_of("fc"), "ls-files", "a.txt"), "a.txt")
+
+    def test_drop_abandoned_member(self):
+        """버린 구성원은 묶음 명령을 멈추고(drop 으로 빼라고 알림), drop 은 묶음에서만 빼고 위 구성원을 다시 쌓는다."""
+        self.three()
+        self.js("batch", "open", "b1", "fa", "fb", "fc")
+        self.js("abandon", "fb", "시험")
+        self.assertIn("batch drop b1 fb", self.flow("batch", "check", "b1", ok=False).stderr)
+        dropped = self.js("batch", "drop", "b1", "fb")
+        self.assertEqual(dropped["members"], ["fa", "fc"])
+        self.assertTrue(any("묶음에서만 뺌" in s for s in dropped["steps"]), dropped["steps"])
+        self.js("batch", "check", "b1")
+        self.js("batch", "pass", "b1")
+        self.js("batch", "merge", "b1")
+        self.assertTrue(os.path.exists(os.path.join(self.lead, "c.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.lead, "b.txt")))
+
+    def test_left_on_drop_goes_back_and_merges_alone(self):
+        """[fa, fx, fc] 에서 fx 를 빼다 fc 가 부딪히면 fc 는 묶음에 들기 전 머리로 돌아간다 — 혼자 merge 해도 fa·fx 커밋이 리드에
+        들어가지 않는다. (fc 는 fx 와 같은 줄 고침을 먼저 싣고 그 옆 줄을 고친다 — fx 위에서는 깨끗이 쌓이고 fx 없이는 부딪힌다.)"""
+        lines = "1\n2\n3\n4\na\nb\n7\n8\n9\n"
+        self.write(self.lead, "f.txt", lines)
+        git(self.lead, "add", "-A")
+        git(self.lead, "commit", "-qm", "lead f")
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fx", {"f.txt": lines.replace("a\n", "Z\n")})
+        self.done_flow("fc", {"f.txt": lines.replace("a\n", "Z\n").replace("b\n", "W\n")},
+                       early={"f.txt": lines.replace("a\n", "Z\n")})
+        got = self.js("batch", "open", "b1", "fa", "fx", "fc")
+        self.assertEqual([m["flow"] for m in got["members"]], ["fa", "fx", "fc"])
+        dropped = self.js("batch", "drop", "b1", "fx")
+        self.assertEqual(dropped["members"], ["fa"])
+        self.assertEqual([x["flow"] for x in dropped["left"]], ["fc"])
+        self.assertEqual(git(self.gig_of("fc"), "ls-files", "a.txt"), "")
+        self.assertEqual(git(self.gig_of("fc"), "status", "--porcelain"), "")
+        self.assertNotIn("묶음", "\n".join(self.subjects(self.gig_of("fc"), 8)))
+        self.flow("check", "fc")
+        self.flow("pass", "fc")
+        self.flow("merge", "fc")
+        self.assertFalse(os.path.exists(os.path.join(self.lead, "a.txt")))
+        lead_log = "\n".join(self.subjects(self.lead, 60))
+        self.assertNotIn("fa run", lead_log)
+        self.assertNotIn("fx run", lead_log)
+        self.assertIn("fc run", lead_log)
+
+    def test_restack_waits_for_running_verify(self):
+        """흐름이 직접 돌린 묶음 검증이 도는 중이면 다시 쌓기(리드 가지가 움직인 check)·drop 은 멈춘다."""
+        # 검증은 시험이 문(gate 파일)을 열 때까지 돈다 — 고정 sleep 은 부하에서 단언 전에 끝나 버린다.
+        # 시험 자리가 지워지면(중간에 실패한 뒤 정리) 스스로 끝난다
+        gate = os.path.join(self.tmp, "verify.gate")
+        self.conf(run=["sh", "-c", 'while [ ! -f "$1" ] && [ -d "$2" ]; do sleep 0.05; done; exit 0', "sh", gate, self.tmp],
+                  submit=[], confirm=[])
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        self.js("batch", "open", "b1", "fa", "fb")
+        self.js("batch", "check", "b1")
+        git(self.lead, "commit", "-q", "--allow-empty", "-m", "lead note")
+        self.assertIn("도는 중", self.flow("batch", "check", "b1", ok=False).stderr)
+        self.assertIn("도는 중", self.flow("batch", "drop", "b1", "fa", ok=False).stderr)
+        self.write(self.tmp, "verify.gate", "")
+        self.js("batch", "pass", "b1", "--wait", "60")
+        self.js("batch", "merge", "b1")
+        self.assertTrue(os.path.exists(os.path.join(self.lead, "b.txt")))
+
+    def test_split_front_half(self):
+        self.three()
+        self.js("batch", "open", "b1")  # 흐름을 안 주면 done 흐름을 size 까지
+        got = self.js("batch", "split", "b1", "--as", "b0")
+        self.assertEqual(got["front"], {"batch": "b0", "members": ["fa"]})
+        self.assertEqual(got["back"], {"batch": "b1", "members": ["fb", "fc"]})
+        names = [b["batch"] for b in self.js("batch", "status")["batches"]]
+        self.assertEqual(names, ["b0", "b1"])
+        self.js("batch", "check", "b0")
+        self.js("batch", "pass", "b0")
+        self.js("batch", "merge", "b0")
+        self.js("batch", "check", "b1")
+        self.js("batch", "pass", "b1")
+        self.js("batch", "merge", "b1")
+        for f in ("a.txt", "b.txt", "c.txt"):
+            self.assertTrue(os.path.exists(os.path.join(self.lead, f)), f)
+
+    def test_conflicting_flow_left_out(self):
+        self.done_flow("fa", {"same.txt": "a\n"})
+        self.done_flow("fb", {"same.txt": "b\n"})
+        got = self.js("batch", "open", "b1", "fa", "fb")
+        self.assertEqual([m["flow"] for m in got["members"]], ["fa"])
+        self.assertEqual(got["left"][0]["flow"], "fb")
+        self.assertIn("부딪혀", "\n".join(got["notices"]))
+        self.assertEqual(git(self.gig_of("fb"), "status", "--porcelain"), "")
+
+    def test_lead_moved_same_tree_carries_pass(self):
+        self.three()
+        self.js("batch", "open", "b1", "fa", "fb")
+        self.js("batch", "check", "b1")
+        self.js("batch", "pass", "b1")
+        self.write(self.lead, "lead.txt", "x")
+        git(self.lead, "add", "-A")
+        git(self.lead, "commit", "-qm", "lead")
+        # 코드 트리는 리드 파일이 들어와 바뀐다 — 다시 검증해야 한다
+        self.assertIn("batch check b1 부터", self.flow("batch", "merge", "b1", ok=False).stderr)
+        self.js("batch", "check", "b1")
+        self.js("batch", "pass", "b1")
+        # 리드 가지가 기록 커밋만으로 움직이면 코드 트리가 같다 — 앞 통과를 다시 적고 합친다
+        git(self.lead, "commit", "-q", "--allow-empty", "-m", "lead note")
+        done = self.js("batch", "merge", "b1")
+        self.assertIn("리드 가지 위로 다시 쌓음(코드 트리 같음 — 앞 통과 그대로)", done["steps"])
+        self.assertTrue(os.path.exists(os.path.join(self.lead, "lead.txt")))
+        self.assertTrue(os.path.exists(os.path.join(self.lead, "b.txt")))
+
+    def test_first_goes_bottom(self):
+        self.conf(batch={"size": 3, "first": ["risky/*"]})
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"risky/x.txt": "r\n"})
+        got = self.js("batch", "open", "b1", "fa", "fb")
+        self.assertEqual([m["flow"] for m in got["members"]], ["fb", "fa"])
+        self.assertEqual(got["first"], "fb")
+        checked = self.js("batch", "check", "b1")
+        self.assertEqual([s["flow"] for s in checked["slots"]], ["fa", "fb"])  # 맨 위와 위험 자리
+        self.js("batch", "pass", "b1")
+        self.js("batch", "merge", "b1")
+
+    def test_size_limit(self):
+        self.conf(batch={"size": 2})
+        self.three()
+        self.assertIn("2개까지", self.flow("batch", "open", "b1", "fa", "fb", "fc", ok=False).stderr)
+        got = self.js("batch", "open", "b1")
+        self.assertEqual(len(got["members"]), 2)
+
+    def test_no_batch_setting(self):
+        self.conf(batch=None)
+        self.done_flow("fa", {"a.txt": "a\n"})
+        done = self.flow("batch", "open", "b1", "fa", ok=False)
+        self.assertIn("verify 에 batch 칸", done.stderr)
+        self.js("check", "fa")
+        self.js("pass", "fa")
+        self.js("merge", "fa")
+
+    def test_run_way(self):
+        self.conf(run=["true"], submit=[], confirm=[])
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        self.js("batch", "open", "b1")
+        got = self.js("batch", "check", "b1")
+        self.assertTrue(got["slots"][0]["launched"])
+        self.js("batch", "pass", "b1", "--wait", "30")
+        self.js("batch", "merge", "b1")
+        self.assertTrue(os.path.exists(os.path.join(self.lead, "b.txt")))
+
+    def test_bad_settings(self):
+        for batch, word in (({"size": 0}, "size"), ({"size": True}, "size"), ({"first": [""]}, "first"),
+                            ({"x": 1}, "batch"), ([], "batch")):
+            self.conf(batch=batch)
+            done = self.flow("batch", "open", "b1", "--lead", "l1", ok=False)
+            self.assertIn(word, done.stderr, batch)
+
+    def lead_stop(self):
+        studio = self.write(self.tmp, "studio.json", json.dumps({"coding-tools": {"guard": {"lead_stop": True}}}))
+        return subprocess.run([sys.executable, os.path.join(SCRIPTS, "guard", "main.py"), "lead-stop", "--rules",
+                               os.path.join(SRC, "rules", "coding-job.json")], input=json.dumps({"cwd": self.lead}),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+                              env=dict(self.env, STUDIO_SETTINGS=studio), cwd=self.lead).stderr
+
+    def test_guard_members_not_lead_turn(self):
+        """묶음 구성원은 리드 차례(done 뒤 check)가 아니고, 리드 턴 끝은 묶음의 할 일을 묻는다."""
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        self.assertIn("coding-job check fa", self.lead_stop())
+        self.js("batch", "open", "b1", "fa", "fb")
+        said = self.lead_stop()
+        self.assertIn("coding-job batch check b1", said)
+        self.assertNotIn("coding-job check fa", said)
+        turns = json.loads(subprocess.run(
+            [sys.executable, os.path.join(SCRIPTS, "guard", "main.py"), "turns", "--rules",
+             os.path.join(SRC, "rules", "coding-job.json"), "--worktree", self.lead], stdout=subprocess.PIPE,
+            universal_newlines=True, env=self.env).stdout)["coding_jobs"]
+        self.assertEqual(set((t["turn"], t["reason"], t["batch"]) for t in turns), {("none", "batch", "b1")})
+        self.js("batch", "check", "b1")
+        self.assertNotIn("b1", self.lead_stop())  # 밖에 맡긴 검증 — 기다림
+        self.js("batch", "pass", "b1")
+        self.assertIn("coding-job batch merge b1", self.lead_stop())
+        self.js("batch", "merge", "b1")
+        self.assertNotIn("b1", self.lead_stop())
+
+    def test_guard_run_way_failed(self):
+        self.conf(run=["sh", "-c", "test ! -e bad.txt"], submit=[], confirm=[])
+        self.done_flow("fa", {"bad.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        self.js("batch", "open", "b1")
+        self.js("batch", "check", "b1")
+        failed = self.flow("batch", "pass", "b1", "--wait", "30", ok=False)
+        self.assertIn("batch drop b1", failed.stderr)
+        said = self.lead_stop()
+        self.assertIn("batch drop b1", said)
+        self.assertIn("batch split b1", said)
+        self.js("batch", "drop", "b1", "fa")
+        self.assertIn("coding-job batch check b1", self.lead_stop())
+        self.js("batch", "check", "b1")
+        self.js("batch", "pass", "b1", "--wait", "30")
+        self.assertIn("coding-job batch merge b1", self.lead_stop())

@@ -96,7 +96,13 @@
     "verify-passed": "coding-job pass {flow} — 검증 통과(종료 코드 0)",
     "verify-failed": "검증 실패(종료 코드 {code}) — 로그 {log} 를 보고 긱에게 고치게 할지 정한다(고치게 하려면 coding-job send {flow} \"<글>\" — 보내면 긱의 다음 커밋까지 긱 차례)",
     "upsize": "coding-job review {flow} — 크기를 normal 로 올렸다: 빠진 설계 검토를 연다(그 뒤 resume — 작업 긱이 지적 처리 뒤 리뷰어 둘로 review 부터 다시 done)",
-    "verify-dead": "검증이 끝나기 전에 죽었다(로그 {log}) — coding-job check {flow} --again"
+    "verify-dead": "검증이 끝나기 전에 죽었다(로그 {log}) — coding-job check {flow} --again",
+    "batch-member": "묶음 {batch} 구성원 — 할 일은 묶음 명령(coding-job batch status {batch}). 혼자 가려면 coding-job batch drop {batch} {flow}",
+    "batch-check": "coding-job batch check {batch} — 쌓은 맨 위 트리의 검증을 맡긴다",
+    "batch-pass": "coding-job batch pass {batch} — 묶음 검증 통과(종료 코드 0)",
+    "batch-merge": "coding-job batch merge {batch} — 묶음을 한 번에 합친다",
+    "batch-failed": "묶음 검증 실패 — 먼저 검증 로그를 읽고 원인 흐름을 짚을 수 있으면 coding-job batch drop {batch} <흐름> 으로 빼고 coding-job batch check {batch} 로 남은 쌓기를 다시 검증한다(빼면 새 트리라 다시 검증해야 pass). 로그로 못 짚을 때만 coding-job batch split {batch}(앞 절반을 새 묶음으로 가른다)",
+    "batch-dead": "묶음 검증이 끝나기 전에 죽었다 — coding-job batch check {batch} --again"
   },
   "records": ["requirements.md", "plan.md", "plan-review.md", "review.md", "retro.md",
               "reviewers/behavior.md", "reviewers/docs.md"],

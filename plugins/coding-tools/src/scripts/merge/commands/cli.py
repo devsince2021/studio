@@ -17,8 +17,12 @@ def rebase(args):
     p.add_argument("--onto", required=True)
     p.add_argument("--upstream", help="이 커밋 뒤의 커밋만 옮긴다(git rebase --onto <onto> <upstream>) — HEAD 의 조상")
     p.add_argument("--keep-conflict", action="store_true", help="부딪히면 되돌리지 않고 진행 중인 채로 둔다")
+    p.add_argument("--exact", action="store_true",
+                   help="upstream 이 onto 일 때만 건너뛴다(onto 가 HEAD 의 조상이어도 upstream 과 onto 사이 커밋을 뺀다)")
     o = p.parse_args(args)
-    return _out(gitwork.rebase(o.worktree, o.onto, o.keep_conflict, o.upstream))
+    if o.exact and o.upstream is None:
+        p.error("--exact 는 --upstream 과 함께 준다")
+    return _out(gitwork.rebase(o.worktree, o.onto, o.keep_conflict, o.upstream, o.exact))
 
 
 def leftovers(args):

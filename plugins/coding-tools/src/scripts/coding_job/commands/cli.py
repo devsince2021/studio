@@ -1,4 +1,4 @@
-"""coding-job 의 명령 — open·size·step·review·resume·pause·abandon·inspect·check·pass·rebase·merge·status·reauth·send·watch·move, 훅 lead-start,
+"""coding-job 의 명령 — open·size·step·review·resume·pause·abandon·inspect·check·pass·rebase·merge·batch·status·reauth·send·watch·move, 훅 lead-start,
 다른 기기에서 접두 너머로 부르는 안쪽 명령 verify-state."""
 import argparse
 import json
@@ -139,6 +139,41 @@ def merge(args):
 def rebase(args):
     o = _waiting(_named("rebase")).parse_args(args)
     return _out(work.rebase(o.name, o.lead, o.wait))
+
+
+def batch(args):
+    """묶음 검증(쌓기) — batch open·check·pass·merge·split·drop·status(coding_job/libs/batch.py)."""
+    from coding_job.libs import batch as batching
+    p = argparse.ArgumentParser(prog="main.py batch")
+    p.add_argument("what", choices=("open", "check", "pass", "merge", "split", "drop", "status"))
+    p.add_argument("batch", nargs="?")
+    p.add_argument("flows", nargs="*", help="open: 넣을 흐름(안 주면 done 흐름을 verify.batch.size 까지), drop: 뺄 흐름 하나")
+    p.add_argument("--lead", help="리드 세션 이름(기록이 하나면 안 줘도 된다)")
+    p.add_argument("--again", action="store_true", help="check: verify.run 길에서 끝난 검증(실패·죽음)을 다시 돌린다")
+    p.add_argument("--note", help="pass: 근거 한 줄")
+    p.add_argument("--wait", nargs="?", type=int, const=work.verify_wait(), metavar="초",
+                   help="pass: verify.run 길에서 검증이 도는 중이면 끝날 때까지 기다린다")
+    p.add_argument("--as", dest="as_name", metavar="묶음", help="split: 앞 절반의 새 묶음 이름(없으면 <묶음>-<번호>)")
+    o = p.parse_args(args)
+    if o.what != "status" and not o.batch:
+        p.error("묶음 이름을 준다")
+    if o.what == "drop" and len(o.flows) != 1:
+        p.error("drop 은 뺄 흐름 하나를 준다")
+    if o.what not in ("open", "drop") and o.flows:
+        p.error("%s 에는 흐름을 주지 않는다" % o.what)
+    if o.what == "open":
+        return _out(batching.open_(o.batch, o.flows, o.lead))
+    if o.what == "check":
+        return _out(batching.check(o.batch, o.lead, o.again))
+    if o.what == "pass":
+        return _out(batching.pass_(o.batch, o.lead, o.note, o.wait))
+    if o.what == "merge":
+        return _out(batching.merge(o.batch, o.lead))
+    if o.what == "split":
+        return _out(batching.split(o.batch, o.lead, o.as_name))
+    if o.what == "drop":
+        return _out(batching.drop(o.batch, o.flows[0], o.lead))
+    return _out(batching.status(o.batch, o.lead))
 
 
 def status(args):

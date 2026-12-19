@@ -1,0 +1,584 @@
+"""묶음 검증(쌓기) — coding-job batch open·check·pass·merge·split·drop·status. 리드가 직접 부른다.
+
+done 흐름 여럿을 리드 가지 머리 위에 차례로 리베이스해 쌓고(흐름 k 는 흐름 k-1 의 머리 위), 맨 위 트리를 지금 검증 길(verify.run
+또는 submit·confirm) 그대로 한 번 검증한 뒤 리드 가지를 묶음 머리로 한 번 fast-forward 한다. 위험 흐름(설정 verify.batch.first —
+흐름이 바꾼 파일이 걸림, 기본은 verify.reuse_never)은 맨 아래에 두고 그 자리도 검증한다(한 묶음에 하나).
+상태는 묶음 가지 batch/<리드>/<묶음> 위의 빈 커밋 제목으로만 남는다(읽기는 공용 libs/batchrec.py). 묶음 기록 커밋은 체크아웃 없이
+git commit-tree·update-ref 로 쓴다. 판정은 종료 코드뿐이다 — 로그를 해석하지 않는다.
+설정 verify.batch 칸이 없으면 batch 명령은 멈추고 다른 명령은 그대로 돈다.
+"""
+import time
+
+from coding_job.libs import packages, place, rewrites, work
+from libs import batchrec, codetree, records, reusenever
+from libs.git import git
+from libs.errors import Stop
+
+FAILED_HINT = ("로그를 읽고 원인 흐름을 짚을 수 있으면 `coding-job batch drop %s <흐름>` 으로 빼고 남은 쌓기를 `coding-job batch check %s`"
+               " 로 다시 검증한다(빼면 새 트리라 다시 검증해야 pass 가 된다). 로그로 못 짚을 때만 `coding-job batch split %s`(앞 절반을"
+               " 새 묶음으로 가른다)")
+
+
+# ── 자리·읽기 ────────────────────────────────────────────────────────
+
+def _lead(lead):
+    """(리드 작업 경로, 리드 이름). 리드를 안 주면 이 작업 경로의 흐름 기록에서 — 하나일 때만."""
+    r, root, _ = place.lead_context()
+    if lead is None:
+        leads = sorted(set(one for one, _, _ in records.opened(r, root) if place.LEAD_NAME.match(one)))
+        if len(leads) != 1:
+            raise Stop("리드를 %s 찾았다 — --lead 를 준다" % ("못" if not leads else "여럿"))
+        lead = leads[0]
+    work.lead_seen(root, lead)
+    return root, lead
+
+
+def _conf(root, lead):
+    conf = place.settings(root, lead)
+    if conf.get("_batch") is None:
+        raise Stop("묶음 검증 설정이 없다 — 설정 %s 의 verify 에 batch 칸({\"size\": 3})을 적어야 coding-job batch 를 쓴다"
+                   % conf["_file"])
+    return conf
+
+
+def _need(root, lead, batch):
+    found = batchrec.read(root, lead, batch)
+    if found is None:
+        raise Stop("묶음 '%s' 이 없다(가지 %s) — coding-job batch status" % (batch, batchrec.branch(lead, batch)))
+    return found
+
+
+def _head(fl):
+    return place.ok(fl.worktree, "rev-parse", "HEAD", at=fl.at)
+
+
+def _lead_head(root, branch):
+    return place.ok(root, "rev-parse", "--verify", "refs/heads/" + branch)
+
+
+def _ready(fl, name):
+    """구성원이 될 수 있나 — 같은 기기, 마지막 단계 done, 작업 긱 쉼·리뷰 긱 없음, 리베이스 없음, 작업 경로 깨끗. 아니면 멈춘다."""
+    record = fl.need_record()
+    if record.get("machine"):
+        raise Stop("흐름 '%s' 의 긱은 다른 기기(%s)에 있다 — 묶음에는 같은 기기의 흐름만 넣는다" % (name, record["machine"]))
+    t = work.turn(fl)
+    work.no_rebase(t, name)
+    if t.get("last") != "done":
+        raise Stop("흐름 '%s' 의 마지막 단계가 done 이 아니다(%s)" % (name, t.get("last")))
+    if t["work"] not in work.REST or t["review"] != "absent":
+        raise Stop("흐름 '%s' 의 긱이 아직 돈다(작업 긱 %s, 리뷰 긱 %s)" % (name, t["work"], t["review"]))
+    work.need_clean(fl)
+    return record, t
+
+
+def _member(lead, batch, m):
+    """구성원 하나 (구성원, Flow, 기록) — 머리가 적힌 것과 같고 쉬고 깨끗해야 한다. 아니면 빼는 길을 붙여 멈춘다."""
+    try:
+        fl = work._lead_flow(m["flow"], lead)
+        record, _ = _ready(fl, m["flow"])
+    except Stop as error:
+        raise Stop("%s\n흐름 '%s' 은 묶음 '%s' 의 구성원이다 — 버렸거나 더 묶음에 둘 수 없으면 `coding-job batch drop %s %s`"
+                   % (error, m["flow"], batch, batch, m["flow"]))
+    if _head(fl) != m["head"]:
+        raise Stop("구성원 '%s' 의 긱 머리(%s)가 묶음에 적힌 머리(%s)가 아니다 — `coding-job batch drop %s %s` 로 빼고 다시 넣는다"
+                   % (m["flow"], _head(fl)[:12], m["head"][:12], batch, m["flow"]))
+    return m, fl, record
+
+
+def _members(root, lead, found):
+    """구성원 흐름들 [(구성원, Flow, 기록)] — 머리가 적힌 것과 같고 쉬고 깨끗해야 한다."""
+    return [_member(lead, found["batch"], m) for m in found["members"]]
+
+
+def _busy(lead, found):
+    """묶음의 마지막 단계가 check 이고 흐름이 직접 돌린 검증이 아직 돌면 멈춘다 — 그 작업 경로를 다시 쌓으면 도는 검증 밑의
+    파일이 바뀐다(밖에 맡긴 길은 알 수 없어 보지 않는다)."""
+    last = batchrec.latest(found, "check")
+    if last is None or found["last"] != "check":
+        return
+    for slot in batchrec.slots(last):
+        try:
+            seen = work.verify_state(work._lead_flow(slot["flow"], lead), slot["tree"])["state"]
+        except Stop:
+            continue
+        if seen == "running":
+            raise Stop("묶음 '%s' 의 검증이 자리 %s 의 작업 경로에서 도는 중이다 — 다시 쌓지 않는다. 끝난 뒤 다시 부른다"
+                       "(coding-job batch status %s)" % (found["batch"], slot["flow"], found["batch"]))
+
+
+def changed(fl):
+    """흐름이 바꾼 파일(제 req 의 부모부터 머리까지, 기록 뿌리 밖)."""
+    cut = codetree.records(fl.rules) + "/"
+    text = place.ok(fl.worktree, "diff", "--name-only", work._req_parent(fl), "HEAD", at=fl.at)
+    return [p for p in text.splitlines() if p.strip() and not p.startswith(cut)]
+
+
+def risky(fl, globs):
+    """흐름이 바꾼 파일 가운데 위험 글롭(verify.batch.first)에 걸린 첫 것과 그 글롭, 없으면 None."""
+    for path in changed(fl):
+        hit = reusenever.matches(path, globs)
+        if hit:
+            return "%s(%s)" % (path, hit)
+    return None
+
+
+# ── 묶음 가지 쓰기 ───────────────────────────────────────────────────
+
+def _put(root, ref, parent, records, old):
+    """parent 위에 빈 기록 커밋들 [(제목, 본문)] 을 차례로 지어 묶음 가지를 한 번에 옮긴다(old: 지금 가지 끝, 없으면 None — 새로).
+    돌려주는 것: 새 끝."""
+    tip = parent
+    for title, body in records:
+        tree = place.ok(root, "rev-parse", tip + "^{tree}")
+        args = ["commit-tree", tree, "-p", tip, "-m", title]
+        if body:
+            args += ["-m", body]
+        tip = place.ok(root, *args)
+    place.ok(root, "update-ref", "refs/heads/" + ref, tip, old or "0" * 40)
+    return tip
+
+
+def shape_body(base, members, first, note=None):
+    lines = ([note] if note else []) + ["바탕: %s" % base]
+    lines += ["구성원: %s %s %s%s" % (m["flow"], m["head"], m["tree"], " 본래 %s" % m["orig"] if m.get("orig") else "")
+              for m in members]
+    if first:
+        lines.append("위험 자리: %s" % first)
+    return "\n".join(lines)
+
+
+def _drop_ref(root, ref, old):
+    place.ok(root, "update-ref", "-d", "refs/heads/" + ref, old)
+
+
+# ── 쌓기 ─────────────────────────────────────────────────────────────
+
+def _back(fl, orig):
+    """긱 가지를 묶음에 들기 전 머리(orig)로 되돌린다 — 다른 구성원 커밋이 섞이지 않은 자리. 쌓을 때 얹은 rebase 기록도 함께
+    빠지고 리드 쪽 긱 기록의 해시 칸은 짝 표로 되옮긴다. 이미 그 머리면 아무것도 안 한다. 돌려주는 것: 옮겼나."""
+    now = _head(fl)
+    if not orig or now == orig:
+        return False
+    cut = work._req_parent(fl)
+    place.ok(fl.worktree, "reset", "-q", "--keep", orig, at=fl.at)
+    found = rewrites.pairs(fl.at, fl.worktree, "%s..%s" % (cut, now), "%s..%s" % (work._req_parent(fl), orig))
+    work._remap_record(fl, fl.record(), found)
+    return True
+
+
+def _leave(fl, orig, why):
+    """묶음에서 빠지는 흐름을 본래 머리로 되돌리고 빠진 까닭 한 줄을 돌려준다(되돌리지 못하면 알림)."""
+    try:
+        _back(fl, orig)
+    except Stop as error:
+        work.notice("흐름 '%s' 을 묶음에 들기 전 머리(%s)로 되돌리지 못했다 — 다른 구성원 커밋 위에 남았다(혼자 merge·rebase 는 제 "
+                    "커밋만 리드 가지 위로 옮긴다): %s" % (fl.name, (orig or "")[:12], str(error).splitlines()[0]))
+    return why
+
+
+def stack(batch, fls, onto, origs=None):
+    """흐름들을 onto 위에 차례로 쌓는다 — 흐름마다 제 req 의 부모 뒤 커밋만 앞 머리 위로(merge rebase). 부딪히거나 쌓다 멈추면 그
+    흐름은 묶음에 들기 전 머리(origs[흐름], 없으면 쌓기 전 머리)로 되돌리고 빠진다.
+    돌려주는 것: (구성원 [{flow, head, tree, orig}], 빠진 것 [(흐름, 까닭)])."""
+    members, left = [], []
+    for fl in fls:
+        before = _head(fl)
+        orig = (origs or {}).get(fl.name) or before
+        try:
+            got = packages.call("merge", "rebase", "--exact", worktree=fl.worktree, onto=onto,
+                                upstream=work._req_parent(fl), at=fl.at)
+        except Stop as error:
+            left.append((fl.name, _leave(fl, orig, str(error).splitlines()[0])))
+            continue
+        try:
+            if got["rebased"]:
+                found = rewrites.pairs(fl.at, fl.worktree, "%s..%s" % (got["base"], got["before"]),
+                                       "%s..%s" % (got["onto"], got["after"]))
+                packages.call("merge", "record", worktree=fl.worktree,
+                              title=work.rebase_title(fl, got["base"], got["onto"], " (묶음 %s)" % batch),
+                              body=rewrites.body(found), at=fl.at)
+                work._remap_record(fl, fl.record(), found)
+                work.leftovers_notice(fl, got)
+            head = _head(fl)
+            tree = place.code_tree(fl.worktree, head, fl.rules, fl.at)
+        except Stop as error:
+            left.append((fl.name, _leave(fl, orig, "쌓은 뒤 멈춤: %s" % str(error).splitlines()[0])))
+            continue
+        members.append({"flow": fl.name, "head": head, "tree": tree, "orig": orig})
+        onto = head
+    for name, why in left:
+        work.notice("흐름 '%s' 은 쌓다 부딪혀(또는 멈춰) 묶음에 들기 전 머리로 되돌리고 묶음에서 뺐다 — 혼자 `coding-job merge %s`"
+                    "(부딪히면 긱에게 넘긴다): %s" % (name, name, why))
+    return members, left
+
+
+def _origs(found):
+    return dict((m["flow"], m.get("orig")) for m in found["members"])
+
+
+def _restack(root, lead, found, fls, why):
+    """리드 가지 머리 위로 다시 쌓고 restack 구성 커밋(흐름이 돌린 검증이 도는 중이면 멈춤). 돌려주는 것: 새로 읽은 묶음."""
+    _busy(lead, found)
+    branch = fls[0][2]["lead_branch"]
+    onto = _lead_head(root, branch)
+    members, left = stack(found["batch"], [fl for _, fl, _ in fls], onto, _origs(found))
+    gone = set(n for n, _ in left)
+    first = found["first"] if found["first"] not in gone else None
+    if not members:
+        _drop_ref(root, found["branch"], found["tip"])
+        raise Stop("다시 쌓을 구성원이 남지 않아 묶음 '%s' 을 지웠다" % found["batch"])
+    _put(root, found["branch"], members[-1]["head"],
+         [("%s restack: %s" % (found["batch"], why), shape_body(onto, members, first))], found["tip"])
+    return batchrec.read(root, lead, found["batch"])
+
+
+def open_(batch, flows, lead):
+    root, lead = _lead(lead)
+    conf = _conf(root, lead)
+    size, globs = conf["_batch"]["size"], conf["_batch"]["first"]
+    if not batchrec.NAME.match(batch):
+        raise Stop("묶음 이름은 영문·숫자·'-' 다(첫 글자는 영문·숫자): %r" % batch)
+    if batch in batchrec.names(root, lead):
+        raise Stop("묶음 '%s' 이 이미 있다 — coding-job batch status %s" % (batch, batch))
+    opened = sorted(work._lead_flows(root))
+    if batch in opened:
+        raise Stop("묶음 이름 '%s' 이 흐름 이름과 같다 — 다른 이름을 준다" % batch)
+    taken = batchrec.members(root, lead)
+    picked = []  # [(Flow, 기록, done 시각, 위험 까닭)]
+    for name in flows or opened:
+        try:
+            if name in taken:
+                raise Stop("흐름 '%s' 은 이미 묶음 '%s' 에 들었다" % (name, taken[name]))
+            fl = work._lead_flow(name, lead)
+            record, t = _ready(fl, name)
+            seen = work.inspect(name, lead)
+            if not seen["ok"]:
+                raise Stop("흐름 '%s' 의 끝 확인이 통과하지 않았다(coding-job inspect %s):\n%s" % (name, name, "\n".join(
+                    "- %s %s: %s" % (c["n"], c["name"], "; ".join(c["problems"])) for c in seen["checks"] if not c["ok"])))
+        except Stop:
+            if flows:
+                raise
+            continue  # 고르지 않고 모았으면 넣을 수 없는 흐름은 건너뛴다
+        done_at = [s["time"] for s in t["steps"] if s["step"] == "done"][-1]
+        picked.append((fl, record, done_at, risky(fl, globs)))
+    if not picked:
+        raise Stop("묶음에 넣을 done 흐름이 없다(같은 기기·긱 쉼·작업 경로 깨끗·다른 묶음에 없음)")
+    if len(set(p[1]["lead_branch"] for p in picked)) != 1:
+        raise Stop("흐름들의 리드 브랜치가 다르다 — 한 묶음에는 같은 리드 브랜치의 흐름만")
+    picked.sort(key=lambda p: p[2])
+    first = [p for p in picked if p[3]]
+    if len(first) > 1:
+        if flows:
+            raise Stop("위험 흐름(verify.batch.first)이 둘 이상이다(%s) — 한 묶음에 하나만"
+                       % ", ".join("%s: %s" % (p[0].name, p[3]) for p in first))
+        for p in first[1:]:
+            work.notice("위험 흐름 '%s'(%s)은 이 묶음에 넣지 않았다 — 한 묶음에 위험 흐름은 하나" % (p[0].name, p[3]))
+        picked = [p for p in picked if p not in first[1:]]
+    picked = first[:1] + [p for p in picked if p not in first[:1]]
+    if len(picked) > size:
+        if flows:
+            raise Stop("흐름이 %d개다 — 한 묶음은 %d개까지(verify.batch.size)" % (len(picked), size))
+        picked = picked[:size]
+    branch = picked[0][1]["lead_branch"]
+    base = _lead_head(root, branch)
+    members, left = stack(batch, [p[0] for p in picked], base)
+    if not members:
+        raise Stop("쌓은 흐름이 없다 — 모두 부딪혀 뺐다")
+    lead_first = first[0][0].name if first and members[0]["flow"] == first[0][0].name else None
+    tip = _put(root, batchrec.branch(lead, batch), members[-1]["head"],
+               [("%s open: 흐름 %d개 쌓음" % (batch, len(members)), shape_body(base, members, lead_first))], None)
+    return {"batch": batch, "branch": batchrec.branch(lead, batch), "tip": tip, "base": base, "members": members,
+            "first": lead_first, "left": [{"flow": n, "why": w} for n, w in left],
+            "next": "coding-job batch check %s" % batch}
+
+
+# ── 검증 ─────────────────────────────────────────────────────────────
+
+def _slots(found, fls):
+    """검증 자리 [(구성원, Flow)] — 맨 위, 그리고 위험 자리가 맨 위가 아니면 그 자리."""
+    out = [fls[-1][:2]]
+    if found["first"] and fls[0][0]["flow"] == found["first"] and len(fls) > 1:
+        out.append(fls[0][:2])
+    return out
+
+
+def _fresh(root, lead, found, fls):
+    """리드 가지가 바탕에서 움직였으면 다시 쌓는다. 돌려주는 것: (묶음, 구성원들)."""
+    if _lead_head(root, fls[0][2]["lead_branch"]) == found["base"]:
+        return found, fls
+    found = _restack(root, lead, found, fls, "리드 가지가 움직여 다시 쌓음")
+    return found, _members(root, lead, found)
+
+
+def check(batch, lead, again=False):
+    root, lead = _lead(lead)
+    conf = _conf(root, lead)
+    found = _need(root, lead, batch)
+    found, fls = _fresh(root, lead, found, _members(root, lead, found))
+    slots = _slots(found, fls)
+    way = place.verify_way(conf)
+    lines = ["코드 트리: %s" % slots[0][0]["tree"], "커밋: %s" % slots[0][0]["head"]]
+    lines += ["자리: %s %s %s" % (m["flow"], m["head"], m["tree"]) for m, _ in slots]
+    out = {"batch": batch, "slots": [], "way": way}
+    for m, fl in slots:
+        one = {"flow": m["flow"], "tree": m["tree"], "commit": m["head"], "launched": False}
+        if way == "run":
+            seen = work.verify_state(fl, m["tree"])
+            if seen["state"] == "none" or (again and seen["state"] in ("failed", "dead")):
+                one["runner"] = work._launch(fl, conf, m["tree"], m["head"])
+                one["launched"] = True
+                seen = work.verify_state(fl, m["tree"])
+            one["verify"] = seen
+        else:
+            submit = conf["verify"]["submit"]
+            if submit:
+                code, text = work._verify(submit, fl, m["tree"], m["head"], conf["verify"]["at"], "submit")
+                if code != 0:
+                    raise Stop("맡기는 명령이 실패했다(종료 코드 %d, 자리 %s) — batch check 를 남기지 않는다:\n%s"
+                               % (code, m["flow"], text))
+                one["launched"] = True
+        out["slots"].append(one)
+    how = ("돌림: %s" % " ".join(conf["verify"]["run"])) if way == "run" else (
+        "맡김: %s" % " ".join(conf["verify"]["submit"]) if conf["verify"]["submit"] else "맡기는 명령 없음(건너뜀)")
+    last = batchrec.latest(found, "check")
+    if last is not None and batchrec.slots(last) == [{"flow": m["flow"], "commit": m["head"], "tree": m["tree"]}
+                                                     for m, _ in slots]:
+        out["commit"] = last["sha"]  # 같은 자리를 이미 맡겼다 — 기록을 겹치지 않는다
+    else:
+        out["commit"] = _put(root, found["branch"], found["tip"],
+                             [("%s check: 검증을 %s" % (batch, "띄움" if way == "run" else "맡김"),
+                               "\n".join(lines + [how]))], found["tip"])
+    out["next"] = "coding-job batch pass %s" % batch
+    return out
+
+
+def _pass_slot(fl, conf, m, note, wait, batch):
+    """자리 하나의 통과 근거 한 줄 — run 은 검증 기록이 통과(종료 0), 밖 길은 확인 명령이 종료 0. 아니면 멈춘다."""
+    if place.verify_way(conf) == "run":
+        try:
+            why, _ = work._pass_run(fl, m["tree"], note, wait)
+        except Stop as error:
+            raise Stop("묶음 '%s' 의 자리 %s: %s\n%s" % (batch, m["flow"], error, FAILED_HINT % (batch, batch, batch)))
+        return why
+    confirm = conf["verify"]["confirm"]
+    if not confirm:
+        raise Stop("확인 명령(verify.confirm)이 설정에 없다(%s) — 묶음은 검증 없이 넘기지 않는다" % conf["_file"])
+    code, text = work._verify(confirm, fl, m["tree"], m["head"], conf["verify"]["at"], "confirm")
+    if code != 0:
+        raise Stop("묶음 '%s' 의 자리 %s 에 통과 기록이 아직 없다(확인 명령 종료 코드 %d):\n%s\n실패로 끝났으면 %s"
+                   % (batch, m["flow"], code, text, FAILED_HINT % (batch, batch, batch)))
+    return (note or "").strip() or "확인 명령 통과: %s" % " ".join(confirm)
+
+
+def pass_(batch, lead, note=None, wait=None):
+    root, lead = _lead(lead)
+    conf = _conf(root, lead)
+    if note and "\n" in note:
+        raise Stop("--note 는 한 줄이다")
+    found = _need(root, lead, batch)
+    last = batchrec.latest(found, "check")
+    if last is None:
+        raise Stop("묶음 '%s' 에 지금 구성의 check 가 없다 — coding-job batch check %s 부터" % (batch, batch))
+    fls = _members(root, lead, found)
+    by = dict((m["flow"], fl) for m, fl, _ in fls)
+    reasons = []
+    for slot in batchrec.slots(last):
+        reasons.append("%s %s" % (slot["flow"], _pass_slot(by[slot["flow"]], conf, {"flow": slot["flow"],
+                                                                                   "tree": slot["tree"],
+                                                                                   "head": slot["commit"]},
+                                                         note, wait, batch)))
+    body = "\n".join(["자리: %s %s %s" % (s["flow"], s["commit"], s["tree"]) for s in batchrec.slots(last)]
+                     + ["근거: %s" % r for r in reasons])
+    tip = _put(root, found["branch"], found["tip"], [("%s pass: 검증 통과" % batch, body)], found["tip"])
+    return {"batch": batch, "commit": tip, "why": reasons, "next": "coding-job batch merge %s" % batch}
+
+
+# ── 합치기 ───────────────────────────────────────────────────────────
+
+def _carry_pass(root, lead, found, old_check, old_pass):
+    """다시 쌓은 뒤 검증 자리의 코드 트리가 앞 통과와 같으면 check·pass 를 새 머리 위에 다시 남긴다. 다르면 멈춘다."""
+    fls = _members(root, lead, found)
+    slots = _slots(found, fls)
+    before = [(s["flow"], s["tree"]) for s in batchrec.slots(old_check)]
+    now = [(m["flow"], m["tree"]) for m, _ in slots]
+    if before != now:
+        raise Stop("리드 가지가 움직여 다시 쌓았더니 검증 자리의 코드 트리가 바뀌었다 — coding-job batch check %s 부터"
+                   % found["batch"])
+    lines = ["자리: %s %s %s" % (m["flow"], m["head"], m["tree"]) for m, _ in slots]
+    head = ["코드 트리: %s" % slots[0][0]["tree"], "커밋: %s" % slots[0][0]["head"]]
+    why = "다시 쌓음 — 검증 자리의 코드 트리가 앞 통과(%s)와 같음" % old_pass["sha"][:12]
+    old_reasons = [l for l in old_pass["body"].splitlines() if l.startswith("근거: ")]
+    _put(root, found["branch"], found["tip"],
+         [("%s check: %s" % (found["batch"], why), "\n".join(head + lines)),
+          ("%s pass: %s" % (found["batch"], why), "\n".join(lines + old_reasons))], found["tip"])
+    return batchrec.read(root, lead, found["batch"])
+
+
+def merge(batch, lead):
+    root, lead = _lead(lead)
+    _conf(root, lead)
+    found = _need(root, lead, batch)
+    out = {"batch": batch, "steps": []}
+    if found["last"] != "merge":
+        passed, checked = batchrec.latest(found, "pass"), batchrec.latest(found, "check")
+        if found["last"] != "pass":
+            raise Stop("묶음 '%s' 의 마지막 단계가 pass 가 아니다(%s) — coding-job batch %s %s 부터"
+                       % (batch, found["last"], "pass" if found["last"] == "check" else "check", batch))
+        fls = _members(root, lead, found)
+        moved = _lead_head(root, fls[0][2]["lead_branch"]) != found["base"]
+        if moved:
+            found = _restack(root, lead, found, fls, "리드 가지가 움직여 다시 쌓음")
+            found = _carry_pass(root, lead, found, checked, passed)
+            passed = batchrec.latest(found, "pass")
+            out["steps"].append("리드 가지 위로 다시 쌓음(코드 트리 같음 — 앞 통과 그대로)")
+        fls = _members(root, lead, found)
+        top = found["members"][-1]
+        names = [m["flow"] for m in found["members"]]
+        lead_branch = fls[0][2]["lead_branch"]
+        why = "; ".join(l[len("근거: "):] for l in passed["body"].splitlines() if l.startswith("근거: "))
+        records = []
+        for k, (m, fl, _) in enumerate(fls, 1):
+            records.append(("%s check: 묶음 %s 검증" % (m["flow"], batch),
+                            "코드 트리: %s\n커밋: %s\n묶음: %s" % (m["tree"], m["head"], batch)))
+            records.append(("%s pass: 묶음 %s 통과 — %d개 가운데 %d번째" % (m["flow"], batch, len(fls), k),
+                            "코드 트리: %s\n묶음 트리: %s\n묶음 커밋: %s\n같이 간 흐름: %s\n근거: %s"
+                            % (m["tree"], top["tree"], passed["sha"], ", ".join(n for n in names if n != m["flow"])
+                               or "없음", why)))
+        records += [("%s merge: %s 에 합침" % (m["flow"], lead_branch), "묶음: %s" % batch) for m, _, _ in fls]
+        records.append(("%s merge: %s 에 합침" % (batch, lead_branch), "흐름: %s" % ", ".join(names)))
+        _put(root, found["branch"], found["tip"], records, found["tip"])
+        out["steps"].append("구성원 check·pass·merge 기록·묶음 merge 기록 커밋")
+        found = batchrec.read(root, lead, batch)
+    fls = [(m, work._lead_flow(m["flow"], lead)) for m in found["members"]]
+    lead_branch = fls[0][1].need_record()["lead_branch"]
+    if git(root, "merge-base", "--is-ancestor", _lead_head(root, lead_branch), found["tip"]).returncode != 0:
+        raise Stop("리드 가지(%s)가 움직여 묶음 '%s' 을 fast-forward 할 수 없다 — `coding-job batch check %s` 로 리드 가지 위에 "
+                   "다시 쌓아 검증한 뒤 pass·merge" % (lead_branch, batch, batch))
+    for _, fl in fls:
+        work.watch.stop(fl)
+    packages.call("merge", "ff", lead_worktree=root, branch=found["branch"])
+    out["steps"].append("fast-forward 합침")
+    for m, fl in fls:
+        record = fl.record()
+        if record is not None:
+            out["steps"] += ["%s: %s" % (m["flow"], s) for s in work.cleanup(fl, record)]
+    gone = git(root, "branch", "-d", found["branch"])
+    out["steps"].append("묶음 가지 지움" if gone.returncode == 0 else "묶음 가지를 지우지 못했다(%s)" % gone.stderr.strip())
+    out["flows"] = [m["flow"] for m, _ in fls]
+    return out
+
+
+# ── 가르기·빼기·상태 ─────────────────────────────────────────────────
+
+def split(batch, lead, name=None):
+    """쌓은 순서의 앞 절반을 새 묶음으로 가른다(다시 쌓지 않는다) — 뒤 절반은 이 묶음에 남고 바탕은 앞 절반의 머리. 둘 다 다시 검증한다."""
+    root, lead = _lead(lead)
+    _conf(root, lead)
+    found = _need(root, lead, batch)
+    members = found["members"]
+    if len(members) < 2:
+        raise Stop("묶음 '%s' 의 구성원이 하나다 — 가를 수 없다(원인 흐름이면 coding-job batch drop)" % batch)
+    names = batchrec.names(root, lead)
+    if name is None:
+        n = 1
+        while "%s-%d" % (batch, n) in names:
+            n += 1
+        name = "%s-%d" % (batch, n)
+    if not batchrec.NAME.match(name) or name in names:
+        raise Stop("새 묶음 이름 '%s' 을 쓸 수 없다(꼴이 틀리거나 이미 있다)" % name)
+    cut = len(members) // 2
+    front, back = members[:cut], members[cut:]
+    first = found["first"] if found["first"] in [m["flow"] for m in front] else None
+    _put(root, batchrec.branch(lead, name), front[-1]["head"],
+         [("%s split: %s 의 앞 절반" % (name, batch), shape_body(found["base"], front, first))], None)
+    _put(root, found["branch"], back[-1]["head"],
+         [("%s split: 앞 절반을 %s 로 가름" % (batch, name), shape_body(front[-1]["head"], back, None))], found["tip"])
+    return {"batch": batch, "front": {"batch": name, "members": [m["flow"] for m in front]},
+            "back": {"batch": batch, "members": [m["flow"] for m in back]},
+            "next": "coding-job batch check %s · coding-job batch check %s(먼저 합칠 것은 앞 %s)" % (name, batch, name)}
+
+
+def drop(batch, flow, lead):
+    """흐름 하나를 묶음에서 뺀다 — 그 흐름은 묶음에 들기 전 머리로 되돌리고(머리가 움직였으면 리드 가지 위로 다시 놓고, 부딪히면
+    알림), 그 위 구성원은 다시 쌓는다. 빼는 흐름은 준비를 보지 않는다(머리가 움직였거나 버렸어도 뺄 수 있다 — 버린 흐름은 묶음에서만
+    뺀다). 남은 쌓기는 새 트리라 다시 검증해야 pass 가 된다. 구성원이 남지 않으면 묶음 가지를 지운다. 흐름이 돌린 검증이 도는
+    중이면 멈춘다."""
+    root, lead = _lead(lead)
+    _conf(root, lead)
+    found = _need(root, lead, batch)
+    at = [i for i, m in enumerate(found["members"]) if m["flow"] == flow]
+    if not at:
+        raise Stop("흐름 '%s' 은 묶음 '%s' 의 구성원이 아니다(%s)" % (flow, batch, ", ".join(m["flow"] for m in found["members"])))
+    _busy(lead, found)
+    i = at[0]
+    m = found["members"][i]
+    above = [_member(lead, batch, x) for x in found["members"][i + 1:]]
+    out = {"batch": batch, "flow": flow, "steps": []}
+    try:
+        fl = work._lead_flow(flow, lead)
+        record = fl.record()
+    except Stop:
+        fl, record = None, None
+    if record is None or not fl.at.isdir(fl.worktree):
+        out["steps"].append("%s 는 흐름 기록·작업 경로가 없다(버렸거나 치움) — 묶음에서만 뺌" % flow)
+    elif _head(fl) == m["head"] and m.get("orig"):
+        try:
+            _back(fl, m["orig"])
+            out["steps"].append("%s 를 묶음에 들기 전 머리(%s)로 되돌림" % (flow, m["orig"][:12]))
+        except Stop as error:
+            work.notice("흐름 '%s' 을 묶음에 들기 전 머리로 되돌리지 못했다 — 혼자 merge·rebase 는 제 커밋만 리드 가지 위로 "
+                        "옮긴다: %s" % (flow, str(error).splitlines()[0]))
+            out["steps"].append("%s 는 되돌리지 못해 그대로 둠" % flow)
+    else:
+        back, _ = stack(batch, [fl], _lead_head(root, record["lead_branch"]), {flow: _head(fl)})
+        out["steps"].append("%s 는 머리가 움직여 리드 가지 위로 다시 놓음" % flow if back else
+                            "%s 는 머리가 움직였고 리드 가지 위로 놓다 부딪혀 그대로 둠(혼자 merge 는 제 커밋만 옮긴다)" % flow)
+    keep = found["members"][:i]
+    onto = keep[-1]["head"] if keep else found["base"]
+    stacked, left = stack(batch, [f for _, f, _ in above], onto, _origs(found))
+    members = keep + stacked
+    first = found["first"] if found["first"] in [x["flow"] for x in members] else None
+    if not members:
+        _drop_ref(root, found["branch"], found["tip"])
+        out["steps"].append("구성원이 남지 않아 묶음 가지 지움")
+        return out
+    _put(root, found["branch"], members[-1]["head"],
+         [("%s drop: %s 뺌" % (batch, flow), shape_body(found["base"], members, first))], found["tip"])
+    out["members"] = [x["flow"] for x in members]
+    out["left"] = [{"flow": n, "why": w} for n, w in left]
+    out["next"] = "coding-job batch check %s — 남은 쌓기는 새 트리라 다시 검증해야 pass 가 된다" % batch
+    return out
+
+
+def status(batch, lead):
+    root, lead = _lead(lead)
+    out = []
+    for name in [batch] if batch else batchrec.names(root, lead):
+        found = _need(root, lead, name)
+        one = {"batch": name, "branch": found["branch"], "base": found["base"], "first": found["first"],
+               "members": [m["flow"] for m in found["members"]], "last": found["last"], "slots": []}
+        last = batchrec.latest(found, "check")
+        if last is not None and found["last"] == "check":
+            for s in batchrec.slots(last):
+                try:
+                    seen = work.verify_state(work._lead_flow(s["flow"], lead), s["tree"])["state"]
+                except Stop:
+                    seen = "unknown"
+                one["slots"].append({"flow": s["flow"], "tree": s["tree"], "verify": seen})
+        one["next"] = next_action(name, found["last"], [s["verify"] for s in one["slots"]])
+        out.append(one)
+    return {"batches": out, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+
+
+def next_action(batch, last, states):
+    if last in batchrec.SHAPE:
+        return "coding-job batch check %s" % batch
+    if last == "check":
+        if states and all(s == "passed" for s in states):
+            return "coding-job batch pass %s" % batch
+        if any(s in ("failed", "dead") for s in states):
+            return "검증 실패 — " + FAILED_HINT % (batch, batch, batch)
+        return "검증 기다림(밖에 맡긴 길이면 끝난 뒤 coding-job batch pass %s)" % batch
+    if last == "pass":
+        return "coding-job batch merge %s" % batch
+    return "coding-job batch merge %s(합치다 멈춤 — 다시 부른다)" % batch

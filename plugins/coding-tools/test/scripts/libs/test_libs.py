@@ -304,6 +304,32 @@ class PluginAndVerifyTest(unittest.TestCase):
             verifyrec.state_at(rules(), top, "../x")
         self.assertEqual(verifyrec.state_at(rules(), top, tree)["state"], "none")
 
+    def test_runner_that_ends_between_read_and_check_is_not_dead(self):
+        """기록을 읽은 뒤 러너가 끝을 적고 나가면(읽기와 pid 확인 사이) dead 가 아니라 그 끝으로 판정한다."""
+        top = os.path.realpath(tempfile.mkdtemp(prefix="libs-verify-"))
+        self.addCleanup(shutil.rmtree, top, True)
+        tree = "b" * 40
+        where = verifyrec.folder(rules(), top, tree)
+        os.makedirs(where)
+        path = os.path.join(where, rules()["verify"]["state"])
+        data = {"pid": 999999, "started": time.time() - 5, "ended": None, "exit_code": None}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+
+        def ends_now(pid, at):
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(dict(data, ended=time.time(), exit_code=0), f)
+            return False
+
+        real = verifyrec.runner_alive
+        verifyrec.runner_alive = ends_now
+        self.addCleanup(setattr, verifyrec, "runner_alive", real)
+        self.assertEqual(verifyrec.state(rules(), top, tree)["state"], "passed")
+        verifyrec.runner_alive = lambda pid, at: False  # 끝 없이 러너가 없으면 그대로 dead
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        self.assertEqual(verifyrec.state(rules(), top, tree)["state"], "dead")
+
 
 class SourceTest(unittest.TestCase):
     def test_libs_know_no_package(self):

@@ -53,10 +53,11 @@ def leftovers(worktree, before, after):
     return found
 
 
-def rebase(worktree, onto, keep_conflict=False, upstream=None):
+def rebase(worktree, onto, keep_conflict=False, upstream=None, exact=False):
     """upstream 을 주면 그 뒤의 커밋(upstream..HEAD)만 옮긴다(git rebase --onto <onto> <upstream>) — onto 브랜치가 다시
     쓰여도 그 옛 커밋들이 따라오지 않는다. upstream 은 HEAD 의 조상이어야 하고, 결과의 base 가 된다. 없으면 git rebase <onto>
-    (base 는 merge-base). 이미 onto 위에 있으면(merge-base 가 onto) 둘 다 하지 않는다."""
+    (base 는 merge-base). 이미 onto 위에 있으면(merge-base 가 onto) 둘 다 하지 않는다. exact 면 upstream 이 onto 일 때만
+    하지 않는다 — onto 가 HEAD 의 조상이어도 upstream 과 onto 사이 커밋을 뺀다(묶음에서 쌓은 흐름을 앞 자리로 다시 쌓을 때)."""
     folder(worktree, "--worktree")
     if rebasing(worktree):
         raise Stop("이 작업 경로에서 리베이스가 진행 중이다 — 사람이 풀고 다시 부른다: %s" % worktree)
@@ -69,7 +70,7 @@ def rebase(worktree, onto, keep_conflict=False, upstream=None):
         cut = ok(worktree, "rev-parse", "--verify", upstream + "^{commit}")
         if git(worktree, "merge-base", "--is-ancestor", cut, "HEAD").returncode != 0:
             raise Stop("--upstream(%s)이 작업 경로 HEAD 의 조상이 아니다 — 리베이스하지 않는다: %s" % (upstream, worktree))
-    if base == target:
+    if (cut == target) if exact and upstream is not None else base == target:
         return {"rebased": False, "conflict": False, "before": before, "after": before, "base": base, "onto": target,
                 "leftovers": []}
     if upstream is not None:

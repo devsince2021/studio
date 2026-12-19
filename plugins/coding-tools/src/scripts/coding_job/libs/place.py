@@ -428,6 +428,7 @@ def settings(lead_worktree, lead, root=None):
             data["verify"]["exclude"] = records.excludes(verify.get("exclude", []), "설정 %s" % path)
             data["verify"]["reuse_never"] = reuse_never(verify, path)
             data["verify"]["narrow"] = narrow(verify, path)
+            data["_batch"] = batch(verify, path, data["verify"]["reuse_never"])
             data["_file"] = path
             data["_trusted"] = trusted_scripts(data, path)
             data["_small_forbid"] = small_forbid(data, path)
@@ -439,6 +440,28 @@ def reuse_never(verify, path):
     """설정 verify.reuse_never — 리베이스 뒤 앞 통과 재사용(libs/reuse.py)을 막는 경로 글롭. 읽기는 공용 libs/reusenever.py 한 벌
     (guard 의 리드 가지 커밋 판정이 같이 쓴다)."""
     return reusenever.of_verify(verify, path)
+
+
+BATCH_SIZE = 3  # 설정 verify.batch.size 가 없을 때 한 묶음의 흐름 수
+
+
+def batch(verify, path, never):
+    """설정 verify.batch — 묶음 검증(쌓기, coding-job batch). 칸이 없으면 None(batch 명령이 멈추고 다른 명령은 그대로). 칸:
+    size(한 묶음의 흐름 수, 1 이상 정수, 없으면 BATCH_SIZE), first(위험 흐름 글롭 — 흐름이 바꾼 파일이 걸리면 맨 아래에 두고 그
+    자리도 검증한다, 한 묶음에 하나. 없으면 verify.reuse_never 와 같은 값 never)."""
+    if "batch" not in verify:
+        return None
+    found = verify["batch"]
+    bad = "설정 %s 의 verify.batch 는 {\"size\": <1 이상 정수>, \"first\": [글롭…]} 객체다" % path
+    if not isinstance(found, dict) or set(found) - {"size", "first", "about"}:
+        raise Stop(bad)
+    size = found.get("size", BATCH_SIZE)
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise Stop(bad)
+    first = found.get("first", never)
+    if not isinstance(first, list) or not all(isinstance(v, str) and v.strip() for v in first):
+        raise Stop(bad)
+    return {"size": size, "first": list(first)}
 
 
 def narrow(verify, path):

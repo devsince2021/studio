@@ -38,6 +38,9 @@ pass 무효: 마지막 단계가 pass 인데 그 pass 커밋 본문의 코드 �
     커밋의 판정으로 돌아가고, 다시 check 하면 새 check 커밋이라 다시 리드 차례(verify-failed).
 판정 한 벌: 위 모두의 순서는 judge(git·파일을 보지 않는 몸통)에 있다 — turn_of 는 사실을 모아 넘기고, 긱 멈춤 판정(gig_block)·
     지켜보기(coding-job)도 그 답(turn·reason·prompt)만 쓴다. 경우 표는 시험 test/scripts/guard/turn_table.py.
+묶음: 묶음 검증(coding-job batch — 묶음 가지 batch/<리드>/<묶음>, 읽기는 공용 libs/batchrec.py)에 든 흐름은 리드 차례가 아니다
+    (turn none·reason batch — 지켜보기도 조용하다). 리드 턴 끝은 묶음마다 할 일을 묻는다(batch_lines): 구성 뒤 check, 검증 자리가
+    모두 통과면 pass, 실패면 batch-failed(로그로 원인 흐름을 짚어 drop, 못 짚으면 split)·죽음이면 다시 check, pass 뒤 merge.
 같은 까닭으로 세 번 잇따라 막으면 네 번째는 풀어 준다(횟수 파일은 그 작업 경로의 git 자리 — 작업 트리를 더럽히지 않는다).
 """
 import datetime
@@ -48,7 +51,7 @@ import re
 import subprocess
 
 from guard.libs import flowrules, mother
-from libs import codetree, records, sizes, verifyrec
+from libs import batchrec, codetree, records, sizes, verifyrec
 from libs.errors import Stop
 
 LIMIT = 3
@@ -572,7 +575,59 @@ def turns(rules, lead_worktree, flow=None):
     current = mother.current_fingerprint(home_dir) if found else None
     # 흐름마다 그 기록이 놓인 뿌리로 바꾼 규칙(긱 기록·검증 기록·기록 폴더가 모두 그 뿌리 아래)에 그 record 가 박은 검증에서 뺄
     # 경로(exclude — 코드 트리, 칸이 없는 옛 record 는 옛 정의)를 접는다
-    return [turn_of(flow_rules(rules, lead_worktree, g), g, home_dir, lead_worktree, current) for g in found]
+    out = [turn_of(flow_rules(rules, lead_worktree, g), g, home_dir, lead_worktree, current) for g in found]
+    return in_batch(rules, lead_worktree, out)
+
+
+def in_batch(rules, lead_worktree, found):
+    """묶음(coding-job batch — 묶음 가지 batch/<리드>/<묶음>)에 든 흐름은 리드 차례(done 뒤 check·pass 뒤 merge)가 아니다 —
+    할 일은 묶음 명령이고 리드 턴 끝은 묶음 줄(batch_lines)이 묻는다. 그런 흐름은 turn none·reason batch·batch 칸(묶음 이름).
+    묶음 가지가 없으면 리드마다 git 한 번."""
+    taken = {}
+    for lead in sorted(set(t["lead"] for t in found)):
+        taken.update(((lead, f), b) for f, b in batchrec.members(lead_worktree, lead).items())
+    for t in found:
+        batch = taken.get((t["lead"], t["flow"]))
+        if batch is None:
+            continue
+        t["batch"] = batch
+        if t["turn"] == "lead" and t["last"] in ("done", "pass"):
+            t["turn"], t["reason"] = "none", "batch"
+            t["action"] = flowrules.fill(rules["lead_actions"]["batch-member"], flow=t["flow"], batch=batch)
+    return found
+
+
+def batch_lines(rules, lead_worktree, found):
+    """리드 차례인 묶음의 할 일 줄들 — 마지막 단계가 구성(open·split·drop·restack)이면 check, check 면 자리마다 흐름이 직접 돌린
+    검증 기록(verify.run 길 — 밖에 맡긴 길은 기록이 없어 기다림)이 모두 통과면 pass·실패면 batch-failed·죽음이면 batch-dead, pass 면 merge,
+    merge(합치다 멈춤)면 다시 merge. 검증 기록 자리는 맨 위 구성원 흐름의 뿌리(flow_rules)."""
+    actions = rules["lead_actions"]
+    gigs = dict(((t["lead"], t["flow"]), t) for t in found)
+    out = []
+    for lead in sorted(set(t["lead"] for t in found)):
+        for batch in batchrec.names(lead_worktree, lead):
+            got = batchrec.read(lead_worktree, lead, batch)
+            if got is None or not got["members"]:
+                continue
+            key = None
+            if got["last"] in batchrec.SHAPE:
+                key = "batch-check"
+            elif got["last"] in ("pass", "merge"):
+                key = "batch-merge"
+            else:
+                top = gigs.get((lead, got["members"][-1]["flow"]))
+                where = flow_rules(rules, lead_worktree, top) if top else rules
+                seen = [verifyrec.state(where, lead_worktree, s["tree"])["state"]
+                        for s in batchrec.slots(batchrec.latest(got, "check"))]
+                if seen and all(v == "passed" for v in seen):
+                    key = "batch-pass"
+                elif "failed" in seen:
+                    key = "batch-failed"
+                elif "dead" in seen:
+                    key = "batch-dead"
+            if key:
+                out.append("묶음 %s: %s" % (batch, flowrules.fill(actions[key], batch=batch, flow=got["members"][-1]["flow"])))
+    return out
 
 
 def flow_rules(rules, lead_worktree, gig):
@@ -680,7 +735,7 @@ def lead_check(rules, cwd):
     if root is None:
         return None, None
     found = turns(rules, root)
-    lines = ["%s: %s" % (t["flow"], t["action"]) for t in found if t["turn"] == "lead"]
+    lines = ["%s: %s" % (t["flow"], t["action"]) for t in found if t["turn"] == "lead"] + batch_lines(rules, root, found)
     held = ["%s: %s" % (t["flow"], t["action"]) for t in found if t["reason"] == "unreached" and t["action"]]
     note = ("긱 기기에 닿지 못해 밀린 리드 명령이 있다 — " + " / ".join(held)) if held else None
     return ("리드 차례인 흐름이 있다 — " + " / ".join(lines)) if lines else None, note

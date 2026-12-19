@@ -17,6 +17,10 @@
     main.py pass <이름> [--lead] [--note <근거>] [--unverified <까닭>] [--wait [초]]  (검증 명령이 없으면 멈춤 — --unverified 로만 넘김)
     main.py rebase <이름> [--lead] [--wait [초]]  (긱 브랜치를 리드 브랜치 위로 미리 올림 — 부딪히면 긱에게 넘김)
     main.py merge <이름> [--lead] [--wait [초]]   (부딪히면 긱에게 넘기고 종료 2, 결과에 보낼 글)
+    main.py batch open <묶음> [<흐름> …] [--lead]    (묶음 검증 — done 흐름을 리드 머리 위에 차례로 쌓는다, 설정 verify.batch 가
+                                                  있을 때만. 흐름을 안 주면 done 흐름을 verify.batch.size 까지)
+    main.py batch check|pass|merge|split|drop|status <묶음> … [--lead]   (맨 위 트리를 한 번 검증·통과·한 번에 합침,
+                                                  실패면 원인 흐름 drop <묶음> <흐름> 또는 split [--as <새 묶음>])
     main.py status [<이름>] [--lead]
     main.py reauth <이름> [--lead] [--wait | --now]  (긱을 마더 세션의 지금 토큰으로 같은 대화를 이어 띄움)
     main.py reauth --all [--lead]                (계정이 어긋난 작업 긱만 전부, 기다리지 않음 — 하나라도 실패면 종료 1)
@@ -44,7 +48,7 @@ from libs.errors import Stop  # noqa: E402
 
 COMMANDS = {"open": cli.open_, "size": cli.size, "step": cli.step, "review": cli.review, "resume": cli.resume, "pause": cli.pause,
             "abandon": cli.abandon, "narrow": cli.narrow,
-            "inspect": cli.inspect, "check": cli.check, "pass": cli.pass_, "rebase": cli.rebase, "merge": cli.merge,
+            "inspect": cli.inspect, "check": cli.check, "pass": cli.pass_, "rebase": cli.rebase, "merge": cli.merge, "batch": cli.batch,
             "status": cli.status, "reauth": cli.reauth, "lead-start": cli.lead_start, "send": cli.send,
             "watch": cli.watch, "move": cli.move, "verify-state": cli.verify_state, "whoami": cli.whoami,
             "state": cli.state}

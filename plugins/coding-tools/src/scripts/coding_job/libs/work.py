@@ -10,7 +10,7 @@ import sys
 import time
 
 from coding_job.libs import changes, design, narrow as narrowing, packages, place, requirements, reuse, rewrites, watch
-from libs import bundle, codetree, flowlog, records, sock, tuning, verifyrec
+from libs import batchrec, bundle, codetree, flowlog, records, sock, tuning, verifyrec
 from libs.at import LOCAL, Unreached
 from libs.errors import Stop
 
@@ -195,6 +195,14 @@ def reached(got):
     for text in got.get("notices") or []:
         notice(text)
     return got
+
+
+def not_member(fl):
+    """묶음(coding-job batch)에 든 흐름은 혼자 check·pass·rebase·merge 하지 않는다 — 묶음 가지가 없으면 git 한 번."""
+    batch = batchrec.member_of(fl.lead_worktree, fl.lead, fl.name)
+    if batch is not None:
+        raise Stop("흐름 '%s' 은 묶음 '%s' 의 구성원이다 — 묶음으로 가거나(coding-job batch status %s) 먼저 "
+                   "`coding-job batch drop %s %s` 로 뺀다" % (fl.name, batch, batch, batch, fl.name))
 
 
 def _lead_flow(name, lead):
@@ -1568,6 +1576,7 @@ def _verify_done(command, fl, tree, commit, where="gig", what="submit", bring=Tr
 def check(name, lead, wait=None, again=False):
     fl = _lead_flow(name, lead)
     fl.need_record()
+    not_member(fl)
     can = packages.call("guard", "can", rules=rules_at(fl), records=moved_root(fl), worktree=fl.worktree, step="check",
                          at=fl.at)
     if not can["ok"]:
@@ -1808,6 +1817,7 @@ def pass_(name, lead, note, unverified=None, wait=None):
     unverified(까닭 한 줄)를 주고, 그 표시가 커밋 제목·본문·결과에 남는다(status·merge 결과에도 보인다)."""
     fl = _lead_flow(name, lead)
     fl.need_record()
+    not_member(fl)
     can = packages.call("guard", "can", rules=rules_at(fl), records=moved_root(fl), worktree=fl.worktree, step="pass",
                          at=fl.at)
     if not can["ok"]:
@@ -2008,11 +2018,13 @@ def _req_parent(fl):
 
 def _rebase_onto_lead(fl, record):
     """긱 브랜치의 흐름 커밋(제 req 부터 긱 머리까지)만 리드 브랜치 위로 — 리드가 리드 브랜치를 다시 써도 그 옛 커밋이 따라오지
-    않는다(git rebase --onto <리드 브랜치> <제 req 의 부모>). 부딪히지 않으면 rebase 기록 커밋과 옛 산출물 알림(돌려준 글).
+    않는다(git rebase --onto <리드 브랜치> <제 req 의 부모>, 제 req 의 부모가 리드 머리면 건너뜀). 부딪히지 않으면 rebase 기록 커밋과 옛 산출물 알림(돌려준 글).
     부딪히면 merge 결과 그대로."""
     if fl.machine:  # 리드 브랜치를 그 기기로 다시 보낸다(닿는 법 명령을 --branch 와 함께) — 그 기기의 리드 브랜치 위로 올린다
         attach(fl, record, record["lead_branch"])
-    got = packages.call("merge", "rebase", "--keep-conflict", worktree=fl.worktree, onto=record["lead_branch"],
+    # --exact: 제 req 의 부모가 리드 머리일 때만 건너뛴다 — 리드 머리가 긱 머리의 조상이어도 그 사이 남의 커밋(묶음에서 쌓였던
+    # 다른 구성원 커밋 등)은 옮기지 않는다
+    got = packages.call("merge", "rebase", "--keep-conflict", "--exact", worktree=fl.worktree, onto=record["lead_branch"],
                         upstream=_req_parent(fl), at=fl.at)
     left = None
     if got["rebased"]:
@@ -2047,6 +2059,7 @@ def rebase(name, lead, wait=None):
     """리드가 긱 브랜치를 리드의 지금 브랜치 위로 미리 올린다. 작업 긱이 쉬고(리뷰 긱도 일하지 않고) 작업 경로가 깨끗할 때만."""
     fl = _lead_flow(name, lead)
     record = fl.need_record()
+    not_member(fl)
     t = turn(fl)
     no_rebase(t, name)
     t = rested(fl, t, lambda x: x["work"] in REST and x["review"] in REST,
@@ -2081,6 +2094,7 @@ def rebase(name, lead, wait=None):
 def merge(name, lead, wait=None):
     fl = _lead_flow(name, lead)
     record = fl.need_record()
+    not_member(fl)
     done = {"flow": name, "steps": []}
     try:
         state = far_merged(fl) if fl.machine else packages.call("merge", "merged", lead_worktree=fl.lead_worktree,

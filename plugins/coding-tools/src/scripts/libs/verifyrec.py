@@ -48,6 +48,20 @@ def starting(data):
             and time.time() - started < tuning.seconds(START))
 
 
+def _read(path):
+    """기록 한 벌(객체), 읽을 수 없으면 None."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _ended(data):
+    return data.get("ended") is not None and isinstance(data.get("exit_code"), int)
+
+
 def state(rules, lead_worktree, tree):
     where = folder(rules, lead_worktree, tree)
     conf = rules["verify"]
@@ -57,14 +71,19 @@ def state(rules, lead_worktree, tree):
     path = os.path.join(where, conf["state"])
     if not os.path.exists(path):
         return out
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        if not isinstance(data, dict):
-            raise ValueError("객체가 아니다")
-    except (OSError, ValueError):
+    data = _read(path)
+    if data is None:
         out["state"] = "dead"
         return out
+    if not _ended(data) and not (runner_alive(data.get("pid"), where) or starting(data)):
+        # 읽은 뒤 러너가 끝을 적고 나갔을 수 있다 — 러너가 없다고 본 뒤 한 번 더 읽어 끝이 없을 때만 dead
+        data = _read(path)
+        if data is None:
+            out["state"] = "dead"
+            return out
+        alive = False
+    else:
+        alive = True
     for key in ("pid", "exit_code", "started", "ended", "flow", "commit"):
         out[key] = data.get(key)
     out["log"] = data.get("log") or out["log"]
@@ -73,9 +92,9 @@ def state(rules, lead_worktree, tree):
     if isinstance(started, (int, float)):
         out["seconds"] = int((ended if isinstance(ended, (int, float)) else time.time()) - started)
         out["minutes"] = out["seconds"] // 60
-    if ended is not None and isinstance(data.get("exit_code"), int):
+    if _ended(data):
         out["state"] = "passed" if data["exit_code"] == 0 else "failed"
-    elif runner_alive(data.get("pid"), where) or starting(data):
+    elif alive:
         out["state"] = "running"
     else:
         out["state"] = "dead"
