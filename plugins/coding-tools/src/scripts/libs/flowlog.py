@@ -22,6 +22,20 @@ def own_req(worktree, sha, folder, at=None):
     return done.returncode == 0 and bool(done.stdout.strip())
 
 
+def todo_numbers(rules, rest):
+    """제목 rest(콜론 뒤)의 할 일 번호 — 맨 앞에 이어진 '#N' 묶음만 읽는다(규칙 todo 는 그 낱말 하나의 꼴, 앞에서부터 차례로
+    맞추고 처음 안 맞는 자리에서 멈춘다). '#5 결함 대조 — #239 원자료' 는 [5] — 설명 속 '#239'(보고서·다른 저장소 번호)는
+    할 일이 아니다. guard 관문·flowlog(inspect·coding-job)가 이 한 벌을 쓴다."""
+    token = re.compile(rules["todo"])
+    found, at = [], 0
+    while True:
+        m = token.match(rest, at)
+        if not m or m.end() == at:
+            return found
+        found.append(int(m.group(1)))
+        at = m.end()
+
+
 def commits(worktree, flow, folder, rules=None, rev="HEAD", since=None, at=None):
     """(커밋 [{sha,title,step,todos,time,parents,size}] 오래된 것부터 — 첫째 부모 줄(--first-parent) — 제 req 를 못 찾으면 None, git 실패 글 또는 None).
     rules(규칙 파일의 title·todo·steps)를 주면 제목을 그 꼴로 읽어 단계·할 일 번호(todo 인 단계만)를 채우고, 안 주면 제목이 '<흐름> req:' 로
@@ -31,7 +45,6 @@ def commits(worktree, flow, folder, rules=None, rev="HEAD", since=None, at=None)
     if done.returncode != 0:
         return None, done.stderr.strip()
     title = re.compile(rules["title"]) if rules else None
-    todo = re.compile(rules["todo"]) if rules else None
     # 할 일 번호는 규칙에서 todo 인 단계(test·run — 제목 머리 '<흐름> <단계>: #N …')에서만 읽는다. 다른 단계 제목의 자유글에
     # 든 '#N'(req 요구사항 제목의 앞선 흐름 번호 등)은 할 일 번호가 아니다 — 읽으면 끝 확인이 '할 일에 없는 번호' 로 막는다.
     todo_steps = set(s["name"] for s in rules.get("steps", []) if s.get("todo")) if rules else set()
@@ -44,7 +57,7 @@ def commits(worktree, flow, folder, rules=None, rev="HEAD", since=None, at=None)
         if title:
             m = title.match(subject)
             step = m.group("step") if m and m.group("flow") == flow else None
-            todos = [int(n) for n in todo.findall(m.group("rest"))] if m and step in todo_steps else []
+            todos = todo_numbers(rules, m.group("rest")) if m and step in todo_steps else []
             rest = m.group("rest") if m else ""
         else:
             step = "req" if subject.startswith("%s req:" % flow) else None

@@ -220,19 +220,20 @@ class InspectTest(unittest.TestCase):
         _, checks = self.run_inspect()
         self.assertTrue(any("시험 커밋이 구현 커밋보다 뒤" in p for p in checks[3]["problems"]))
 
-    def test_other_repo_numbers_are_not_todos(self):
-        """커밋 제목의 다른 저장소 번호(o/r#246·PR #247·o/r#248)는 할 일 번호가 아니다 — '할 일에 없는 번호' 로 막지 않는다
-        ('example-repo #246' 이 merge 를 막았다 — 이제 그 꼴은 할 일로 읽으니 'o/r#N'·'PR #N' 으로 쓴다). 영어 제목의 낱말 뒤
-        번호(implement parser #1)와 흐름 낱말 뒤 번호(지적 #3)는 그대로 할 일 번호로 읽는다."""
+    def test_numbers_after_leading_group_are_not_todos(self):
+        """할 일 번호는 test·run 제목 콜론 뒤 맨 앞에 이어진 #N 묶음만이다. 설명 속 번호(보고서 #239·o/r#246·PR #247)는
+        '할 일에 없는 번호' 로 막지 않는다 — 'test: #5 결함 대조 — #239 원자료' 가 merge 끝 확인을 멈췄다. 맨 앞 묶음의
+        모르는 번호(#3)는 그대로 막는다."""
         self.good(skip=("review", "done"))
-        self.commit("f1 run: implement parser #1 (owner/example-repo#246)", {"a.py": "a2"})
+        self.commit("f1 test: #1 결함 대조 — #239 원자료", {"test_b.py": "t2"})
+        self.commit("f1 run: #1 #2 parser (owner/example-repo#246)", {"a.py": "a2"})
         self.commit("f1 review: 통과", {F + "/review.md": "x", F + "/reviewers/behavior.md": "x",
                                        F + "/reviewers/docs.md": "x"})
         self.commit("f1 fix: PR #247·owner/example-repo#248·PR 249 따라감", {"a.py": "a3"})
         self.commit("f1 done: 끝", {F + "/retro.md": "- R2 → doc.md\n"})
         got, checks = self.run_inspect()
         self.assertTrue(got["ok"], json.dumps(got, ensure_ascii=False))
-        self.commit("f1 run: 지적 #3 고침", {"a.py": "a4"})
+        self.commit("f1 run: #3 고침", {"a.py": "a4"})
         self.commit("f1 done: 끝", {F + "/retro.md": "- R2 → doc.md\n"})
         _, checks = self.run_inspect()
         self.assertIn("할 일에 없는 번호의 커밋이 있다: run #3", checks[3]["problems"])

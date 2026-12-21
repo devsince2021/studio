@@ -90,7 +90,7 @@ python3 plugins/coding-tools/src/scripts/guard/main.py <명령> …
 2. 제목 꼴 `coding-job.json`의 `title`, 흐름 이름은 브랜치의 것.
 3. 단계가 있고, 그 단계의 `by`가 이 긱의 역할이다(리드 단계 `req`·`plan-review-ask`·`check`·`pass`·`merge`는 긱이 남기지 못한다).
 4. 단계 사슬 — 그 단계의 `needs`가 앞 커밋에 있다, `once`면 처음이다, `pause`(plan-review-ask 뒤 plan-review 전)면 `plan-review`만.
-5. `todo` 단계(test·run)는 제목에 `#N`.
+5. `todo` 단계(test·run)는 제목 콜론 바로 뒤에 `#N`(맨 앞에 이어진 `#N` 묶음만 할 일 번호 — 설명 속 `#N`은 읽지 않는다, 공용 `libs/flowlog.py` `todo_numbers`).
 6. 관문(`gates`): `plan-outside`(plan) — `plan.md`에 `## <plan_outside.section>` 절과 목록 줄(`- 없음` 한 줄이어도, `- 없음`과 다른 줄을 섞으면 막음), 사슬에 `plan_outside.skip_after` 단계(`test`·`run` — 구현 시작)가 이미 있으면 보지 않음(이 절 전에 설계를 낸 흐름); `plan-handled`(test·run) — `plan-review.md` `## 지적` 마다 `plan.md` `## 설계 검토 처리`에 처리 줄; `test-first`(run) — `#N`이 `plan.md` 할 일에 있고, `TDD 예외`가 아니면 앞에 `test: #N` 커밋; `code-handled`(done) — `review.md` `## 지적`마다 `## 처리` 줄. `narrow-checked`(done) — 좁은 검사 증거(규칙 `narrow.file`, 흐름 기록 폴더 안 — `coding-job narrow`가 씀)가 있고 읽히고, `checks`가 모두 종료 0이고, 기록 폴더 밖에 커밋 안 된 변경(올린 것·안 올린 것·추적 안 된 파일)이 없고, 증거의 `tree`가 지금 머리의 코드 트리(기록 폴더만 뺀 정의)와 같아야 함 — 어떤 검사를 돌릴지는 모른다(설정 `verify.narrow`는 coding-job 몫).
 
 흐름 한 번의 커밋 = HEAD에서 거슬러 제 `req` 커밋까지 — 제목이 `<흐름> req:`이면서 **제 기록 폴더(`folder`, 리드가 든 자리)의 `requirements.md`를 건드린 커밋**(`flowrules.own_req`). 리드들이 같은 바탕을 받아 다른 리드의 같은 이름 흐름 커밋이 이력에 들기 때문에 제목만으로는 가리지 않는다. 긱 브랜치는 리베이스·앞으로만 합침으로 한 줄이라 그 사이 커밋은 모두 이 흐름의 것이다(코드만 바꾼 단계·빈 커밋 포함, 리베이스로 해시가 바뀌어도 경로는 그대로). `turns`·`can`·긱 커밋 판정·긱·리드 Stop이 이 한 함수를 쓰고, inspect·coding-job도 같은 판정이다. 곁 단계(`side: true` — `rebase`)는 어느 단계 사이에나 오고 앞 단계·멈춤 판정과 "마지막 단계"에 들지 않는다.

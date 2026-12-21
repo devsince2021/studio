@@ -234,10 +234,13 @@ class ChainTest(Base):
         self.assertBlocked(self.bash('git commit -m "f1 test: 번호 없음"'), "#N")
         self.assertBlocked(self.bash('git commit -m "f1 test: PR #1 따라감"'), "#N")
 
-    def test_english_title_todo_number(self):
-        """영문 낱말 바로 뒤 할 일 번호(implement parser #2)도 관문이 읽는다 — 0.8.2 가 버려 test·run 이 막혔다."""
+    def test_todo_number_only_leading_group(self):
+        """할 일 번호는 콜론 뒤 맨 앞에 이어진 #N 묶음만 — 설명 속 #N 은 읽지 않는다(낱말 뒤 번호만 있으면 막고 꼴을 알린다).
+        맨 앞 묶음 #1 #2 는 둘 다 할 일이라 #2(TDD 예외)만 있는 꼴과 달리 #1 의 시험 먼저 관문에 걸린다."""
         self.repo.to("handled")
-        self.assertAllowed(self.bash('git commit -m "f1 run: update docs #2"'))
+        self.assertBlocked(self.bash('git commit -m "f1 run: update docs #2"'), "맨 앞")
+        self.assertAllowed(self.bash('git commit -m "f1 run: #2 문서 — #1 은 보고서 번호"'))
+        self.assertBlocked(self.bash('git commit -m "f1 run: #2 #1 문서"'), "시험 커밋")
 
     def test_run_before_test_refused(self):
         self.repo.to("handled")

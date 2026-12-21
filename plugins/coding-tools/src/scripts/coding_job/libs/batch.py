@@ -1,7 +1,8 @@
 """묶음 검증(쌓기) — coding-job batch open·check·pass·merge·split·drop·status. 리드가 직접 부른다.
 
-done 흐름 여럿을 리드 가지 머리 위에 차례로 리베이스해 쌓고(흐름 k 는 흐름 k-1 의 머리 위), 맨 위 트리를 지금 검증 길(verify.run
-또는 submit·confirm) 그대로 한 번 검증한 뒤 리드 가지를 묶음 머리로 한 번 fast-forward 한다. 위험 흐름(설정 verify.batch.first —
+done 뒤 합치기 전(마지막 단계 done·check·pass) 흐름 여럿을 리드 가지 머리 위에 차례로 리베이스해 쌓고(흐름 k 는 흐름 k-1 의
+머리 위), 맨 위 트리를 지금 검증 길(verify.run 또는 submit·confirm) 그대로 한 번 검증한 뒤 리드 가지를 묶음 머리로 한 번
+fast-forward 한다. 다른 기기 긱의 흐름은 바탕을 그 기기로 보내 그 기기 작업 경로에서 쌓고 쌓은 머리를 리드 저장소로 받아 온다. 위험 흐름(설정 verify.batch.first —
 흐름이 바꾼 파일이 걸림, 기본은 verify.reuse_never)은 맨 아래에 두고 그 자리도 검증한다(한 묶음에 하나).
 상태는 묶음 가지 batch/<리드>/<묶음> 위의 빈 커밋 제목으로만 남는다(읽기는 공용 libs/batchrec.py). 묶음 기록 커밋은 체크아웃 없이
 git commit-tree·update-ref 로 쓴다. 판정은 종료 코드뿐이다 — 로그를 해석하지 않는다.
@@ -10,7 +11,8 @@ git commit-tree·update-ref 로 쓴다. 판정은 종료 코드뿐이다 — 로
 import time
 
 from coding_job.libs import packages, place, rewrites, work
-from libs import batchrec, codetree, records, reusenever
+from libs import batchrec, bundle, codetree, records, reusenever, tuning
+from libs.at import LOCAL, Unreached, unreached
 from libs.git import git
 from libs.errors import Stop
 
@@ -56,19 +58,65 @@ def _lead_head(root, branch):
     return place.ok(root, "rev-parse", "--verify", "refs/heads/" + branch)
 
 
+READY = ("done", "check", "pass")  # 구성원이 될 수 있는 마지막 단계 — done 뒤 합치기 전 차례 전부(묶음 통과가 그 흐름의 통과)
+
+
 def _ready(fl, name):
-    """구성원이 될 수 있나 — 같은 기기, 마지막 단계 done, 작업 긱 쉼·리뷰 긱 없음, 리베이스 없음, 작업 경로 깨끗. 아니면 멈춘다."""
+    """구성원이 될 수 있나 — 마지막 단계 done·check·pass, 작업 긱 쉼·리뷰 긱 없음, 리베이스 없음, 작업 경로 깨끗. 아니면 멈춘다."""
     record = fl.need_record()
-    if record.get("machine"):
-        raise Stop("흐름 '%s' 의 긱은 다른 기기(%s)에 있다 — 묶음에는 같은 기기의 흐름만 넣는다" % (name, record["machine"]))
     t = work.turn(fl)
     work.no_rebase(t, name)
-    if t.get("last") != "done":
-        raise Stop("흐름 '%s' 의 마지막 단계가 done 이 아니다(%s)" % (name, t.get("last")))
+    if t.get("last") not in READY:
+        raise Stop("흐름 '%s' 의 마지막 단계가 %s 가 아니다(%s)" % (name, "·".join(READY), t.get("last")))
     if t["work"] not in work.REST or t["review"] != "absent":
         raise Stop("흐름 '%s' 의 긱이 아직 돈다(작업 긱 %s, 리뷰 긱 %s)" % (name, t["work"], t["review"]))
     work.need_clean(fl)
     return record, t
+
+
+STATUS_LIMIT = "CODING_TOOLS_CODING_JOB_WATCH_VERIFY_STATUS_LIMIT_SECONDS"  # 상태 명령 한 번의 한계 — 지켜보기(watch.py)와 같은 값
+REACH_LIMIT = "CODING_TOOLS_CODING_JOB_REACH_SECONDS"  # 다른 기기에 닿는지 볼 때의 한계(work._reaching 과 같은 값)
+
+
+def _joinable(fl, name, t, conf):
+    """새로 들일 때만 더 보는 것 — 들이면 그 흐름 혼자의 차례를 해치는 경우 멈춘다.
+    - check: 흐름이 혼자 돌린 검증(verify.run)이 아직 돌면 멈춘다 — 쌓으면 도는 검증 밑의 파일이 바뀌어 그 코드 트리의 기록이
+      다른 파일로 통과할 수 있다(묶음의 _busy 와 같은 선). 밖에 맡긴 길(submit·confirm)은 상태 명령(verify.status)이 끝났다고
+      (통과·실패·죽음) 답할 때만 들인다 — 도는 중이거나, 상태 명령이 없거나 못 돌아 알 수 없으면 멈춘다(밖 검증이 긱 작업 경로를
+      읽는 동안 쌓으면 섞인 파일로 그 트리의 통과가 남고, 빠진 뒤 혼자 pass 가 그 통과를 받을 수 있다).
+    - pass: 통과가 유효하고 리드 가지가 제 req 의 부모 그대로면 멈춘다 — 혼자 merge 가 리베이스 없이 그 통과로 합친다. 리드 가지가
+      움직였으면 혼자 merge 도 리베이스 뒤 다시 검증해야 하니 구성원이 된다."""
+    last = t.get("last")
+    if last == "check":
+        checked = [s for s in t["steps"] if s["step"] == "check"][-1]
+        tree = place.body_tree(fl.worktree, checked["sha"], fl.at)
+        if tree and work.verify_state(fl, tree)["state"] == "running":
+            raise Stop("흐름 '%s' 이 혼자 돌린 검증이 아직 도는 중이다 — 쌓으면 도는 검증 밑의 파일이 바뀐다. 끝난 뒤 넣거나 "
+                       "통과했으면 혼자 `coding-job pass %s`" % (name, name))
+        if place.verify_way(conf) == "outside":
+            _outside_done(fl, name, checked["sha"], conf)
+    elif last == "pass":
+        valid, _ = work.pass_valid(fl, t)
+        record = fl.record()
+        if valid and _lead_head(fl.lead_worktree, record["lead_branch"]) == work._req_parent(fl):
+            raise Stop("흐름 '%s' 은 pass 가 유효하고 리드 가지가 그 바탕 그대로다 — 묶음 없이 혼자 `coding-job merge %s`"
+                       % (name, name))
+
+
+def _outside_done(fl, name, sha, conf):
+    """밖에 맡긴 혼자 검증이 끝났나 — 상태 명령(verify.status)이 끝(통과·실패·죽음)이라 답해야 지나간다."""
+    if not conf["verify"].get("status"):
+        raise Stop("흐름 '%s' 이 밖에 맡긴 혼자 검증이 도는지 알 수 없다(상태 명령 verify.status 가 없다) — 쌓으면 도는 검증 밑의 "
+                   "파일이 바뀔 수 있어 넣지 않는다. 통과했으면 혼자 `coding-job pass %s`, 실패면 고친 뒤 다시 check. 묶음에 넣으려면 "
+                   "설정에 verify.status 를 둔다" % (name, name))
+    tree, commit = work.check_body(fl, sha)
+    got = work.outside_status(fl, conf, tree, commit, timeout=tuning.seconds(STATUS_LIMIT))
+    if got["state"] == "running":
+        raise Stop("흐름 '%s' 이 밖에 맡긴 혼자 검증이 아직 도는 중이다(verify.status) — 쌓으면 도는 검증 밑의 파일이 바뀐다. "
+                   "끝난 뒤 넣거나 통과했으면 혼자 `coding-job pass %s`" % (name, name))
+    if got["state"] == "unrun":
+        raise Stop("흐름 '%s' 이 밖에 맡긴 혼자 검증이 도는지 알 수 없다(상태 명령을 돌리지 못함: %s) — 넣지 않는다"
+                   % (name, got["why"]))
 
 
 def _member(lead, batch, m):
@@ -166,50 +214,129 @@ def _back(fl, orig):
     return True
 
 
+NOT_BACK = " — 묶음에 들기 전 머리로 되돌리지 못해 다른 구성원 커밋 위에 남음"
+
+
 def _leave(fl, orig, why):
-    """묶음에서 빠지는 흐름을 본래 머리로 되돌리고 빠진 까닭 한 줄을 돌려준다(되돌리지 못하면 알림)."""
+    """묶음에서 빠지는 흐름을 본래 머리로 되돌리고 빠진 까닭 한 줄을 돌려준다. 되돌리지 못하면 알리고 까닭에 그 사실(NOT_BACK)을
+    덧붙인다 — 되돌렸다고 말하지 않게."""
     try:
         _back(fl, orig)
     except Stop as error:
         work.notice("흐름 '%s' 을 묶음에 들기 전 머리(%s)로 되돌리지 못했다 — 다른 구성원 커밋 위에 남았다(혼자 merge·rebase 는 제 "
                     "커밋만 리드 가지 위로 옮긴다): %s" % (fl.name, (orig or "")[:12], str(error).splitlines()[0]))
+        return why + NOT_BACK
     return why
+
+
+def _onto_ref(fl, batch):
+    """다른 기기 흐름을 쌓을 바탕을 그 기기 저장소에 잠시 두는 이름 — 리베이스 동안만."""
+    return "refs/coding-job/%s/onto" % batchrec.branch(fl.lead, batch)
+
+
+def _send_onto(fl, batch, onto):
+    """다른 기기 흐름이면 쌓을 바탕(리드 저장소에 있는 커밋)을 그 기기 저장소로 옮긴다 — 혼자 rebase·move 가 쓰는 묶음 길
+    (libs/bundle.py carry: 받는 쪽이 이미 가진 커밋은 뺀다). 리드 저장소 쪽 임시 이름은 옮기자마자, 그 기기 쪽은 리베이스 뒤
+    (_drop_onto) 지운다. 같은 기기면 아무것도 안 한다."""
+    if fl.at.local:
+        return
+    ref = _onto_ref(fl, batch)
+    place.ok(fl.lead_worktree, "update-ref", ref, onto)
+    try:
+        bundle.carry(LOCAL, fl.lead_worktree, fl.at, fl.root, [(ref, ref)],
+                     have=("HEAD", "refs/heads/" + fl.need_record()["lead_branch"]))
+    finally:
+        place.ok(fl.lead_worktree, "update-ref", "-d", ref)
+
+
+def _drop_onto(fl, batch):
+    if not fl.at.local:
+        git(fl.root, "update-ref", "-d", _onto_ref(fl, batch), at=fl.at)
+
+
+def _bring(fl, head):
+    """다른 기기 흐름의 쌓은 머리를 리드 저장소로 받아 온다(묶음 가지·fast-forward 는 리드 저장소에서) — 혼자 검증을 리드 쪽에서
+    맡길 때와 같은 길(work.bring_gig_commit — 고정 이름 refs/coding-job/gig/<리드>/<흐름>, 긱 치울 때 지운다). 같은 기기면 할 것 없음."""
+    if not fl.at.local:
+        work.bring_gig_commit(fl, head)
 
 
 def stack(batch, fls, onto, origs=None):
     """흐름들을 onto 위에 차례로 쌓는다 — 흐름마다 제 req 의 부모 뒤 커밋만 앞 머리 위로(merge rebase). 부딪히거나 쌓다 멈추면 그
-    흐름은 묶음에 들기 전 머리(origs[흐름], 없으면 쌓기 전 머리)로 되돌리고 빠진다.
+    흐름은 묶음에 들기 전 머리(origs[흐름], 없으면 쌓기 전 머리)로 되돌리고 빠진다. 다른 기기 흐름은 바탕을 그 기기로 보내 그 기기
+    작업 경로에서 쌓고, 쌓은 머리를 리드 저장소로 받아 온다(_send_onto·_bring) — 다음 흐름의 바탕과 묶음 가지가 리드 저장소에 있다.
+    쌓다 어느 흐름의 기기에 닿지 못하면(Unreached) 이 부름에서 이미 옮긴 흐름들을 부름 전 머리로 되돌리고 멈춘다 — 묶음 기록을
+    쓰지 않으니 기록과 작업 경로가 어긋나지 않게(그 기기 흐름은 닿지 못해 손대지 못했을 수 있다 — 알림에 싣는다).
     돌려주는 것: (구성원 [{flow, head, tree, orig}], 빠진 것 [(흐름, 까닭)])."""
-    members, left = [], []
-    for fl in fls:
-        before = _head(fl)
-        orig = (origs or {}).get(fl.name) or before
-        try:
-            got = packages.call("merge", "rebase", "--exact", worktree=fl.worktree, onto=onto,
-                                upstream=work._req_parent(fl), at=fl.at)
-        except Stop as error:
-            left.append((fl.name, _leave(fl, orig, str(error).splitlines()[0])))
-            continue
-        try:
-            if got["rebased"]:
-                found = rewrites.pairs(fl.at, fl.worktree, "%s..%s" % (got["base"], got["before"]),
-                                       "%s..%s" % (got["onto"], got["after"]))
-                packages.call("merge", "record", worktree=fl.worktree,
-                              title=work.rebase_title(fl, got["base"], got["onto"], " (묶음 %s)" % batch),
-                              body=rewrites.body(found), at=fl.at)
-                work._remap_record(fl, fl.record(), found)
-                work.leftovers_notice(fl, got)
-            head = _head(fl)
-            tree = place.code_tree(fl.worktree, head, fl.rules, fl.at)
-        except Stop as error:
-            left.append((fl.name, _leave(fl, orig, "쌓은 뒤 멈춤: %s" % str(error).splitlines()[0])))
-            continue
-        members.append({"flow": fl.name, "head": head, "tree": tree, "orig": orig})
-        onto = head
+    members, left, moved = [], [], []  # moved: 이 부름에서 머리를 옮겼을 수 있는 흐름 [(Flow, 부름 전 머리)]
+    try:
+        for fl in fls:
+            fl.at.need_reach(tuning.seconds(REACH_LIMIT))  # 다른 기기면 먼저 닿는지 — 닿지 못한 것을 부딪힘으로 읽지 않게
+            before = _head(fl)
+            orig = (origs or {}).get(fl.name) or before
+            moved.append((fl, before))
+            try:
+                _send_onto(fl, batch, onto)
+                got = packages.call("merge", "rebase", "--exact", worktree=fl.worktree, onto=onto,
+                                    upstream=work._req_parent(fl), at=fl.at)
+            except Stop as error:
+                _lost(fl, error)
+                left.append((fl.name, _leave(fl, orig, str(error).splitlines()[0])))
+                continue
+            finally:
+                _drop_onto(fl, batch)
+            try:
+                if got["rebased"]:
+                    found = rewrites.pairs(fl.at, fl.worktree, "%s..%s" % (got["base"], got["before"]),
+                                           "%s..%s" % (got["onto"], got["after"]))
+                    packages.call("merge", "record", worktree=fl.worktree,
+                                  title=work.rebase_title(fl, got["base"], got["onto"], " (묶음 %s)" % batch),
+                                  body=rewrites.body(found), at=fl.at)
+                    work._remap_record(fl, fl.record(), found)
+                    work.leftovers_notice(fl, got)
+                head = _head(fl)
+                tree = place.code_tree(fl.worktree, head, fl.rules, fl.at)
+                _bring(fl, head)
+            except Stop as error:
+                _lost(fl, error)
+                left.append((fl.name, _leave(fl, orig, "쌓은 뒤 멈춤: %s" % str(error).splitlines()[0])))
+                continue
+            members.append({"flow": fl.name, "head": head, "tree": tree, "orig": orig})
+            onto = head
+    except Unreached as error:
+        raise Unreached(_unwind(moved, error))
     for name, why in left:
-        work.notice("흐름 '%s' 은 쌓다 부딪혀(또는 멈춰) 묶음에 들기 전 머리로 되돌리고 묶음에서 뺐다 — 혼자 `coding-job merge %s`"
-                    "(부딪히면 긱에게 넘긴다): %s" % (name, name, why))
+        said = ("빼긴 했으나 묶음에 들기 전 머리로 되돌리지 못했다" if why.endswith(NOT_BACK) else
+                "묶음에 들기 전 머리로 되돌리고 묶음에서 뺐다")
+        work.notice("흐름 '%s' 은 쌓다 부딪혀(또는 멈춰) %s — 혼자 `coding-job merge %s`(부딪히면 긱에게 넘긴다): %s"
+                    % (name, said, name, why))
     return members, left
+
+
+def _lost(fl, error):
+    """쌓다 멈춘 까닭이 그 기기에 닿지 못함이면(Unreached, 또는 다른 기기 git 의 도달 실패 글) Unreached 로 올린다 — 부딪힘처럼
+    그 흐름만 빼지 않고 쌓기 전체를 되돌린다."""
+    if isinstance(error, Unreached):
+        raise error
+    if not fl.at.local and unreached(str(error)):
+        raise Unreached(str(error))
+
+
+def _unwind(moved, error):
+    """쌓다 기기에 닿지 못했을 때 — 이 부름에서 옮긴 흐름들을 부름 전 머리로 되돌리고 멈출 글을 만든다."""
+    back, stuck = [], []
+    for fl, before in moved:
+        try:
+            if _back(fl, before):
+                back.append(fl.name)
+        except Stop as failed:  # Unreached 도 — 닿지 못한 그 기기 흐름은 손대지 못했을 수 있다
+            stuck.append("%s(%s)" % (fl.name, str(failed).splitlines()[0]))
+    text = "쌓다 기기에 닿지 못했다 — 묶음을 바꾸지 않고 멈춘다: %s" % str(error).splitlines()[0]
+    if back:
+        text += ". 이 부름에서 옮긴 흐름은 부름 전 머리로 되돌림: %s" % ", ".join(back)
+    if stuck:
+        text += ". 되돌리지 못함(기기가 돌아오면 그 흐름 작업 경로를 본다): %s" % ", ".join(stuck)
+    return text + ". 기기가 돌아오면 다시 부른다"
 
 
 def _origs(found):
@@ -251,6 +378,7 @@ def open_(batch, flows, lead):
                 raise Stop("흐름 '%s' 은 이미 묶음 '%s' 에 들었다" % (name, taken[name]))
             fl = work._lead_flow(name, lead)
             record, t = _ready(fl, name)
+            _joinable(fl, name, t, conf)
             seen = work.inspect(name, lead)
             if not seen["ok"]:
                 raise Stop("흐름 '%s' 의 끝 확인이 통과하지 않았다(coding-job inspect %s):\n%s" % (name, name, "\n".join(
@@ -262,7 +390,7 @@ def open_(batch, flows, lead):
         done_at = [s["time"] for s in t["steps"] if s["step"] == "done"][-1]
         picked.append((fl, record, done_at, risky(fl, globs)))
     if not picked:
-        raise Stop("묶음에 넣을 done 흐름이 없다(같은 기기·긱 쉼·작업 경로 깨끗·다른 묶음에 없음)")
+        raise Stop("묶음에 넣을 흐름이 없다(마지막 단계 done·check·pass, 긱 쉼·작업 경로 깨끗·다른 묶음에 없음)")
     if len(set(p[1]["lead_branch"] for p in picked)) != 1:
         raise Stop("흐름들의 리드 브랜치가 다르다 — 한 묶음에는 같은 리드 브랜치의 흐름만")
     picked.sort(key=lambda p: p[2])
@@ -517,8 +645,17 @@ def drop(batch, flow, lead):
     try:
         fl = work._lead_flow(flow, lead)
         record = fl.record()
+    except Unreached as error:
+        raise Stop("흐름 '%s' 의 기기에 닿지 못했다 — 묶음에서 빼지 않고 멈춘다(그 기기 작업 경로는 쌓인 채다). 기기가 돌아오면 "
+                   "다시 `coding-job batch drop %s %s`: %s" % (flow, batch, flow, str(error).splitlines()[0]))
     except Stop:
         fl, record = None, None
+    if record is not None and not fl.at.local:
+        try:  # 닿지 않음을 '작업 경로 없음'(버렸거나 치움)으로 읽지 않게 — isdir 은 닿지 못해도 False 다
+            fl.at.need_reach(tuning.seconds(REACH_LIMIT))
+        except Unreached as error:
+            raise Stop("흐름 '%s' 의 기기에 닿지 못했다 — 묶음에서 빼지 않고 멈춘다(그 기기 작업 경로는 쌓인 채다). 기기가 "
+                       "돌아오면 다시 `coding-job batch drop %s %s`: %s" % (flow, batch, flow, str(error).splitlines()[0]))
     if record is None or not fl.at.isdir(fl.worktree):
         out["steps"].append("%s 는 흐름 기록·작업 경로가 없다(버렸거나 치움) — 묶음에서만 뺌" % flow)
     elif _head(fl) == m["head"] and m.get("orig"):

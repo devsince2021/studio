@@ -184,46 +184,39 @@ class FlowLogTest(unittest.TestCase):
         head = self.git("rev-parse", "HEAD~1")
         self.assertEqual(flowlog.commits(self.repo, "f1", FOLDER, since=head), (None, None))
 
-    def test_todo_rule_skips_other_repo_numbers(self):
-        """규칙 todo(제목 rest 의 할 일 번호 — guard 관문·flowlog·inspect 가 같은 정규식으로 읽는다). 다른 저장소 번호는 명시적인
-        꼴만 건너뛴다 — 붙은 `<이름>#N`·`<owner>/<repo>#N`, `PR`·`MR`·`issue`·`pull`(·`pull request`) 바로 뒤 `#N`(대소문자 무관,
-        빈칸 있든 없든), `#` 없는 `PR N`. 그 밖의 영문 낱말 뒤(`parser #3`·`example-repo #246`)·한국어 낱말 뒤·숫자 뒤는 할 일이다 —
-        할 일 번호를 놓치면 멀쩡한 test·run 커밋이 관문에 막혀 남의 번호 하나 더 읽기보다 비싸다."""
-        todo = rules()["todo"]
+    def test_todo_numbers_read_only_leading_group(self):
+        """할 일 번호(flowlog.todo_numbers — guard 관문·flowlog·inspect 가 같은 한 벌)는 제목 rest 맨 앞에 이어진 '#N' 묶음만
+        읽는다. 처음 '#N' 이 아닌 낱말에서 멈추고, 설명 속 '#N'(보고서 번호·다른 저장소 번호)은 할 일이 아니다 — 흐름 test 커밋
+        '#5 결함 대조 — #239 원자료' 의 239 를 할 일로 읽어 merge 끝 확인이 멈췄다."""
+        r = rules()
         table = [
             ("#1 시험", [1]),
-            ("#1 #2 둘", [1, 2]),
-            ("#1,#2·#3 (#4)", [1, 2, 3, 4]),
-            ("지적 #3 고침", [3]),
-            ("고침 #3", [3]),
-            ("할 일 #3", [3]),
-            ("todo #3", [3]),
-            ("TODO #3", [3]),
-            ("implement parser #3", [3]),
-            ("#1 parser, step #2", [1, 2]),
-            ("implement #1 and #2", [1, 2]),
-            ("fix #3", [3]),
-            ("#2 문서 (example-repo #246 반영)", [2, 246]),
-            ("owner/example-repo #246", [246]),
-            ("PR #246 따라감", []),
-            ("pr #246", []),
-            ("PR 246 따라감", []),
-            ("PR#246", []),
-            ("MR #5·mr#6", []),
-            ("issue #7·Issue#8·ISSUE #9", []),
-            ("pull #10·Pull#11·pull request #12", []),
-            ("(PR #13)", []),
-            ("owner/example-repo#246", []),
-            ("example-repo#246", []),
+            ("#5 #6 둘 다", [5, 6]),
+            ("#1 #2", [1, 2]),
+            ("#1,#2·#3 (#4)", [1, 2, 3]),
+            ("#5 결함 대조 — #239 원자료", [5]),
+            ("#2 문서 (example-repo #246 반영)", [2]),
             ("#1 구현 — PR #247·o/r#248·issue #249 뒤", [1]),
-            ("implement #1 (PR #246)", [1]),
+            ("#1 parser, step #2", [1]),
+            ("#5: 시험", [5]),
+            ("지적 #3 고침", []),
+            ("implement parser #3", []),
+            ("implement #1 and #2", []),
+            ("PR #246 따라감", []),
+            ("owner/example-repo#246", []),
+            ("#0 없음", []),
+            ("#12abc", []),
+            ("#3x #4", []),
         ]
         for rest, want in table:
             with self.subTest(rest=rest):
-                self.assertEqual([int(n) for n in re.findall(todo, rest)], want)
-        self.commit("f1 run: implement parser #1 (PR #246 반영)", "a.py")
+                self.assertEqual(flowlog.todo_numbers(r, rest), want)
+        self.commit("f1 test: #5 결함 대조 — #239 원자료", "a.py")
         found, _ = flowlog.commits(self.repo, "f1", FOLDER, rules())
-        self.assertEqual(found[-1]["todos"], [1])
+        self.assertEqual(found[-1]["todos"], [5])
+        self.commit("f1 run: #5 #6 구현 (PR #246 반영)", "b.py")
+        found, _ = flowlog.commits(self.repo, "f1", FOLDER, rules())
+        self.assertEqual(found[-1]["todos"], [5, 6])
 
     def test_not_found_and_git_failure(self):
         self.assertEqual(flowlog.commits(self.repo, "f2", FOLDER, rules()), (None, None))

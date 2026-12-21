@@ -7,8 +7,8 @@
   "worktree": "{lead_worktree}-gig-{flow}",
   "names": {"work": "{lead} gig {flow}", "review": "{lead} gig {flow} review"},
   "title": "^(?P<flow>[A-Za-z0-9][A-Za-z0-9-]*) (?P<step>[a-z-]+): (?P<rest>\\S.*)$",
-  "todo": "(?<![A-Za-z0-9_])(?<!\\b(?i:pr|mr) )(?<!\\b(?i:issue) )(?<!\\b(?i:pull) )(?<!\\b(?i:pull request) )#([1-9][0-9]*)\\b",
-  "todo_about": "제목 rest 의 할 일 번호 #N(test·run 은 하나 이상). 다른 저장소 번호는 명시적인 꼴만 건너뛴다 — 글자·숫자에 붙은 '<이름>#N'(owner/repo#3·example-repo#3·PR#3)과 'PR'·'MR'·'issue'·'pull'·'pull request'(대소문자 무관) 바로 뒤 한 칸의 '#N'(PR #3). 'PR N' 은 '#' 이 없어 처음부터 읽지 않는다. 그 밖의 낱말 뒤(implement parser #3·step #2·example-repo #246·지적 #3)·숫자 뒤(#1 #2)는 할 일로 읽는다 — 다른 저장소 번호는 'owner/repo#N'·'PR #N' 으로 쓴다.",
+  "todo": "#([1-9][0-9]*)(?![0-9A-Za-z_])[\\s,·]*",
+  "todo_about": "제목 rest(콜론 뒤)의 할 일 번호 #N(test·run 은 하나 이상) — 이 정규식은 낱말 하나(#N 과 뒤 빈칸·쉼표·가운뎃점)의 꼴이고, rest 맨 앞에서부터 차례로 맞춰 처음 안 맞는 자리에서 멈춘다(libs/flowlog.py todo_numbers). 그래서 맨 앞에 이어진 #N 묶음만 할 일이다 — '#5 #6 시험' 은 5·6, '#5 결함 대조 — #239 원자료' 는 5, 'implement parser #3'·'PR #3 따라감' 은 없음. 설명 속 #N(보고서·다른 저장소 번호)은 읽지 않는다.",
   "steps": [
     {"name": "req", "by": "lead", "needs": [], "once": true, "empty": false, "required": true, "todo": false, "gates": [],
      "turn": "work", "about": "요구사항(0번) — coding-job open 이 긱 브랜치 첫 커밋으로"},

@@ -429,10 +429,31 @@ def probe(fl, record=None):
                         home=record.get("home") or _home(),
                         verify_root=fl.root, session=sessions, at=fl.at)
     if fl.machine:
+        got["batch_verify"] = _batch_verify(fl)
         got["at"] = time.time()
         os.makedirs(fl.local, exist_ok=True)
         _save_json(os.path.join(fl.local, "facts.json"), got)
     return got
+
+
+def _batch_verify(fl):
+    """다른 기기 흐름이 마지막 단계 check 인 묶음의 검증 자리면 그 자리 트리들의 검증 기록 상태 {트리: 상태} — 그 기록은 그 기기에
+    있어(흐름이 직접 돌린 묶음 검증) 리드 턴 끝 훅(guard batch_lines — 그 기기에 닿지 않는다)이 facts.json 의 이 칸으로 읽는다.
+    batch status 와 같은 길(verify_state). 묶음 자리가 아니면 빈 것. 읽지 못한 트리는 싣지 않는다(훅은 모름으로 본다)."""
+    out = {}
+    batch = batchrec.members(fl.lead_worktree, fl.lead).get(fl.name)
+    found = batchrec.read(fl.lead_worktree, fl.lead, batch) if batch else None
+    if found is None or found["last"] != "check":
+        return out
+    for s in batchrec.slots(batchrec.latest(found, "check")):
+        if s["flow"] == fl.name and s["tree"] not in out:
+            try:
+                out[s["tree"]] = verify_state(fl, s["tree"])["state"]
+            except Unreached:
+                raise
+            except Stop:
+                continue
+    return out
 
 
 def turn(fl, notice=True):

@@ -25,7 +25,7 @@ import re
 import tempfile
 
 from guard.libs import danger, flowrules, reusebreak, shell
-from libs import codetree, sizes
+from libs import codetree, flowlog, sizes
 from libs.errors import Stop
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
@@ -340,9 +340,9 @@ def commit_problem(rules, role, gig, args):
     problems = flowrules.chain_problems(rules, seen, step)
     if problems:
         return problems[0]
-    todos = [int(n) for n in re.findall(rules["todo"], m.group("rest"))]
+    todos = flowlog.todo_numbers(rules, m.group("rest"))
     if steps[step].get("todo") and not todos:
-        return "'%s' 커밋 제목에 할 일 번호 #N 이 있어야 한다(예: %s %s: #1 …)" % (step, gig["flow"], step)
+        return "'%s' 커밋 제목의 콜론 바로 뒤에 할 일 번호 #N 이 있어야 한다(예: %s %s: #1 #2 …) — 맨 앞에 이어진 #N 만 할 일로 읽는다" % (step, gig["flow"], step)
     for gate in steps[step].get("gates", []):
         why = gate_problem(rules, gig, gate, found, todos)
         if why:

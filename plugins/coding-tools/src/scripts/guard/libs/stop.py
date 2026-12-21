@@ -515,7 +515,8 @@ def turn_of(rules, gig, home_dir, lead_worktree=None, current=None, ending=None)
            "work": work, "review": review, "turn": "none", "action": None, "reason": None, "prompt": None,
            "stale_token": [], "rebase": got.get("rebase"), "verify": got.get("verify"), "paused": False,
            "asked": asked, "answered": False, "fix_sent": False, "transcript": got.get("transcript"),
-           "waiting_for": got.get("waiting_for") or {"work": None, "review": None}, "lead_seat": seat}
+           "waiting_for": got.get("waiting_for") or {"work": None, "review": None}, "lead_seat": seat,
+           "batch_verify": (got.get("batch_verify") or {}) if far else None}
     if lead_worktree:
         # 지문 견주기는 리드 자리에서만 — 리드가 아닌 세션의 토큰과 견주면 멀쩡한 긱을 '옛 토큰'으로 본다
         out["stale_token"] = stale(rules, lead_worktree, gig, {"work": work, "review": review},
@@ -580,7 +581,8 @@ def turns(rules, lead_worktree, flow=None):
 
 
 def in_batch(rules, lead_worktree, found):
-    """묶음(coding-job batch — 묶음 가지 batch/<리드>/<묶음>)에 든 흐름은 리드 차례(done 뒤 check·pass 뒤 merge)가 아니다 —
+    """묶음(coding-job batch — 묶음 가지 batch/<리드>/<묶음>)에 든 흐름은 리드 차례(done 뒤 check, check 뒤 검증 기다림·pass,
+    pass 뒤 merge)가 아니다 —
     할 일은 묶음 명령이고 리드 턴 끝은 묶음 줄(batch_lines)이 묻는다. 그런 흐름은 turn none·reason batch·batch 칸(묶음 이름).
     묶음 가지가 없으면 리드마다 git 한 번."""
     taken = {}
@@ -591,7 +593,7 @@ def in_batch(rules, lead_worktree, found):
         if batch is None:
             continue
         t["batch"] = batch
-        if t["turn"] == "lead" and t["last"] in ("done", "pass"):
+        if t["turn"] in ("lead", "verify") and t["last"] in ("done", "check", "pass"):  # check: 혼자 맡긴·돌린 검증 차례도
             t["turn"], t["reason"] = "none", "batch"
             t["action"] = flowrules.fill(rules["lead_actions"]["batch-member"], flow=t["flow"], batch=batch)
     return found
@@ -600,7 +602,8 @@ def in_batch(rules, lead_worktree, found):
 def batch_lines(rules, lead_worktree, found):
     """리드 차례인 묶음의 할 일 줄들 — 마지막 단계가 구성(open·split·drop·restack)이면 check, check 면 자리마다 흐름이 직접 돌린
     검증 기록(verify.run 길 — 밖에 맡긴 길은 기록이 없어 기다림)이 모두 통과면 pass·실패면 batch-failed·죽음이면 batch-dead, pass 면 merge,
-    merge(합치다 멈춤)면 다시 merge. 검증 기록 자리는 맨 위 구성원 흐름의 뿌리(flow_rules)."""
+    merge(합치다 멈춤)면 다시 merge. 검증 기록 자리는 자리 흐름의 뿌리(flow_rules) — 그 흐름이 다른 기기면 기록은 그 기기에 있어
+    coding-job 이 그 기기에서 읽어 facts.json 에 둔 batch_verify 칸(batch status 와 같은 판정, 없으면 모름)."""
     actions = rules["lead_actions"]
     gigs = dict(((t["lead"], t["flow"]), t) for t in found)
     out = []
@@ -615,9 +618,7 @@ def batch_lines(rules, lead_worktree, found):
             elif got["last"] in ("pass", "merge"):
                 key = "batch-merge"
             else:
-                top = gigs.get((lead, got["members"][-1]["flow"]))
-                where = flow_rules(rules, lead_worktree, top) if top else rules
-                seen = [verifyrec.state(where, lead_worktree, s["tree"])["state"]
+                seen = [slot_state(rules, lead_worktree, gigs.get((lead, s["flow"])), s["tree"])
                         for s in batchrec.slots(batchrec.latest(got, "check"))]
                 if seen and all(v == "passed" for v in seen):
                     key = "batch-pass"
@@ -628,6 +629,15 @@ def batch_lines(rules, lead_worktree, found):
             if key:
                 out.append("묶음 %s: %s" % (batch, flowrules.fill(actions[key], batch=batch, flow=got["members"][-1]["flow"])))
     return out
+
+
+def slot_state(rules, lead_worktree, gig, tree):
+    """묶음 검증 자리 하나의 검증 기록 상태. 다른 기기 흐름이면 facts.json 의 batch_verify(그 기기에서 읽은 것), 아니면 리드
+    작업 경로 아래 그 흐름 뿌리의 기록."""
+    if gig and gig.get("machine"):
+        return (gig.get("batch_verify") or {}).get(tree, "unknown")
+    where = flow_rules(rules, lead_worktree, gig) if gig else rules
+    return verifyrec.state(where, lead_worktree, tree)["state"]
 
 
 def flow_rules(rules, lead_worktree, gig):
