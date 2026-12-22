@@ -142,12 +142,12 @@ def rebase(args):
 
 
 def batch(args):
-    """묶음 검증(쌓기) — batch open·check·pass·merge·split·drop·status(coding_job/libs/batch.py)."""
+    """묶음 검증(쌓기) — batch open·add·check·pass·merge·split·drop·status(coding_job/libs/batch.py)."""
     from coding_job.libs import batch as batching
     p = argparse.ArgumentParser(prog="main.py batch")
-    p.add_argument("what", choices=("open", "check", "pass", "merge", "split", "drop", "status"))
+    p.add_argument("what", choices=("open", "add", "check", "pass", "merge", "split", "drop", "status"))
     p.add_argument("batch", nargs="?")
-    p.add_argument("flows", nargs="*", help="open: 넣을 흐름(안 주면 done 흐름을 verify.batch.size 까지), drop: 뺄 흐름 하나")
+    p.add_argument("flows", nargs="*", help="open: 넣을 흐름(안 주면 done 흐름을 verify.batch.size 까지), add: 더할 흐름 하나, drop: 뺄 흐름 하나")
     p.add_argument("--lead", help="리드 세션 이름(기록이 하나면 안 줘도 된다)")
     p.add_argument("--again", action="store_true", help="check: verify.run 길에서 끝난 검증(실패·죽음)을 다시 돌린다")
     p.add_argument("--note", help="pass: 근거 한 줄")
@@ -159,10 +159,14 @@ def batch(args):
         p.error("묶음 이름을 준다")
     if o.what == "drop" and len(o.flows) != 1:
         p.error("drop 은 뺄 흐름 하나를 준다")
-    if o.what not in ("open", "drop") and o.flows:
+    if o.what == "add" and len(o.flows) != 1:
+        p.error("add 는 더할 흐름 하나를 준다")
+    if o.what not in ("open", "add", "drop") and o.flows:
         p.error("%s 에는 흐름을 주지 않는다" % o.what)
     if o.what == "open":
         return _out(batching.open_(o.batch, o.flows, o.lead))
+    if o.what == "add":  # 부딪혀 긱에게 넘겼어도 종료 0 — 넘기기가 이 명령의 한 끝(혼자 rebase 와 같다, 결과에 보낸 글)
+        return _out(batching.add(o.batch, o.flows[0], o.lead))
     if o.what == "check":
         return _out(batching.check(o.batch, o.lead, o.again))
     if o.what == "pass":

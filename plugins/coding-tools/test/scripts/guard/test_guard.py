@@ -239,6 +239,7 @@ class ChainTest(Base):
         맨 앞 묶음 #1 #2 는 둘 다 할 일이라 #2(TDD 예외)만 있는 꼴과 달리 #1 의 시험 먼저 관문에 걸린다."""
         self.repo.to("handled")
         self.assertBlocked(self.bash('git commit -m "f1 run: update docs #2"'), "맨 앞")
+        self.assertBlocked(self.bash('git commit -m "f1 run: #2a 문서"'), "맨 앞")
         self.assertAllowed(self.bash('git commit -m "f1 run: #2 문서 — #1 은 보고서 번호"'))
         self.assertBlocked(self.bash('git commit -m "f1 run: #2 #1 문서"'), "시험 커밋")
 

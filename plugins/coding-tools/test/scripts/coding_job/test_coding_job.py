@@ -2781,6 +2781,42 @@ class WatchTellTest(WatchCase):
         self.assertEqual(flip, [None, None, None])  # 사이에 도는 중이 끼면 다시 센다
         self.assertEqual(passed[0], "verify")
 
+    def test_rebase_stuck_needs_two_in_a_row(self):
+        # 리드 명령(batch open 의 쌓기·rebase·merge)이 긱 작업 경로에서 리베이스를 돌리는 그 잠깐(표지 없는 진행 중 리베이스 —
+        # guard 는 rebase other·rebase-stuck)을 한 번 본 것으로 '긱이 리베이스 충돌을 못 풀었다'를 알리지 않는다 — 내려감·검증 dead
+        # 처럼 두 번 잇따라 볼 때만. 사이에 리베이스 없음이 끼면 다시 센다
+        code = ("import json, os, sys, types; from coding_job.libs import watch, place\n"
+                "rules = json.load(open(place.RULES))\n"
+                "fl = types.SimpleNamespace(rules=rules, name='f1', lead='l1', lead_worktree=sys.argv[1], local=sys.argv[1],\n"
+                "                           record=lambda: {})\n"
+                "box = {'rebase': 'other'}\n"
+                "watch._probe = lambda fl, record: {'tip': 'a', 'work': 'idle', 'review': 'absent', 'rebase': box['rebase'],\n"
+                "                                   'steps': [{'sha': 'a', 'step': 'done'}]}\n"
+                "def turns(*a, **k):\n"
+                "    if box['rebase']:\n"
+                "        t = {'turn': 'lead', 'reason': 'rebase-stuck', 'action': rules['lead_actions']['rebase-stuck']}\n"
+                "    else:\n"
+                "        t = {'turn': 'none', 'reason': None, 'action': None}\n"
+                "    return {'coding_jobs': [dict(t, asked=None, answered=False, last='done')]}\n"
+                "watch.packages.call = turns\n"
+                "watch.outside_status = lambda *a, **k: None\n"
+                "memo = watch.Memo()\n"
+                "twice = [watch.tick(fl, {}, memo, n) for n in (0, 15)]\n"
+                "memo = watch.Memo()\n"
+                "flip = []\n"
+                "for n, seen in enumerate(('other', None, 'other')):\n"
+                "    box['rebase'] = seen\n"
+                "    flip.append(watch.tick(fl, {}, memo, n * 15))\n"
+                "print(json.dumps([twice, flip], ensure_ascii=False))\n")
+        env = dict(self.env, CODING_TOOLS_CODING_JOB_WATCH_DELIVERY_SECONDS="2")
+        done = subprocess.run([sys.executable, "-c", code, self.tmp], cwd=SCRIPTS, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        twice, flip = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertIsNone(twice[0], twice)  # 리드 명령이 돌리는 리베이스의 한 순간 — 알리지 않는다
+        self.assertIn("리베이스 충돌을 못 풀었다", twice[1])
+        self.assertEqual(flip, [None, None, None])
+
     def test_the_watcher_follows_the_turn_table(self):
         # 지켜보기는 차례 판정(guard stop.judge)의 답을 그대로 옮긴다 — 경우 표(guard 시험의 turn_table.py)의 칸마다 알릴 종류를
         # 본다(따로 판정하지 않는다: 확인 창·내려감·쉼·물음·검증 끝 모두 차례의 reason·prompt 로). 내려감은 두 번 잇따라 볼 때
@@ -3056,7 +3092,10 @@ class TuningTest(unittest.TestCase):
               # 새로 — 상태 명령 한 번의 시간 한계 30초(걸린 ssh 가 지켜보기 전체를 멈췄다, 넘으면 '돌리지 못했다')
               "CODING_TOOLS_CODING_JOB_WATCH_VERIFY_STATUS_LIMIT_SECONDS": 30.0,
               # 새로 — reauth·pause 가 다른 기기의 긱에 닿는지 가리는 한계 15초(넘으면 닿지 못함 — 리드 턴 끝을 막지 않고 밀림)
-              "CODING_TOOLS_CODING_JOB_REACH_SECONDS": 15.0}
+              "CODING_TOOLS_CODING_JOB_REACH_SECONDS": 15.0,
+              # 새로 — 리베이스 뒤 재사용에서 겹침을 넘기기 전 합친 트리 가벼운 검사(verify.reuse_overlap_check) 한 명령의 기본 한계
+              # 1시간(잠금 줄을 기다리는 VM 검사도 들어갈 수 있어 넉넉히, 설정 verify.reuse_overlap_seconds 가 있으면 그 값)
+              "CODING_TOOLS_CODING_JOB_REUSE_OVERLAP_CHECK_SECONDS": 3600.0}
 
     def files(self):
         # 플러그인 한 벌 .env.* 에서 이 패키지 몫(열쇠 앞머리 CODING_TOOLS_CODING_JOB_)만
@@ -3197,7 +3236,8 @@ class LeadSettingsTest(FlowCase):
         with open(os.path.join(SRC, "presets", "settings.json"), encoding="utf-8") as f:
             never = json.load(f)["verify"]["reuse_never"]  # 칸이 없으면 플러그인 기본
         self.assertEqual(got["verify"], {"run": ["make", "l1"], "submit": [], "confirm": [], "status": [], "at": "gig",
-                                         "exclude": [], "reuse_never": never, "narrow": []})
+                                         "exclude": [], "reuse_never": never, "reuse_overlap_ok": [],
+                                         "reuse_overlap_check": [], "reuse_overlap_seconds": None, "narrow": []})
         self.assertNotIn("terminal", got)
         self.assertNotIn("model", got)
 
@@ -6414,6 +6454,103 @@ class ReuseTest(FlowCase):
         self.assertIn("리베이스로 코드 트리가 바뀌어 pass 가 무효", done.stderr)
         self.assertNotIn("재사용", git(self.gig, "log", "--format=%s"))
 
+    def overlapped(self, files, **verify):
+        """files(경로 → 첫 줄 바꿀 글) 를 바탕에 두고 흐름이 첫 줄을, 리드가 끝 줄을 바꿔 겹치게 한다(부딪히지 않음). 마지막
+        설정은 확인 명령 늘 실패 + verify."""
+        for rel in files:
+            self.lead_commit(rel, "a\n1\n2\n3\n4\n5\nb\n")
+        self.passed()
+        self.gig_commit("f1 fix: 겹침", dict((rel, "A\n1\n2\n3\n4\n5\nb\n") for rel in files))
+        self.gig_commit("f1 done: 다시")
+        self.conf(submit=["true"], confirm=["true"])
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        self.conf(submit=["true"], confirm=["false"], **verify)
+        for rel in files:
+            self.write(self.lead, rel, "a\n1\n2\n3\n4\n5\nB\n")
+        git(self.lead, "add", "-A")
+        git(self.lead, "commit", "-qm", "lead 겹침")
+
+    # 합친 트리(지금 머리)에서 도는지 — 흐름의 첫 줄(A)과 바탕의 끝 줄(B)이 함께 있어야 0
+    MERGED = ["sh", "-c", "grep -qx A web/AGENTS.md && grep -qx B web/AGENTS.md"]
+
+    def test_overlap_ok_with_check_reuses(self):
+        self.overlapped(["web/AGENTS.md", "docs/C/spec.md"], reuse_overlap_ok=["AGENTS.md", "docs/*"],
+                        reuse_overlap_check=[self.MERGED, ["true"]])
+        got = self.js("merge", "f1")
+        self.assertIn("앞 통과 재사용·check·pass 기록 커밋", got["steps"])
+        reused = got["reused"]["reused"]
+        self.assertEqual(reused["overlap_ok"], ["docs/C/spec.md(docs/*)", "web/AGENTS.md(AGENTS.md)"])
+        self.assertEqual([c["exit_code"] for c in reused["overlap_checks"]], [0, 0])
+        for step in ("pass: 재사용", "check: 앞 통과 재사용"):
+            body = git(self.lead, "log", "-1", "--format=%B", "--grep", "^f1 %s" % step)
+            line = [n for n in body.splitlines() if n.startswith("겹침 넘김")]
+            self.assertEqual(len(line), 1, body)
+            self.assertIn("겹침 넘김(verify.reuse_overlap_ok): docs/C/spec.md(docs/*), web/AGENTS.md(AGENTS.md)", line[0])
+            self.assertIn("합친 트리 가벼운 검사(verify.reuse_overlap_check) 2개 통과", line[0])
+            self.assertIn("true 종료 0", line[0])
+
+    def test_overlap_ok_without_check_reruns(self):
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_ok=["AGENTS.md"])
+        notices = self.notices_of_merge()
+        self.assertTrue(any("verify.reuse_overlap_check" in n and "web/AGENTS.md" in n for n in notices), notices)
+
+    def test_overlap_check_failure_reruns(self):
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_ok=["AGENTS.md"],
+                        reuse_overlap_check=[["true"], ["sh", "-c", "echo 금지어; exit 3"]])
+        notices = self.notices_of_merge()
+        self.assertTrue(any("verify.reuse_overlap_check" in n and "종료 3" in n for n in notices), notices)
+        self.assertNotIn("재사용", git(self.gig, "log", "--format=%s"))
+
+    def test_overlap_check_timeout_reruns(self):
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_ok=["AGENTS.md"], reuse_overlap_check=[["sleep", "60"]])
+        notices = self.notices_of_merge()
+        self.assertTrue(any("verify.reuse_overlap_check" in n and "시간 한계" in n for n in notices), notices)
+
+    def test_overlap_seconds_from_settings_extends_limit(self):
+        # 시험 조절 값(3초)을 넘는 검사도 설정 verify.reuse_overlap_seconds 안이면 끝까지 기다린다(잠금 줄을 기다리는 VM 검사)
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_ok=["AGENTS.md"], reuse_overlap_check=[["sleep", "4"]],
+                        reuse_overlap_seconds=30)
+        got = self.js("merge", "f1")
+        self.assertEqual([c["exit_code"] for c in got["reused"]["reused"]["overlap_checks"]], [0])
+
+    def test_overlap_seconds_from_settings_shortens_limit(self):
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_ok=["AGENTS.md"], reuse_overlap_check=[["sleep", "2"]],
+                        reuse_overlap_seconds=1)
+        notices = self.notices_of_merge()
+        self.assertTrue(any("verify.reuse_overlap_check" in n and "시간 한계 1초" in n for n in notices), notices)
+
+    def test_overlap_seconds_bad_value_stops(self):
+        self.overlapped(["web/AGENTS.md"])
+        for bad in (0, -1, "60", True):
+            self.conf(submit=["true"], confirm=["false"], reuse_overlap_ok=["AGENTS.md"], reuse_overlap_check=[["true"]],
+                      reuse_overlap_seconds=bad)
+            self.assertIn("verify.reuse_overlap_seconds", self.flow("check", "f1", ok=False).stderr, bad)
+
+    def test_overlap_ok_partial_reruns(self):
+        self.overlapped(["web/AGENTS.md", "shared.txt"], reuse_overlap_ok=["AGENTS.md"], reuse_overlap_check=[["true"]])
+        notices = self.notices_of_merge()
+        line = [n for n in notices if "겹친다" in n]
+        self.assertTrue(line, notices)
+        self.assertIn("shared.txt", line[0])
+        self.assertNotIn("web/AGENTS.md", line[0])
+
+    def test_overlap_ok_does_not_bypass_never(self):
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_ok=["AGENTS.md"], reuse_overlap_check=[["true"]])
+        self.lead_commit("web/package.json", "{}\n")
+        notices = self.notices_of_merge()
+        self.assertTrue(any("verify.reuse_never" in n and "web/package.json(package.json)" in n for n in notices), notices)
+
+    def test_overlap_ok_default_empty_reruns(self):
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_check=[["true"]])
+        self.assertTrue(any("겹친다" in n and "web/AGENTS.md" in n for n in self.notices_of_merge()))
+
+    def test_overlap_settings_bad_value_stops(self):
+        self.overlapped(["web/AGENTS.md"], reuse_overlap_ok=["AGENTS.md", ""])
+        self.assertIn("verify.reuse_overlap_ok", self.flow("merge", "f1", ok=False).stderr)
+        self.conf(submit=["true"], confirm=["false"], reuse_overlap_ok=["AGENTS.md"], reuse_overlap_check=[[]])
+        self.assertIn("verify.reuse_overlap_check", self.flow("check", "f1", ok=False).stderr)  # 설정은 check 첫머리에 읽는다
+
     def notices_of_merge(self):
         """멈춘 merge 의 멈춤 글 줄들 — 재사용하지 못한 까닭이 붙는다."""
         done = self.flow("merge", "f1", ok=False)
@@ -6431,6 +6568,49 @@ class ReuseTest(FlowCase):
         self.conf(submit=["true"], confirm=["false"], reuse_never=["docs/*"])
         self.lead_commit("docs/a.md", "x\n")
         self.assertTrue(any("docs/a.md(docs/*)" in n for n in self.notices_of_merge()))
+
+    def passed_with(self, files):
+        """흐름이 files 를 더 바꾼 뒤 check·pass 를 다시 남긴다(확인 명령은 뒤에 늘 실패로)."""
+        self.passed()
+        self.gig_commit("f1 fix: 계약", files)
+        self.gig_commit("f1 done: 다시")
+        self.conf(submit=["true"], confirm=["true"])
+        self.js("check", "f1")
+        self.js("pass", "f1")
+        self.conf(submit=["true"], confirm=["false"])
+
+    CONTRACT = {"api/contract/UserContract.java": "package api.contract;\n\npublic class UserContract {\n  public static class Page {}\n}\n"}
+
+    def test_flow_contract_reused_when_base_does_not_use_it(self):
+        self.passed_with(self.CONTRACT)
+        self.lead_commit("app/Other.java", "package app;\n\nclass Other { User user; }\n")
+        got = self.js("merge", "f1")
+        self.assertIn("앞 통과 재사용·check·pass 기록 커밋", got["steps"])
+        self.assertEqual(got["reused"]["reused"]["contracts"], ["api/contract/UserContract.java"])
+        body = git(self.lead, "log", "-1", "--format=%B", "--grep", "^f1 pass: 재사용")
+        self.assertIn("흐름 쪽 계약: api/contract/UserContract.java", body)
+
+    def test_flow_contract_reruns_when_base_uses_it(self):
+        self.passed_with(self.CONTRACT)
+        self.lead_commit("app/Use.java", "package app;\n\nimport api.contract.UserContract;\n\nclass Use {}\n")
+        notices = self.notices_of_merge()
+        self.assertTrue(any("api/contract/UserContract.java" in n and "app/Use.java" in n for n in notices), notices)
+
+    def test_flow_contract_nested_name_used_by_base_reruns(self):
+        self.passed_with(self.CONTRACT)
+        self.lead_commit("app/Use.java", "package app;\n\nclass Use { Page page; }\n")  # 같은 이름 — 쓰는 자리로 본다
+        self.assertTrue(any("app/Use.java" in n for n in self.notices_of_merge()))
+
+    def test_flow_contract_ts_export_used_by_base_reruns(self):
+        self.passed_with({"packages/contract/src/user.ts": "export interface UserDto { id: string }\n"})
+        self.lead_commit("web/a.ts", "import { UserDto } from '@org/shared';\n")
+        self.assertTrue(any("packages/contract/src/user.ts" in n and "web/a.ts" in n for n in self.notices_of_merge()))
+
+    def test_flow_never_path_of_unknown_form_reruns(self):
+        self.passed_with({"web/package.json": "{}\n"})
+        self.lead_commit("lead.txt", "x")
+        notices = self.notices_of_merge()
+        self.assertTrue(any("verify.reuse_never" in n and "web/package.json(package.json)" in n for n in notices), notices)
 
     def test_unverified_pass_is_not_reused(self):
         self.conf()
@@ -6465,6 +6645,39 @@ class ReuseTest(FlowCase):
         self.assertIn("재사용", got["note"])
         self.assertIn("pass 유효", self.js("merge", "f1")["steps"])
 
+    def test_check_reuses_when_only_records_changed_after_pass(self):
+        """pass 뒤 긱이 흐름 기록만 고쳐 fix·done 을 다시 남겨도(코드 트리 같음) check 는 맡기지 않고 앞 통과를 다시 쓴다."""
+        self.passed()
+        first = git(self.gig, "log", "-1", "--format=%H", "--grep", "^f1 pass:").strip()
+        self.gig_commit("f1 fix: 처리 — 기록 해시 맞춤", {self.rec("asks.md"): "기록 해시 맞춤\n"})
+        self.gig_commit("f1 done: 기록 고침", {self.rec("retro.md"): "## 요구 대조\n\n- R1 → calc.py(고침)\n"})
+        self.conf(submit=["false"], confirm=["false"])  # 맡기는 명령이 돌면 check 가 멈춘다 — 재사용으로만 지나간다
+        got = self.js("check", "f1")
+        self.assertFalse(got["submitted"])
+        self.assertIn("재사용: 앞 통과 %s, 코드 트리 같음" % first[:12], got["note"])
+        body = self.last_body("pass")
+        self.assertIn("코드 트리: %s" % got["tree"], body)
+        self.assertIn("커밋: %s" % git(self.gig, "rev-parse", "HEAD~2").strip(), body)  # check·pass 앞 done 커밋
+        self.assertIn("pass 유효", self.js("merge", "f1")["steps"])
+
+    def test_check_submits_when_code_changed_after_pass(self):
+        self.passed()
+        self.gig_commit("f1 fix: 코드 고침", {"calc.py": "def add(a, b):\n    return b + a\n"})
+        self.gig_commit("f1 done: 끝", {self.rec("retro.md"): "## 요구 대조\n\n- R1 → calc.py(고침)\n"})
+        got = self.js("check", "f1")
+        self.assertTrue(got["submitted"])
+        self.assertNotIn("재사용", got["note"])
+
+    def test_check_does_not_reuse_unverified_pass_of_same_tree(self):
+        self.conf()
+        self.until_done()
+        self.js("check", "f1")
+        self.js("pass", "f1", "--unverified", "시험")
+        self.gig_commit("f1 done: 기록 고침", {self.rec("retro.md"): "## 요구 대조\n\n- R1 → calc.py(고침)\n"})
+        self.conf(submit=["true"])
+        got = self.js("check", "f1")
+        self.assertTrue(got["submitted"])
+
     def test_run_way_does_not_launch_on_reuse(self):
         mark = os.path.join(self.tmp, "ran")
         self.conf(run=["sh", "-c", "echo x >> %s" % mark])
@@ -6490,6 +6703,34 @@ class ReuseMatchTest(unittest.TestCase):
         self.assertEqual(reuse.matches("docs/a/b.md", ["docs/*"]), "docs/*")
         self.assertIsNone(reuse.matches("x/docs/b.md", ["docs/*"]))
         self.assertEqual(reuse.matches("anything", ["*"]), "*")
+
+    def names(self, path, text, never=("*contract*", "libs")):
+        sys.path.insert(0, SCRIPTS)
+        from coding_job.libs import reuse
+        return reuse.contract_names(path, [text], list(never))
+
+    def test_contract_names_java(self):
+        got = self.names("api/contract/UserContract.java", "public class UserContract { interface Port {} }\nenum Kind {}\n")
+        self.assertEqual(got, {"UserContract", "Port", "Kind", "contract"})
+        self.assertIsNone(self.names("api/contract/package-info.java", "package api.contract;\n"))
+
+    def test_contract_names_ts(self):
+        got = self.names("libs/x/src/index.ts", "export const a = 1;\nexport type B = string;\nexport { c, d as e };\n"
+                         "export default class F {}\nexport async function g() {}\n")
+        self.assertEqual(got, {"src", "libs", "a", "B", "c", "d", "e", "F", "g"})
+        self.assertIsNone(self.names("libs/x/src/index.ts", "export * from './user';\n"))
+        self.assertIsNone(self.names("libs/x/src/a.js", "module.exports = { a };\n"))
+        self.assertIsNone(self.names("libs/x/src/global.d.ts", "declare const X: number;\n"))  # export 없음 — 전역 선언
+
+    def test_contract_names_python(self):
+        got = self.names("libs/shared/__init__.py", "import os\nVALUE = 1\nclass A:\n    x = 2\nasync def f():\n    pass\n")
+        self.assertEqual(got, {"shared", "libs", "VALUE", "A", "f"})
+        self.assertIsNone(self.names("libs/shared/user.py", "from .base import *\n"))
+
+    def test_contract_names_unknown_forms(self):
+        self.assertIsNone(self.names("api/contract/user.proto", "message User {}\n"))
+        self.assertIsNone(self.names("libs/x/build.gradle.kts", ""))
+        self.assertIsNone(self.names("libs/x/A.kt", "fun a() {}\n"))
 
 
 class NarrowTest(FlowCase):
@@ -6848,11 +7089,12 @@ class BatchTest(FlowCase):
         """묶음 구성원은 리드 차례(done 뒤 check)가 아니고, 리드 턴 끝은 묶음의 할 일을 묻는다."""
         self.done_flow("fa", {"a.txt": "a\n"})
         self.done_flow("fb", {"b.txt": "b\n"})
-        self.assertIn("coding-job check fa", self.lead_stop())
+        self.assertIn("coding-job batch open b-fa fa fb", self.lead_stop())
         self.js("batch", "open", "b1", "fa", "fb")
         said = self.lead_stop()
         self.assertIn("coding-job batch check b1", said)
         self.assertNotIn("coding-job check fa", said)
+        self.assertNotIn("batch open", said)  # 이미 구성원 — 지금 동작 그대로
         turns = json.loads(subprocess.run(
             [sys.executable, os.path.join(SCRIPTS, "guard", "main.py"), "turns", "--rules",
              os.path.join(SRC, "rules", "coding-job.json"), "--worktree", self.lead], stdout=subprocess.PIPE,
@@ -6864,6 +7106,90 @@ class BatchTest(FlowCase):
         self.assertIn("coding-job batch merge b1", self.lead_stop())
         self.js("batch", "merge", "b1")
         self.assertNotIn("b1", self.lead_stop())
+
+    def test_watch_member_not_lead_turn(self):
+        """지켜보기는 흐름이 묶음에 든 뒤 그 흐름의 리드 차례 알림을 되풀이하지 않는다 — 묶음에 들어도 맨 아래 구성원은 긱 사실(끝
+        커밋·긱 상태·검증)이 그대로라, 사실이 바뀔 때만 다시 묻는 차례(guard turns)가 묶음에 들기 전 것으로 남으면 안 된다."""
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        events = os.path.join(self.tmp, "watch-fa")
+        os.makedirs(events)
+        code = ("import json, subprocess, sys, types; from coding_job.libs import watch, place\n"
+                "rules = json.load(open(place.RULES))\n"
+                "fl = types.SimpleNamespace(rules=rules, name='fa', lead='l1', lead_worktree=sys.argv[1], local=sys.argv[2],\n"
+                "                           record=lambda: {})\n"
+                "watch._probe = lambda fl, record: {'tip': 'a', 'work': 'idle', 'review': 'absent', 'steps': [{'sha': 'a'}]}\n"
+                "watch.outside_status = lambda *a, **k: None\n"
+                "memo = watch.Memo()\n"
+                "out = [watch.tick(fl, {}, memo, 0)]\n"
+                "done = subprocess.run([sys.executable, sys.argv[3], 'batch', 'open', 'b1', 'fa', 'fb'], cwd=sys.argv[1],\n"
+                "                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)\n"
+                "assert done.returncode == 0, done.stderr\n"
+                "out += [watch.tick(fl, {}, memo, n) for n in (120, 240)]\n"
+                "print(json.dumps([out, memo.turn.get('reason') if memo.turn else None], ensure_ascii=False))\n")
+        env = dict(self.env, CODING_TOOLS_CODING_JOB_WATCH_REPEAT_SECONDS="60", CODING_TOOLS_CODING_JOB_WATCH_DELIVERY_SECONDS="2")
+        done = subprocess.run([sys.executable, "-c", code, self.lead, events, ENTRY], cwd=SCRIPTS, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        out, reason = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertIn("리드 차례", out[0])  # 묶음 전 — 혼자 가면 다음 할 일(batch open 권함)
+        self.assertEqual(out[1:], [None, None], out)
+        self.assertEqual(reason, "batch")
+
+    def turns(self, flow=None):
+        return json.loads(subprocess.run(
+            [sys.executable, os.path.join(SCRIPTS, "guard", "main.py"), "turns", "--rules",
+             os.path.join(SRC, "rules", "coding-job.json"), "--worktree", self.lead] + (["--flow", flow] if flow else []),
+            stdout=subprocess.PIPE, universal_newlines=True, env=self.env).stdout)["coding_jobs"]
+
+    def test_batch_open_suggested_instead_of_check(self):
+        """verify.batch 가 있고 혼자 가면 check 할 흐름이 둘 이상이면 리드 턴 끝·status·turns(지켜보기 알림이 옮기는 답)가 흐름마다의
+        check 대신 batch open 한 줄을 권한다 — 흐름 하나만 물어도(--flow) 같은 리드의 다른 흐름을 함께 센다."""
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.assertIn("coding-job check fa", self.lead_stop())  # 하나뿐 — 지금처럼 check
+        self.done_flow("fb", {"b.txt": "b\n"})
+        said = self.lead_stop()
+        self.assertIn("coding-job batch open b-fa fa fb", said)
+        self.assertNotIn("coding-job check", said)
+        self.assertEqual(said.count("batch open"), 1, said)  # 같은 줄은 한 번
+        for flow in ("fa", "fb"):
+            self.assertIn("coding-job batch open b-fa fa fb", self.turns(flow)[0]["action"])
+            row = [r for r in self.js("status", flow)["coding_jobs"] if r["flow"] == flow][0]
+            self.assertIn("coding-job batch open b-fa fa fb", row["action"])
+        command = self.turns("fa")[0]["action"].split(" — ")[0].split()
+        self.assertEqual(command[:3], ["coding-job", "batch", "open"])
+        got = self.js(*command[1:])  # 권한 줄이 그대로 돈다
+        self.assertEqual([m["flow"] for m in got["members"]], ["fa", "fb"])
+
+    def test_batch_open_suggestion_split_by_size(self):
+        """size 상한을 지켜 고르게 나눈다(5개·size 4 → 3·2). 나눠서 하나만 남는 묶음은 없다."""
+        self.conf(batch={"size": 4})
+        for name in ("fa", "fb", "fc", "fd", "fe"):
+            self.done_flow(name, {"%s.txt" % name: name + "\n"})
+        said = self.lead_stop()
+        self.assertIn("coding-job batch open b-fa fa fb fc", said)
+        self.assertIn("coding-job batch open b-fd fd fe", said)
+        self.assertNotIn("coding-job check", said)
+
+    def test_batch_open_suggestion_name_not_taken(self):
+        """권하는 묶음 이름이 이미 있으면 뒤에 번호를 붙인다. 이미 구성원인 흐름은 셈에 들지 않는다."""
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        self.js("batch", "open", "b-fb", "fa")
+        self.done_flow("fc", {"c.txt": "c\n"})
+        self.done_flow("fd", {"d.txt": "d\n"})
+        said = self.lead_stop()
+        self.assertIn("coding-job batch open b-fb-2 fb fc fd", said)
+        self.assertIn("coding-job batch check b-fb", said)
+
+    def test_no_batch_setting_suggests_check(self):
+        self.conf(batch=None)
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        said = self.lead_stop()
+        self.assertIn("coding-job check fa", said)
+        self.assertIn("coding-job check fb", said)
+        self.assertNotIn("batch open", said)
 
     def lead_moves(self, rel="lead.txt"):
         self.write(self.lead, rel, "lead\n")
@@ -7019,6 +7345,192 @@ class BatchTest(FlowCase):
         self.js("batch", "check", "b1")
         self.js("batch", "pass", "b1", "--wait", "30")
         self.assertIn("coding-job batch merge b1", self.lead_stop())
+
+    # ── 겹침 알림·부딪힌 흐름 되살리기·연 묶음에 더하기·빠진 흐름의 차례·기다렸다 묶기 ──
+
+    def test_open_reports_overlap(self):
+        """batch open 은 쌓기 전에 구성원끼리 바뀐 파일(제 req 의 부모..머리)이 겹치는지 보고 겹친 짝과 파일을 결과·알림에 싣는다 —
+        쌓기는 그대로 시도한다(부딪힌 흐름은 빠진다)."""
+        self.done_flow("fa", {"same.txt": "a\n", "a.txt": "a\n"})
+        self.done_flow("fb", {"same.txt": "b\n"})
+        self.done_flow("fc", {"c.txt": "c\n"})
+        got = self.js("batch", "open", "b1", "fa", "fb", "fc")
+        self.assertEqual(got["overlap"], [{"flows": ["fa", "fb"], "files": ["same.txt"]}])
+        said = "\n".join(got["notices"])
+        self.assertIn("겹친다", said)
+        self.assertIn("same.txt", said)
+        self.assertEqual([m["flow"] for m in got["members"]], ["fa", "fc"])
+        self.assertEqual([x["flow"] for x in got["left"]], ["fb"])
+
+    def test_open_no_overlap(self):
+        self.three()
+        got = self.js("batch", "open", "b1", "fa", "fb", "fc")
+        self.assertEqual(got["overlap"], [])
+        self.assertNotIn("겹친다", "\n".join(got.get("notices") or []))
+
+    def test_left_says_how_to_hand_off_or_merge_alone(self):
+        """쌓다 부딪혀 빠진 흐름의 안내는 긱에게 넘기는 길(batch add)과 혼자 합치는 길을 함께 준다."""
+        self.done_flow("fa", {"same.txt": "a\n"})
+        self.done_flow("fb", {"same.txt": "b\n"})
+        got = self.js("batch", "open", "b1", "fa", "fb")
+        self.assertEqual([x["flow"] for x in got["left"]], ["fb"])
+        said = "\n".join(got["notices"])
+        self.assertIn("coding-job batch add b1 fb", said)
+        self.assertIn("coding-job merge fb", said)
+        self.assertIn("coding-job batch add b1 fb", got["left"][0]["next"])
+
+    def test_add_before_check(self):
+        """batch add 는 검증을 띄우기 전 묶음의 맨 위 구성원 머리 위에 흐름 하나를 쌓는다 — 묶음 검증·합치기가 그 흐름까지 간다."""
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.js("batch", "open", "b1", "fa")
+        self.done_flow("fb", {"b.txt": "b\n"})
+        got = self.js("batch", "add", "b1", "fb")
+        self.assertEqual([m["flow"] for m in got["members"]], ["fa", "fb"])
+        self.assertEqual(self.js("batch", "status", "b1")["batches"][0]["members"], ["fa", "fb"])
+        self.assertEqual(git(self.gig_of("fb"), "show", "HEAD:a.txt"), "a")
+        checked = self.js("batch", "check", "b1")
+        self.assertEqual([s["flow"] for s in checked["slots"]], ["fb"])
+        self.js("batch", "pass", "b1")
+        self.js("batch", "merge", "b1")
+        for f in ("a.txt", "b.txt"):
+            self.assertTrue(os.path.exists(os.path.join(self.lead, f)), f)
+
+    def test_add_refused_after_check_or_when_taken(self):
+        """검증을 띄운(check 뒤) 묶음에는 더하지 않는다 — 까닭(띄운 검증이 헛것이 됨)과 다음 묶음 길을 말한다. 이미 구성원인 흐름도."""
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.done_flow("fb", {"b.txt": "b\n"})
+        self.js("batch", "open", "b1", "fa")
+        self.assertIn("이미 묶음 'b1'", self.flow("batch", "add", "b1", "fa", ok=False).stderr)
+        self.js("batch", "check", "b1")
+        stopped = self.flow("batch", "add", "b1", "fb", ok=False).stderr
+        self.assertIn("검증을 띄운 뒤", stopped)
+        self.assertIn("batch open", stopped)
+        self.assertEqual(self.js("batch", "status", "b1")["batches"][0]["members"], ["fa"])
+
+    def busy_gig(self, name, on=True):
+        path = os.path.join(self.home, "fake-status", "l1 gig " + name)
+        if on:
+            self.write(self.home, "fake-status/l1 gig " + name, "busy")
+        elif os.path.exists(path):
+            os.remove(path)
+        time.sleep(0.6)
+
+    def left_fb(self):
+        """fa·fb 가 같은 파일(same.txt)을 만들어 fb 가 쌓다 부딪혀 빠진다."""
+        self.done_flow("fa", {"same.txt": "a\n"})
+        self.done_flow("fb", {"same.txt": "b\n"})
+        base = git(self.lead, "rev-parse", "HEAD")
+        got = self.js("batch", "open", "b1", "fa", "fb")
+        self.assertEqual([x["flow"] for x in got["left"]], ["fb"])
+        return base, got
+
+    def resolve_fb(self, base, onto):
+        gig = self.gig_of("fb")
+        self.write(gig, "same.txt", "a\nb\n")
+        git(gig, "add", "same.txt")
+        done = subprocess.run(["git", "-C", gig, "rebase", "--continue"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=dict(os.environ, GIT_EDITOR="true"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        git(gig, "commit", "-q", "--allow-empty", "-m", "fb rebase: %s → %s, 충돌 1파일을 긱이 풂" % (base[:7], onto[:7]))
+
+    def test_left_flow_handed_to_gig_then_added(self):
+        """빠진 흐름을 batch add 로 다시 넣다 부딪히면 되돌리지 않고 긱에게 넘긴다(혼자 rebase 의 넘기기와 같은 길 — 표지·글).
+        긱이 묶음 머리 위로 풀면 다시 batch add 로 같은 묶음에 든다(이미 묶음 머리 위라 리베이스 없음)."""
+        base, got = self.left_fb()
+        top = got["members"][-1]["head"]
+        handed = self.js("batch", "add", "b1", "fb")
+        self.assertTrue(handed["conflict"])
+        self.assertEqual(handed["files"], ["same.txt"])
+        self.assertEqual(handed["send_to"], "l1 gig fb")
+        for word in ("묶음 b1", "same.txt", "git rebase --continue", "git rebase --abort", "fb rebase:"):
+            self.assertIn(word, handed["text"])
+        self.assertIn("batch add b1 fb", handed["next"])
+        self.assertEqual(self.js("batch", "status", "b1")["batches"][0]["members"], ["fa"])
+        self.assertIn("리베이스가 진행 중", self.flow("batch", "add", "b1", "fb", ok=False).stderr)
+        self.resolve_fb(base, top)
+        added = self.js("batch", "add", "b1", "fb")
+        self.assertEqual([m["flow"] for m in added["members"]], ["fa", "fb"])
+        self.js("batch", "check", "b1")
+        self.js("batch", "pass", "b1")
+        self.js("batch", "merge", "b1")
+        with open(os.path.join(self.lead, "same.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "a\nb\n")
+
+    def test_guard_left_flow_turns(self):
+        """쌓다 빠진 흐름 — 넘기지 않았으면 리드 차례이되 할 일이 분명한 글(긱에게 넘기려면 batch add / 혼자 합치려면 check)이고,
+        다시 묶음을 권하지 않는다(같은 쌓기에 또 부딪힌다). batch add 로 긱에게 넘겨 긱이 푸는 동안은 긱 차례(리드 턴 끝을 막지
+        않는다), 긱이 풀면 리드 차례로 batch add 를 가리킨다."""
+        base, got = self.left_fb()
+        self.done_flow("fc", {"c.txt": "c\n"})
+        said = self.lead_stop()
+        self.assertIn("fb: ", said)
+        self.assertIn("coding-job batch add b1 fb", said)
+        self.assertIn("coding-job check fb", said)
+        self.assertNotIn("batch open", said)
+        row = self.turns("fb")[0]
+        self.assertEqual((row["turn"], row["reason"]), ("lead", "batch-left"))
+        handed = self.js("batch", "add", "b1", "fb")
+        self.assertTrue(handed["conflict"])
+        self.busy_gig("fb")
+        row = self.turns("fb")[0]
+        self.assertEqual(row["turn"], "work")
+        self.assertNotIn("fb: ", self.lead_stop())
+        self.resolve_fb(base, got["members"][-1]["head"])
+        self.busy_gig("fb", False)
+        row = self.turns("fb")[0]
+        self.assertEqual((row["turn"], row["reason"]), ("lead", "batch-readd"))
+        self.assertIn("coding-job batch add b1 fb", row["action"])
+        self.js("batch", "check", "b1")  # 검증을 띄웠다 — 같은 묶음에는 못 넣으니 다음 묶음·혼자 길
+        row = self.turns("fb")[0]
+        self.assertNotIn("batch add b1", row["action"])
+        self.assertIn("batch open", row["action"])
+        self.assertIn("coding-job check fb", row["action"])
+
+    def part_flow(self, name, upto):
+        """흐름을 열어 upto 단계(plan·test·run·review)까지만 긱 커밋을 남긴다(작은 흐름)."""
+        self.js("open", name, "--requirements", self.req, "--lead", "l1", "--size", "small")
+        gig = self.gig_of(name)
+        rec = os.path.join(".agents", "coding-jobs", "l1", name)
+        steps = [("plan", {os.path.join(rec, "plan.md"): plan_text()}),
+                 ("test", {"test_%s.py" % name: "x = 1\n"}),
+                 ("run", {"%s.txt" % name: name + "\n", os.path.join(rec, "plan.md"): plan_text("x")}),
+                 ("review", {os.path.join(rec, "reviewers/single.md"): "## 지적\n\n- 없음\n",
+                             os.path.join(rec, "review.md"): "## 지적\n\n- 없음\n\n## 처리\n\n- 없음\n"})]
+        for step, files in steps:
+            for rel, text in files.items():
+                self.write(gig, rel, text)
+            git(gig, "add", "-A")
+            git(gig, "commit", "-q", "--allow-empty", "-m", "%s %s: 단계" % (name, step))
+            if step == upto:
+                return
+
+    def test_batch_wait_suggested(self):
+        """verify.batch.wait_seconds 가 0 보다 크고 done 흐름이 하나뿐인데 같은 리드의 다른 흐름이 끝 가까이(마지막 단계 run·review·
+        fix — 코드 검토·반영 중)면 그 시간까지는 '기다렸다 묶음'(리드 턴 끝을 막지 않음), 넘으면 혼자 check. 기본(칸 없음)은 지금처럼."""
+        self.conf(batch={"size": 3, "wait_seconds": 3600})
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.part_flow("fb", "review")
+        row = self.turns("fa")[0]
+        self.assertEqual((row["turn"], row["reason"]), ("none", "batch-wait"))
+        for word in ("fb", "coding-job check fa", "batch open"):
+            self.assertIn(word, row["action"])
+        self.assertNotIn("fa: ", self.lead_stop())
+        status = [r for r in self.js("status", "fa")["coding_jobs"] if r["flow"] == "fa"][0]
+        self.assertEqual(status["reason"], "batch-wait")
+        self.conf(batch={"size": 3, "wait_seconds": 1})
+        time.sleep(1.5)
+        self.assertIn("coding-job check fa", self.lead_stop())
+        self.conf(batch={"size": 3})
+        self.assertIn("coding-job check fa", self.lead_stop())
+
+    def test_batch_wait_not_when_other_far_from_end(self):
+        """다른 흐름이 아직 앞 단계(plan·test)면 기다리지 않고 혼자 check."""
+        self.conf(batch={"size": 3, "wait_seconds": 3600})
+        self.done_flow("fa", {"a.txt": "a\n"})
+        self.part_flow("fb", "test")
+        row = self.turns("fa")[0]
+        self.assertEqual((row["turn"], row["reason"]), ("lead", "done"))
+        self.assertIn("coding-job check fa", self.lead_stop())
 
 
 class FarBatchTest(FarCase):

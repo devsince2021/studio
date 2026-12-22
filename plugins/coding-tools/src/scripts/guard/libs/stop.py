@@ -49,6 +49,7 @@ import json
 import os
 import re
 import subprocess
+import time
 
 from guard.libs import flowrules, mother
 from libs import batchrec, codetree, records, sizes, verifyrec
@@ -572,12 +573,170 @@ def action_text(rules, got, flow, verify=None, unreached=None):
 
 def turns(rules, lead_worktree, flow=None):
     home_dir = home()
-    found = [g for g in gigs_of(rules, lead_worktree) if flow in (None, g["flow"])]
+    every = gigs_of(rules, lead_worktree)
+    found = [g for g in every if flow in (None, g["flow"])]
     current = mother.current_fingerprint(home_dir) if found else None
-    # 흐름마다 그 기록이 놓인 뿌리로 바꾼 규칙(긱 기록·검증 기록·기록 폴더가 모두 그 뿌리 아래)에 그 record 가 박은 검증에서 뺄
-    # 경로(exclude — 코드 트리, 칸이 없는 옛 record 는 옛 정의)를 접는다
-    out = [turn_of(flow_rules(rules, lead_worktree, g), g, home_dir, lead_worktree, current) for g in found]
-    return in_batch(rules, lead_worktree, out)
+
+    def turn(g):
+        # 흐름마다 그 기록이 놓인 뿌리로 바꾼 규칙(긱 기록·검증 기록·기록 폴더가 모두 그 뿌리 아래)에 그 record 가 박은 검증에서
+        # 뺄 경로(exclude — 코드 트리, 칸이 없는 옛 record 는 옛 정의)를 접는다
+        return turn_of(flow_rules(rules, lead_worktree, g), g, home_dir, lead_worktree, current)
+
+    out = left_out(rules, lead_worktree, in_batch(rules, lead_worktree, [turn(g) for g in found]), every)
+    if not any(batchable(t) for t in out):
+        return out
+    # 흐름 하나만 물었어도(status·지켜보기) 묶음을 권할지는 같은 리드의 다른 흐름까지 세어야 한다 — 그때만 나머지를 판정한다
+    rest = (left_out(rules, lead_worktree, in_batch(rules, lead_worktree, [turn(g) for g in every if g not in found]), every)
+            if flow is not None else [])
+    return batch_open(rules, lead_worktree, out, out + rest, every)
+
+
+CHECK_NEXT = ("done", "pass-stale", "verify-dead")  # 혼자 가면 리드의 다음 할 일이 새 검증(coding-job check)인 까닭
+
+
+def batchable(t):
+    """묶음(coding-job batch open)에 들일 흐름인가 — 차례 한 줄(turn_of·in_batch 뒤)로 가리는 구성원 조건 한 벌(리드 턴 끝·status·
+    지켜보기가 모두 turns 로 이것을 탄다). SKILL '묶음 검증' 의 구성원 조건(마지막 단계 done·check·pass, 작업 긱 쉼·리뷰 긱 없음,
+    혼자 돌린 검증이 돌지 않음, pass 면 다시 검증해야 함, 다른 묶음에 없음) 가운데 혼자 가면 다음 할 일이 새 검증인 것: done 뒤
+    (done), 혼자 검증이 죽은 check(verify-dead), 바탕이 바뀌어 무효가 된 pass(pass-stale). 혼자 검증이 끝나 통과·실패를 아는
+    check(혼자 pass·고치기가 먼저)·도는 중·밖에 맡겨 알 수 없는 check(검증 기다림)·유효한 pass(혼자 merge)는 권하지 않는다.
+    작업 경로 깨끗·끝 확인(inspect)·위험 흐름 하나는 batch open 이 본다."""
+    return (t.get("turn") == "lead" and not t.get("batch") and t.get("last") in ("done", "check", "pass")
+            and t.get("reason") in CHECK_NEXT and t.get("work") in REST and t.get("review") == "absent")
+
+
+def _done_time(t):
+    done = [s["time"] for s in t.get("steps") or [] if s["step"] == "done"]
+    return (done[-1] if done else t.get("last_time") or "", t["flow"])
+
+
+def _chunks(items, size):
+    """size 상한을 지켜 고르게 나눈다(5개·size 4 → 3·2) — 차례는 그대로."""
+    count = -(-len(items) // size)
+    base, extra = divmod(len(items), count)
+    out, at = [], 0
+    for i in range(count):
+        n = base + (1 if i < extra else 0)
+        out.append(items[at:at + n])
+        at += n
+    return out
+
+
+NEAR_END = ("run", "review", "fix")  # 끝 가까운 흐름의 마지막 단계 — 이 뒤는 fix(또는 곧바로) done 하나만 남는다
+
+
+def _wait(rules, lead_worktree, lead, root, t, near, taken):
+    """묶음에 들일 흐름이 t 하나뿐일 때 기다렸다 묶을까 — 설정 verify.batch.wait_seconds(batchrec.wait_of)가 0 보다 크고, 같은 리드·
+    뿌리·리드 브랜치의 묶음 밖 다른 흐름이 끝 가까이(마지막 단계 NEAR_END — 시험·구현이 끝나 검토·반영만 남음, 멈춰 둔 흐름은 빼고)
+    있고, 지금이 t 의 done 시각 + wait 앞이면 {batch, others, until, deadline}. 예측 없이 단계와 시각만 본다 — 시간이 넘으면 None
+    (혼자 check). 이름은 batch open 과 같은 b-<흐름>."""
+    others = sorted(o["flow"] for o in near if o["flow"] != t["flow"])
+    if not others:
+        return None
+    seconds = batchrec.wait_of(rules, lead_worktree, lead, root)
+    done = _done_time(t)[0]
+    if not seconds or not isinstance(done, int):
+        return None
+    deadline = done + seconds
+    if time.time() >= deadline:
+        return None
+    name, n = "b-" + t["flow"], 1
+    while name in taken:
+        n += 1
+        name = "b-%s-%d" % (t["flow"], n)
+    return {"batch": name, "others": others, "deadline": deadline,
+            "until": datetime.datetime.fromtimestamp(deadline).strftime("%m-%d %H:%M")}
+
+
+def batch_open(rules, lead_worktree, out, everyone, gigs):
+    """설정 verify.batch 가 있고 묶음에 들일 흐름(batchable)이 같은 리드·기록 뿌리·리드 브랜치에 둘 이상이면, 그 흐름들의 할 일을
+    흐름마다의 check 대신 coding-job batch open 한 줄로 바꾼다(lead_actions.batch-open — 들일 흐름 이름을 done 시각 차례로, size
+    상한을 지켜 고르게 나눈 묶음마다 한 줄, batch_open 칸에 {batch, flows}). 하나만 남는 묶음·verify.batch 없음은 그대로 check.
+    묶음 이름은 b-<맨 앞 흐름>(이미 있는 묶음·흐름 이름이면 -2, -3 …). out: 돌려줄 차례들, everyone: 셀 차례들(out 포함)."""
+    actions = rules["lead_actions"]
+    if "batch-open" not in actions:
+        return out
+    where = dict(((g["lead"], g["flow"]), g) for g in gigs)
+    groups, near = {}, {}
+    for t in everyone:
+        gig = where.get((t["lead"], t["flow"]))
+        if gig is None or t.get("batch"):
+            continue
+        ready = batchable(t)
+        if not ready and not (t.get("last") in NEAR_END and t.get("reason") != "paused"):
+            continue
+        root = gig.get("records")
+        branch = _record(flow_rules(rules, lead_worktree, gig), lead_worktree, gig).get("lead_branch")
+        (groups if ready else near).setdefault((t["lead"], root, branch), []).append(t)
+    told, wait = {}, {}
+    for (lead, root, branch), group in sorted(groups.items(), key=lambda kv: tuple(str(k) for k in kv[0])):
+        size = batchrec.size_of(rules, lead_worktree, lead, root)
+        if size is None:
+            continue
+        taken = set(batchrec.names(lead_worktree, lead)) | set(g["flow"] for g in gigs if g["lead"] == lead)
+        if len(group) == 1:
+            got = _wait(rules, lead_worktree, lead, root, group[0], near.get((lead, root, branch)) or [], taken)
+            if got:
+                wait[(lead, group[0]["flow"])] = got
+            continue
+        for chunk in _chunks(sorted(group, key=_done_time), size):
+            if len(chunk) < 2:
+                continue
+            flows = [t["flow"] for t in chunk]
+            name, n = "b-" + flows[0], 1
+            while name in taken:
+                n += 1
+                name = "b-%s-%d" % (flows[0], n)
+            taken.add(name)
+            for f in flows:
+                told[(lead, f)] = {"batch": name, "flows": flows}
+    for t in out:
+        got = wait.get((t["lead"], t["flow"]))
+        if got and "batch-wait" in actions:
+            t["turn"], t["reason"], t["batch_wait"] = "none", "batch-wait", got
+            t["action"] = flowrules.fill(actions["batch-wait"], flow=t["flow"], batch=got["batch"],
+                                         others=" ".join(got["others"]), until=got["until"])
+            continue
+        got = told.get((t["lead"], t["flow"]))
+        if got:
+            t["batch_open"] = got
+            t["action"] = flowrules.fill(actions["batch-open"], batch=got["batch"], flows=" ".join(got["flows"]),
+                                         count=str(len(got["flows"])))
+    return out
+
+
+def left_out(rules, lead_worktree, found, gigs):
+    """묶음에 쌓다 부딪혀 빠진 흐름(리드 쪽 긱 기록의 빠짐 표시 batch_left — coding-job batch 가 남기고 구성원이 되면 걷는다)의
+    리드 차례 글을 할 일이 분명한 두 길로 바꾼다 — 혼자 가면 다음 할 일이 새 검증인 흐름(리드 차례·묶음 밖·까닭 CHECK_NEXT)만.
+    - 넘기지 않았거나(handed 거짓) 넘겼다 되돌렸으면(긱 머리가 표시의 머리 그대로 — --abort) batch-left: "긱에게 넘기려면 …
+      / 혼자 합치려면 …". 넘기지 않았는데 긱 머리가 달라졌으면(빠진 뒤 긱이 더 일함) 표시는 낡았다 — 그대로 둔다.
+    - 넘겼고 긱 머리가 달라졌으면(긱이 묶음 머리 위로 풂) batch-readd: 같은 묶음에 다시 넣기.
+    그 묶음이 아직 검증을 띄우기 전(마지막 단계가 구성)이면 batch add 길(열쇠 그대로), 아니면 '-later' 열쇠(혼자 rebase 뒤 다음
+    묶음·혼자 check). 넘긴 리베이스가 진행 중인 동안은 judge 의 rebase 판정(긱이 일하면 긱 차례)이 먼저라 여기 오지 않는다.
+    이 까닭은 CHECK_NEXT 가 아니라 batch open 을 다시 권하지 않는다(같은 쌓기에 또 부딪힌다)."""
+    actions = rules["lead_actions"]
+    if "batch-left" not in actions:
+        return found
+    where = dict(((g["lead"], g["flow"]), g) for g in gigs)
+    for t in found:
+        if t.get("turn") != "lead" or t.get("batch") or t.get("reason") not in CHECK_NEXT:
+            continue
+        gig = where.get((t["lead"], t["flow"]))
+        if gig is None:
+            continue
+        mark = _record(flow_rules(rules, lead_worktree, gig), lead_worktree, gig).get("batch_left")
+        if not isinstance(mark, dict) or not mark.get("batch") or not mark.get("head"):
+            continue
+        moved = t.get("tip") != mark["head"]
+        if moved and not mark.get("handed"):
+            continue
+        got = batchrec.read(lead_worktree, t["lead"], mark["batch"])
+        open_ = got is not None and got["last"] in batchrec.SHAPE
+        key = ("batch-readd" if moved else "batch-left") + ("" if open_ else "-later")
+        t["reason"] = key
+        t["batch_left"] = mark
+        t["action"] = flowrules.fill(actions[key], flow=t["flow"], batch=mark["batch"])
+    return found
 
 
 def in_batch(rules, lead_worktree, found):
@@ -600,7 +759,7 @@ def in_batch(rules, lead_worktree, found):
 
 
 def batch_lines(rules, lead_worktree, found):
-    """리드 차례인 묶음의 할 일 줄들 — 마지막 단계가 구성(open·split·drop·restack)이면 check, check 면 자리마다 흐름이 직접 돌린
+    """리드 차례인 묶음의 할 일 줄들 — 마지막 단계가 구성(open·add·split·drop·restack)이면 check, check 면 자리마다 흐름이 직접 돌린
     검증 기록(verify.run 길 — 밖에 맡긴 길은 기록이 없어 기다림)이 모두 통과면 pass·실패면 batch-failed·죽음이면 batch-dead, pass 면 merge,
     merge(합치다 멈춤)면 다시 merge. 검증 기록 자리는 자리 흐름의 뿌리(flow_rules) — 그 흐름이 다른 기기면 기록은 그 기기에 있어
     coding-job 이 그 기기에서 읽어 facts.json 에 둔 batch_verify 칸(batch status 와 같은 판정, 없으면 모름)."""
@@ -745,7 +904,16 @@ def lead_check(rules, cwd):
     if root is None:
         return None, None
     found = turns(rules, root)
-    lines = ["%s: %s" % (t["flow"], t["action"]) for t in found if t["turn"] == "lead"] + batch_lines(rules, root, found)
+    lines = []
+    for t in found:
+        if t["turn"] != "lead":
+            continue
+        # 묶음을 권하는 흐름들은 같은 batch open 한 줄 — 한 번만
+        line = ("%s: %s" % ("·".join(t["batch_open"]["flows"]), t["action"]) if t.get("batch_open")
+                else "%s: %s" % (t["flow"], t["action"]))
+        if line not in lines:
+            lines.append(line)
+    lines += batch_lines(rules, root, found)
     held = ["%s: %s" % (t["flow"], t["action"]) for t in found if t["reason"] == "unreached" and t["action"]]
     note = ("긱 기기에 닿지 못해 밀린 리드 명령이 있다 — " + " / ".join(held)) if held else None
     return ("리드 차례인 흐름이 있다 — " + " / ".join(lines)) if lines else None, note

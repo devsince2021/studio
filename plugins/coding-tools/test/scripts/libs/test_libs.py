@@ -186,7 +186,7 @@ class FlowLogTest(unittest.TestCase):
 
     def test_todo_numbers_read_only_leading_group(self):
         """할 일 번호(flowlog.todo_numbers — guard 관문·flowlog·inspect 가 같은 한 벌)는 제목 rest 맨 앞에 이어진 '#N' 묶음만
-        읽는다. 처음 '#N' 이 아닌 낱말에서 멈추고, 설명 속 '#N'(보고서 번호·다른 저장소 번호)은 할 일이 아니다 — 흐름 test 커밋
+        읽는다. 처음 '#' 로 시작하지 않는 낱말에서 멈추고(묶음 속 '#7a'·'#0' 같은 번호 꼴 아닌 '#' 낱말은 건너뛰되 묶음은 잇는다), 설명 속 '#N'(보고서 번호·다른 저장소 번호)은 할 일이 아니다 — 흐름 test 커밋
         '#5 결함 대조 — #239 원자료' 의 239 를 할 일로 읽어 merge 끝 확인이 멈췄다."""
         r = rules()
         table = [
@@ -206,7 +206,10 @@ class FlowLogTest(unittest.TestCase):
             ("owner/example-repo#246", []),
             ("#0 없음", []),
             ("#12abc", []),
-            ("#3x #4", []),
+            ("#3x #4", [4]),
+            ("#6 #7a #7", [6, 7]),
+            ("#1 #2 #3 #4 #5 #6 #7a #7 설명", [1, 2, 3, 4, 5, 6, 7]),
+            ("#7a 설명", []),
         ]
         for rest, want in table:
             with self.subTest(rest=rest):

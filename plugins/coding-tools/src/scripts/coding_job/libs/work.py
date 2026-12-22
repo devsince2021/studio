@@ -1616,6 +1616,10 @@ def check(name, lead, wait=None, again=False):
             return _record_reuse(fl, found, tree, head)
     if place.verify_way(conf) == "run":
         return _check_run(fl, t, conf, tree, head, again)
+    if not again:
+        same = _same_tree_pass(fl, t)
+        if same is not None:
+            return _record_same(fl, same, tree, head)
     if again:
         raise Stop("--again 은 흐름이 직접 돌리는 검증(verify.run)에만 쓴다 — 설정 %s 에 verify.run 이 없다" % conf["_file"])
     submit = conf["verify"]["submit"]
@@ -1926,12 +1930,83 @@ def _reusable(fl, t, conf, head):
     if codetree.moved(fl.worktree, passed["sha"], fl.rules, fl.at) is not True:
         return None, None
     found, why = reuse.decide(fl.worktree, fl.rules, fl.name, fl.folder, passed["sha"], checked["sha"], head,
-                              _req_parent(fl), conf["verify"]["reuse_never"], UNVERIFIED, fl.at)
+                              _req_parent(fl), conf["verify"]["reuse_never"], UNVERIFIED, fl.at,
+                              overlap_ok=conf["verify"]["reuse_overlap_ok"])
+    if found is not None and found["overlap_ok"]:
+        found["overlap_checks"], why = _overlap_checks(fl, conf, head, found["overlap_ok"])
+        if why:
+            found = None
     if found is not None:
         return found, None
     why = "앞 통과를 다시 쓰지 않는다 — %s" % why
     notice(why)
     return None, why
+
+
+def _same_tree_pass(fl, t):
+    """맡기는 길(verify.submit)의 check 에서 앞 통과를 그대로 다시 쓸 수 있으면 그 pass 커밋, 아니면 None — 마지막 pass 가 마지막
+    check 뒤이고, 검증 없이 넘긴 것이 아니며, 그 코드 트리가 지금과 같을 때(pass 뒤 흐름 기록만 고쳐 fix·done 을 다시 남겨 check
+    차례가 다시 온 꼴). 흐름이 직접 돌리는 길(verify.run)은 같은 코드 트리의 검증 기록으로 이미 다시 띄우지 않는다(_check_run)."""
+    passed, checked = _latest(t, "pass"), _latest(t, "check")
+    if passed is None or checked is None:
+        return None
+    order = [s["sha"] for s in t["steps"]]
+    if order.index(checked["sha"]) > order.index(passed["sha"]):
+        return None
+    if unverified_reason(fl.worktree, t, fl.at) is not None:
+        return None
+    if codetree.moved(fl.worktree, passed["sha"], fl.rules, fl.at) is not False:  # pass_valid 와 같은 한 벌
+        return None
+    return passed["sha"]
+
+
+def _record_same(fl, passed, tree, head):
+    """코드 트리가 같은 앞 통과를 다시 쓰는 check·pass 빈 커밋(맡기지 않는다). 본문의 '커밋:' 은 지금 머리 — 코드 트리가 같으니
+    다음 리베이스 재사용(reuse.decide)의 근원으로 그대로 쓴다."""
+    why = "%s: 앞 통과 %s, 코드 트리 같음(그 뒤 흐름 기록만 바뀜)" % (reuse.REUSE_LINE, passed[:12])
+    text = "코드 트리: %s\n커밋: %s\n%s" % (tree, head, why)
+    check = packages.call("merge", "record", worktree=fl.worktree, title="%s check: 앞 통과 재사용" % fl.name, body=text,
+                          at=fl.at)["commit"]
+    made = packages.call("merge", "record", worktree=fl.worktree, title="%s pass: %s" % (fl.name, why), body=text,
+                         at=fl.at)["commit"]
+    notice("검증을 다시 돌지 않았다 — %s" % why)
+    return {"flow": fl.name, "tree": tree, "commit": check, "pass": made, "submitted": False, "launched": False,
+            "reused": {"pass": passed, "tree": tree}, "note": why}
+
+
+OVERLAP_LIMIT = "CODING_TOOLS_CODING_JOB_REUSE_OVERLAP_CHECK_SECONDS"  # 합친 트리 가벼운 검사 한 명령의 기본 시간 한계
+
+
+def _overlap_checks(fl, conf, head, allowed):
+    """겹침 허용 글롭(verify.reuse_overlap_ok)으로 넘길 겹침이 있을 때, 합친 트리(지금 머리가 펼쳐진 긱 작업 경로)에서 가벼운 검사
+    (verify.reuse_overlap_check)를 차례로 돌린다 — (돌린 검사 [{run, exit_code, seconds}], 못 든 까닭 또는 None). 검사가 없거나,
+    하나라도 종료 0 이 아니거나, 한계(설정 verify.reuse_overlap_seconds, 없으면 조절 값 OVERLAP_LIMIT — 잠금 줄을 기다리는 VM 검사도
+    들어갈 수 있어 기본은 넉넉히)를 넘거나, 돌리지 못하면 까닭을 돌려준다(안전 쪽 — 지금처럼 재검증). 자리
+    표시·환경 변수는 검증 명령과 같다({tree}·{commit}·{flow}·{worktree}·{repo})."""
+    commands = conf["verify"]["reuse_overlap_check"]
+    shown = ", ".join(allowed)
+    if not commands:
+        return [], ("겹침 %s 이 verify.reuse_overlap_ok 안이지만 합친 트리에서 돌릴 가벼운 검사(verify.reuse_overlap_check)가 "
+                    "없다 — 검사 없이 겹침을 넘기지 않는다" % shown)
+    tree = place.code_tree(fl.worktree, head, fl.rules, fl.at)
+    limit = conf["verify"].get("reuse_overlap_seconds") or tuning.seconds(OVERLAP_LIMIT)
+    checks = []
+    for command in commands:
+        argv, env = _filled(command, fl, tree, head)
+        if not fl.at.local:
+            argv = ["env"] + ["%s=%s" % (k, v) for k, v in sorted(env.items()) if k in VERIFY_ENV] + argv
+        started = time.time()
+        try:
+            done = fl.at.run(argv, cwd=fl.worktree, env=env if fl.at.local else None, timeout=limit)
+        except Stop as error:
+            return checks, "겹침 %s 을 넘기기 전 가벼운 검사(verify.reuse_overlap_check) %s 를 끝내지 못했다: %s" % (
+                shown, " ".join(command), error)
+        checks.append({"run": list(command), "exit_code": done.returncode, "seconds": int(round(time.time() - started))})
+        if done.returncode != 0:
+            tail = (done.stdout.strip() + "\n" + done.stderr.strip()).strip()[-300:]
+            return checks, "겹침 %s 을 넘기기 전 가벼운 검사(verify.reuse_overlap_check) %s 가 종료 %d%s" % (
+                shown, " ".join(command), done.returncode, (":\n" + tail) if tail else "")
+    return checks, None
 
 
 def _record_reuse(fl, found, tree, head):
@@ -1999,7 +2074,7 @@ def settle_marker(fl, record=None):
     return out
 
 
-GIG_REBASE_TEXT = ("[{lead} → {gig}] 리드 브랜치({lead_branch}) 위로 올리다 부딪혔다 — 부딪힌 파일: {files}. "
+GIG_REBASE_TEXT = ("[{lead} → {gig}] {where} 위로 올리다 부딪혔다 — 부딪힌 파일: {files}. "
                    "충돌 풀기를 맡긴다: 파일을 고쳐(또는 `git checkout --ours|--theirs -- <파일>` — ours 는 리드 쪽, theirs 는 네 커밋) "
                    "`git add <파일>` 뒤 `GIT_EDITOR=true git rebase --continue`, 다시 부딪히면 되풀이. 끝까지 가면 빈 커밋 "
                    "`git commit --allow-empty -m \"{title}\"`(N 은 푼 파일 수)을 남긴다(리드 쪽 지켜보기가 알린다). 풀 수 없으면 "
@@ -2007,12 +2082,14 @@ GIG_REBASE_TEXT = ("[{lead} → {gig}] 리드 브랜치({lead_branch}) 위로 �
                    "리베이스는 막혀 있다.")
 
 
-def _handoff(fl, record, got, done=None):
-    """부딪힌 리베이스를 되돌리지 않고 긱에게 넘긴다 — 표지를 남기고(긱 울타리가 --continue·--abort 를 연다) 보낼 글을 돌려준다."""
+def _handoff(fl, record, got, done=None, where=None):
+    """부딪힌 리베이스를 되돌리지 않고 긱에게 넘긴다 — 표지를 남기고(긱 울타리가 --continue·--abort 를 연다) 보낼 글을 돌려준다.
+    where: 올린 자리의 이름(기본 '리드 브랜치(<이름>)' — 묶음 add 는 '묶음 <묶음> 머리(<sha>)')."""
     mark = {"flow": fl.name, "onto": got["onto"], "before": got["before"], "base": got["base"],
             "lead_branch": record["lead_branch"], "files": got["files"], "started": _now()}
     put_text(fl, _marker_path(fl), json.dumps(mark, ensure_ascii=False, indent=2))
-    text = GIG_REBASE_TEXT.format(lead=fl.lead, gig=fl.work_name, lead_branch=record["lead_branch"], flow=fl.name,
+    text = GIG_REBASE_TEXT.format(lead=fl.lead, gig=fl.work_name, flow=fl.name,
+                                  where=where or "리드 브랜치(%s)" % record["lead_branch"],
                                   files=", ".join(got["files"]) or "(git 이 알리지 않음 — git status)",
                                   title=rebase_title(fl, got["base"], got["onto"], ", 충돌 N파일을 긱이 풂"))
     out = dict(done or {})

@@ -15,7 +15,7 @@ import shlex
 import subprocess
 import tempfile
 
-from libs import codetree, records, reusenever
+from libs import batchrec, codetree, records, reusenever
 from libs.at import LOCAL, At, Unreached, cut, unreached
 from libs.errors import Stop
 from libs import paths
@@ -427,6 +427,8 @@ def settings(lead_worktree, lead, root=None):
             # 코드 트리에서 기록 뿌리에 더해 뺄 경로(libs/records.py excludes — 꼴이 틀리면 멈춘다). open 이 record 에 박는다
             data["verify"]["exclude"] = records.excludes(verify.get("exclude", []), "설정 %s" % path)
             data["verify"]["reuse_never"] = reuse_never(verify, path)
+            (data["verify"]["reuse_overlap_ok"], data["verify"]["reuse_overlap_check"],
+             data["verify"]["reuse_overlap_seconds"]) = reuse_overlap(verify, path)
             data["verify"]["narrow"] = narrow(verify, path)
             data["_batch"] = batch(verify, path, data["verify"]["reuse_never"])
             data["_file"] = path
@@ -442,18 +444,38 @@ def reuse_never(verify, path):
     return reusenever.of_verify(verify, path)
 
 
-BATCH_SIZE = 3  # 설정 verify.batch.size 가 없을 때 한 묶음의 흐름 수
+def reuse_overlap(verify, path):
+    """설정 verify.reuse_overlap_ok(겹침 허용 글롭 — 빈 글이 아닌 글의 배열, 없으면 [])와 verify.reuse_overlap_check(그 겹침을 넘기기
+    전 합친 트리에서 돌릴 가벼운 검사 — 빈 글이 아닌 글의 비지 않은 argv 의 배열, 없으면 [])와 verify.reuse_overlap_seconds(그 검사
+    한 명령의 시간 한계 — 0 보다 큰 수, 없으면 None 이고 조절 값 CODING_TOOLS_CODING_JOB_REUSE_OVERLAP_CHECK_SECONDS). (ok, check,
+    seconds). 둘 다 있어야 겹침을 넘긴다(libs/reuse.py decide·work._reusable — 하나만 있으면 지금처럼 재검증)."""
+    ok = verify.get("reuse_overlap_ok", [])
+    if not isinstance(ok, list) or not all(isinstance(v, str) and v.strip() for v in ok):
+        raise Stop("설정 %s 의 verify.reuse_overlap_ok 는 빈 글이 아닌 글롭의 배열이다" % path)
+    check = verify.get("reuse_overlap_check", [])
+    if not isinstance(check, list) or not all(
+            isinstance(one, list) and one and all(isinstance(a, str) and a.strip() for a in one) for one in check):
+        raise Stop("설정 %s 의 verify.reuse_overlap_check 는 명령(빈 글이 아닌 글의 비지 않은 배열)의 배열이다" % path)
+    seconds = verify.get("reuse_overlap_seconds")
+    if seconds is not None and (isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds <= 0):
+        raise Stop("설정 %s 의 verify.reuse_overlap_seconds 는 0 보다 큰 수(초)다" % path)
+    return list(ok), [list(one) for one in check], seconds
+
+
+BATCH_SIZE = batchrec.SIZE  # 설정 verify.batch.size 가 없을 때 한 묶음의 흐름 수(공용 libs/batchrec.py 한 값)
 
 
 def batch(verify, path, never):
     """설정 verify.batch — 묶음 검증(쌓기, coding-job batch). 칸이 없으면 None(batch 명령이 멈추고 다른 명령은 그대로). 칸:
     size(한 묶음의 흐름 수, 1 이상 정수, 없으면 BATCH_SIZE), first(위험 흐름 글롭 — 흐름이 바꾼 파일이 걸리면 맨 아래에 두고 그
-    자리도 검증한다, 한 묶음에 하나. 없으면 verify.reuse_never 와 같은 값 never)."""
+    자리도 검증한다, 한 묶음에 하나. 없으면 verify.reuse_never 와 같은 값 never), wait_seconds(0 이상 정수, 없으면 0 — done 흐름이
+    하나뿐이고 같은 리드의 다른 흐름이 끝 가까이면 그 흐름의 done 뒤 이만큼 혼자 check 대신 기다렸다 묶기를 권한다, 0 이면 권하지
+    않는다 — 읽기는 guard 의 공용 libs/batchrec.py wait_of)."""
     if "batch" not in verify:
         return None
     found = verify["batch"]
-    bad = "설정 %s 의 verify.batch 는 {\"size\": <1 이상 정수>, \"first\": [글롭…]} 객체다" % path
-    if not isinstance(found, dict) or set(found) - {"size", "first", "about"}:
+    bad = "설정 %s 의 verify.batch 는 {\"size\": <1 이상 정수>, \"first\": [글롭…], \"wait_seconds\": <0 이상 정수>} 객체다" % path
+    if not isinstance(found, dict) or set(found) - {"size", "first", "wait_seconds", "about"}:
         raise Stop(bad)
     size = found.get("size", BATCH_SIZE)
     if isinstance(size, bool) or not isinstance(size, int) or size < 1:
@@ -461,7 +483,10 @@ def batch(verify, path, never):
     first = found.get("first", never)
     if not isinstance(first, list) or not all(isinstance(v, str) and v.strip() for v in first):
         raise Stop(bad)
-    return {"size": size, "first": list(first)}
+    wait = found.get("wait_seconds", 0)
+    if isinstance(wait, bool) or not isinstance(wait, int) or wait < 0:
+        raise Stop(bad)
+    return {"size": size, "first": list(first), "wait": wait}
 
 
 def narrow(verify, path):

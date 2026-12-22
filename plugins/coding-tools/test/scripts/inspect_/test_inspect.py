@@ -223,10 +223,10 @@ class InspectTest(unittest.TestCase):
     def test_numbers_after_leading_group_are_not_todos(self):
         """할 일 번호는 test·run 제목 콜론 뒤 맨 앞에 이어진 #N 묶음만이다. 설명 속 번호(보고서 #239·o/r#246·PR #247)는
         '할 일에 없는 번호' 로 막지 않는다 — 'test: #5 결함 대조 — #239 원자료' 가 merge 끝 확인을 멈췄다. 맨 앞 묶음의
-        모르는 번호(#3)는 그대로 막는다."""
+        모르는 번호(#3)는 그대로 막는다. 묶음 속 번호 꼴 아닌 '#1a' 는 건너뛰되 뒤 '#2' 까지 읽는다."""
         self.good(skip=("review", "done"))
         self.commit("f1 test: #1 결함 대조 — #239 원자료", {"test_b.py": "t2"})
-        self.commit("f1 run: #1 #2 parser (owner/example-repo#246)", {"a.py": "a2"})
+        self.commit("f1 run: #1 #1a #2 parser (owner/example-repo#246)", {"a.py": "a2"})
         self.commit("f1 review: 통과", {F + "/review.md": "x", F + "/reviewers/behavior.md": "x",
                                        F + "/reviewers/docs.md": "x"})
         self.commit("f1 fix: PR #247·owner/example-repo#248·PR 249 따라감", {"a.py": "a3"})

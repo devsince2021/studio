@@ -261,9 +261,12 @@ def _bring(fl, head):
         work.bring_gig_commit(fl, head)
 
 
-def stack(batch, fls, onto, origs=None):
+def stack(batch, fls, onto, origs=None, addable=False, hand=None):
     """흐름들을 onto 위에 차례로 쌓는다 — 흐름마다 제 req 의 부모 뒤 커밋만 앞 머리 위로(merge rebase). 부딪히거나 쌓다 멈추면 그
-    흐름은 묶음에 들기 전 머리(origs[흐름], 없으면 쌓기 전 머리)로 되돌리고 빠진다. 다른 기기 흐름은 바탕을 그 기기로 보내 그 기기
+    흐름은 묶음에 들기 전 머리(origs[흐름], 없으면 쌓기 전 머리)로 되돌리고 빠진다 — 리드 쪽 긱 기록에 빠짐 표시(batch_left)를
+    남기고(guard 가 리드 차례 글을 고른다), 알림에 다음 길(left_next — addable: 쌓은 뒤 이 묶음이 아직 더함을 받나)을 싣는다.
+    hand(dict)를 주면 부딪힌 리베이스를 되돌리지 않고 긱에게 넘긴다(혼자 rebase 의 넘기기 — work._handoff, 묶음 머리 위로 푸는
+    글) — hand[흐름] 에 넘긴 결과, 빠짐 표시는 handed. 다른 기기 흐름은 바탕을 그 기기로 보내 그 기기
     작업 경로에서 쌓고, 쌓은 머리를 리드 저장소로 받아 온다(_send_onto·_bring) — 다음 흐름의 바탕과 묶음 가지가 리드 저장소에 있다.
     쌓다 어느 흐름의 기기에 닿지 못하면(Unreached) 이 부름에서 이미 옮긴 흐름들을 부름 전 머리로 되돌리고 멈춘다 — 묶음 기록을
     쓰지 않으니 기록과 작업 경로가 어긋나지 않게(그 기기 흐름은 닿지 못해 손대지 못했을 수 있다 — 알림에 싣는다).
@@ -277,7 +280,8 @@ def stack(batch, fls, onto, origs=None):
             moved.append((fl, before))
             try:
                 _send_onto(fl, batch, onto)
-                got = packages.call("merge", "rebase", "--exact", worktree=fl.worktree, onto=onto,
+                flags = ("--keep-conflict", "--exact") if hand is not None else ("--exact",)
+                got = packages.call("merge", "rebase", *flags, worktree=fl.worktree, onto=onto,
                                     upstream=work._req_parent(fl), at=fl.at)
             except Stop as error:
                 _lost(fl, error)
@@ -285,6 +289,9 @@ def stack(batch, fls, onto, origs=None):
                 continue
             finally:
                 _drop_onto(fl, batch)
+            if got.get("conflict"):
+                hand[fl.name] = _hand(fl, batch, got, orig)
+                continue
             try:
                 if got["rebased"]:
                     found = rewrites.pairs(fl.at, fl.worktree, "%s..%s" % (got["base"], got["before"]),
@@ -305,12 +312,54 @@ def stack(batch, fls, onto, origs=None):
             onto = head
     except Unreached as error:
         raise Unreached(_unwind(moved, error))
+    by = dict((fl.name, fl) for fl in fls)
     for name, why in left:
         said = ("빼긴 했으나 묶음에 들기 전 머리로 되돌리지 못했다" if why.endswith(NOT_BACK) else
                 "묶음에 들기 전 머리로 되돌리고 묶음에서 뺐다")
-        work.notice("흐름 '%s' 은 쌓다 부딪혀(또는 멈춰) %s — 혼자 `coding-job merge %s`(부딪히면 긱에게 넘긴다): %s"
-                    % (name, said, name, why))
+        _mark_left(by[name], batch, why)
+        work.notice("흐름 '%s' 은 쌓다 부딪혀(또는 멈춰) %s: %s — %s" % (name, said, why, left_next(batch, name, addable)))
+    for m in members:
+        _mark_left(by[m["flow"]], None, None)
     return members, left
+
+
+def left_next(batch, flow, addable):
+    """쌓다 빠진 흐름의 다음 길 한 줄 — 긱에게 넘기기 / 혼자 합치기. addable: 그 묶음이 아직 검증을 띄우기 전(구성 단계)이라 batch add
+    를 받나. guard 의 lead_actions batch-left 와 같은 뜻."""
+    alone = "혼자 합치려면 `coding-job merge %s`(pass 가 없거나 무효면 `coding-job check %s` 부터)" % (flow, flow)
+    if addable:
+        return ("긱에게 넘기려면 `coding-job batch add %s %s`(묶음 머리 위로 다시 쌓고, 부딪히면 긱이 푼다) / %s"
+                % (batch, flow, alone))
+    return ("긱에게 넘기려면 `coding-job rebase %s`(리드 브랜치 위로, 부딪히면 긱이 푼다) 뒤 다음 묶음 `coding-job batch open "
+            "<새 묶음> %s` / %s" % (flow, flow, alone))
+
+
+def _mark_left(fl, batch, why, handed=False, head=None):
+    """리드 쪽 긱 기록의 빠짐 표시(batch_left — {batch, head, why, time, handed}). batch 가 None 이면 걷는다(구성원이 됨).
+    head: 표시할 때의 긱 머리(넘겼으면 넘기기 전 머리) — guard 는 긱 머리가 그대로면 '빠진 채', 넘긴 뒤 달라졌으면 '긱이 풂'으로
+    읽는다. 기록을 못 읽거나 머리를 못 읽으면(닿지 못함) 건너뛴다 — 표시는 리드 차례 글을 고르는 데만 쓴다."""
+    try:
+        record = fl.record()
+        if record is None:
+            return
+        if batch is None:
+            if record.pop("batch_left", None) is not None:
+                fl.save(record)
+            return
+        record["batch_left"] = {"batch": batch, "head": head or _head(fl), "why": why, "time": int(time.time()),
+                                "handed": handed}
+        fl.save(record)
+    except Stop:
+        return
+
+
+def _hand(fl, batch, got, orig):
+    """batch add 로 쌓다 부딪힌 리베이스를 긱에게 넘긴다 — 혼자 rebase 의 넘기기 그대로(표지·글·지켜보기), 글의 자리는 묶음 머리."""
+    record = fl.need_record()
+    out = work._handoff(fl, record, got, where="묶음 %s 머리(%s)" % (batch, work._short(got["onto"])))
+    work.keep_watch(fl)
+    _mark_left(fl, batch, "쌓다 부딪혀 긱에게 넘김: %s" % ", ".join(got["files"]), handed=True, head=orig)
+    return out
 
 
 def _lost(fl, error):
@@ -348,7 +397,7 @@ def _restack(root, lead, found, fls, why):
     _busy(lead, found)
     branch = fls[0][2]["lead_branch"]
     onto = _lead_head(root, branch)
-    members, left = stack(found["batch"], [fl for _, fl, _ in fls], onto, _origs(found))
+    members, left = stack(found["batch"], [fl for _, fl, _ in fls], onto, _origs(found))  # 뒤에 check·pass 가 온다 — 더함 없음
     gone = set(n for n, _ in left)
     first = found["first"] if found["first"] not in gone else None
     if not members:
@@ -409,15 +458,93 @@ def open_(batch, flows, lead):
         picked = picked[:size]
     branch = picked[0][1]["lead_branch"]
     base = _lead_head(root, branch)
-    members, left = stack(batch, [p[0] for p in picked], base)
+    overlap = overlaps([p[0] for p in picked])
+    members, left = stack(batch, [p[0] for p in picked], base, addable=True)
     if not members:
         raise Stop("쌓은 흐름이 없다 — 모두 부딪혀 뺐다")
     lead_first = first[0][0].name if first and members[0]["flow"] == first[0][0].name else None
     tip = _put(root, batchrec.branch(lead, batch), members[-1]["head"],
                [("%s open: 흐름 %d개 쌓음" % (batch, len(members)), shape_body(base, members, lead_first))], None)
     return {"batch": batch, "branch": batchrec.branch(lead, batch), "tip": tip, "base": base, "members": members,
-            "first": lead_first, "left": [{"flow": n, "why": w} for n, w in left],
+            "first": lead_first, "overlap": overlap, "left": _left_rows(batch, left, True),
             "next": "coding-job batch check %s" % batch}
+
+
+def add(batch, flow, lead):
+    """검증을 띄우기 전(마지막 단계가 구성 — open·add·split·drop·restack) 묶음의 맨 위 구성원 머리 위에 흐름 하나를 더 쌓는다 —
+    open 과 같은 자격(다른 묶음에 없음·마지막 단계 done·check·pass·긱 쉼·깨끗·끝 확인·같은 리드 브랜치·크기 상한·위험 흐름 아님)을
+    보고, stack 을 한 흐름으로 부른다. 부딪히면 되돌리지 않고 긱에게 넘긴다(혼자 rebase 의 넘기기 — 글은 '묶음 <묶음> 머리 위로') —
+    긱이 풀면 같은 batch add 를 다시 부른다(이미 묶음 머리 위라 리베이스 없이 구성원이 된다). 검증을 띄운 뒤(check·pass·merge)면
+    더하면 띄운 검증이 헛것이 되니 멈추고 다음 묶음 길을 말한다. 구성원의 본래 머리는 쌓다 빠질 때 남긴 깨끗한 머리(batch_left)."""
+    root, lead = _lead(lead)
+    conf = _conf(root, lead)
+    size, globs = conf["_batch"]["size"], conf["_batch"]["first"]
+    found = _need(root, lead, batch)
+    if found["last"] not in batchrec.SHAPE:
+        raise Stop("묶음 '%s' 은 검증을 띄운 뒤다(마지막 단계 %s) — 더하면 띄운 검증이 헛것이 된다. 이 묶음을 합친 뒤 다음 묶음 "
+                   "`coding-job batch open <새 묶음> %s`, 또는 혼자 `coding-job check %s`" % (batch, found["last"], flow, flow))
+    taken = batchrec.members(root, lead)
+    if flow in taken:
+        raise Stop("흐름 '%s' 은 이미 묶음 '%s' 에 들었다" % (flow, taken[flow]))
+    if len(found["members"]) + 1 > size:
+        raise Stop("묶음 '%s' 은 이미 %d개다 — 한 묶음은 %d개까지(verify.batch.size). 다음 묶음 `coding-job batch open <새 묶음> %s`"
+                   % (batch, len(found["members"]), size, flow))
+    fl = work._lead_flow(flow, lead)
+    record, t = _ready(fl, flow)
+    _joinable(fl, flow, t, conf)
+    top = found["members"][-1]
+    branch = work._lead_flow(top["flow"], lead).need_record()["lead_branch"]
+    if record["lead_branch"] != branch:
+        raise Stop("흐름 '%s' 의 리드 브랜치(%s)가 묶음 '%s' 의 것(%s)이 아니다" % (flow, record["lead_branch"], batch, branch))
+    hit = risky(fl, globs)
+    if hit:
+        raise Stop("흐름 '%s' 은 위험 흐름(verify.batch.first: %s)이다 — 위험 흐름은 맨 아래에만 둔다. 새 묶음 "
+                   "`coding-job batch open <새 묶음> %s`" % (flow, hit, flow))
+    steps = work.settle_marker(fl, record)  # 긱이 푼 넘기기(표지)를 치우고 짝 표를 남긴다 — 리베이스가 끝났을 때만(_ready 가 봄)
+    seen = work.inspect(flow, lead)
+    if not seen["ok"]:
+        raise Stop("흐름 '%s' 의 끝 확인이 통과하지 않았다(coding-job inspect %s):\n%s" % (flow, flow, "\n".join(
+            "- %s %s: %s" % (c["n"], c["name"], "; ".join(c["problems"])) for c in seen["checks"] if not c["ok"])))
+    # 긱에게 넘겨 푼 흐름의 본래 머리는 넘기기 전 깨끗한 머리 — 지금 머리는 다른 구성원 커밋 위다(빠질 때 그리로 되돌린다)
+    mark = (fl.record() or {}).get("batch_left") or {}
+    orig = mark.get("head") if mark.get("handed") else None
+    hand = {}
+    members, left = stack(batch, [fl], top["head"], {flow: orig} if orig else None, addable=True, hand=hand)
+    if flow in hand:
+        out = hand[flow]
+        out.update({"batch": batch, "steps": steps + ["묶음 %s 머리 위로 쌓다 부딪힘 — 긱에게 넘김" % batch],
+                    "members": [m["flow"] for m in found["members"]],
+                    "next": "긱이 풀고 알리면 `coding-job batch add %s %s` 를 다시 부른다(묶음 머리 위라 리베이스 없이 든다). "
+                            "긱이 못 풀면(--abort) 혼자 `coding-job merge %s`(pass 가 없거나 무효면 check 부터)"
+                            % (batch, flow, flow)})
+        return out
+    if not members:
+        raise Stop("흐름 '%s' 을 묶음 '%s' 머리 위로 쌓지 못해 뺐다: %s" % (flow, batch, left[0][1] if left else "까닭 모름"))
+    now = found["members"] + members
+    tip = _put(root, found["branch"], members[-1]["head"],
+               [("%s add: %s 더함" % (batch, flow), shape_body(found["base"], now, found["first"]))], found["tip"])
+    return {"batch": batch, "branch": found["branch"], "tip": tip, "base": found["base"], "members": now,
+            "steps": steps, "next": "coding-job batch check %s" % batch}
+
+
+def _left_rows(batch, left, addable):
+    return [{"flow": n, "why": w, "next": left_next(batch, n, addable)} for n, w in left]
+
+
+def overlaps(fls):
+    """쌓기 전에 본 구성원끼리 바뀐 파일(changed — 제 req 의 부모..머리)의 겹침 [{flows: [앞, 뒤], files}] — 쌓는 차례의 짝마다.
+    겹치면 쌓다 부딪힐 수 있다는 알림 한 줄(쌓기는 그대로 시도한다 — 겹쳐도 git 이 풀 수 있다)."""
+    seen = [(fl.name, set(changed(fl))) for fl in fls]
+    out = []
+    for i, (a, mine) in enumerate(seen):
+        for b, theirs in seen[i + 1:]:
+            both = sorted(mine & theirs)
+            if both:
+                out.append({"flows": [a, b], "files": both})
+    if out:
+        work.notice("구성원끼리 바뀐 파일이 겹친다 — 쌓다 부딪힐 수 있다(쌓기는 그대로 시도한다): %s"
+                    % "; ".join("%s·%s: %s" % (o["flows"][0], o["flows"][1], ", ".join(o["files"])) for o in out))
+    return out
 
 
 # ── 검증 ─────────────────────────────────────────────────────────────
@@ -672,7 +799,7 @@ def drop(batch, flow, lead):
                             "%s 는 머리가 움직였고 리드 가지 위로 놓다 부딪혀 그대로 둠(혼자 merge 는 제 커밋만 옮긴다)" % flow)
     keep = found["members"][:i]
     onto = keep[-1]["head"] if keep else found["base"]
-    stacked, left = stack(batch, [f for _, f, _ in above], onto, _origs(found))
+    stacked, left = stack(batch, [f for _, f, _ in above], onto, _origs(found), addable=True)
     members = keep + stacked
     first = found["first"] if found["first"] in [x["flow"] for x in members] else None
     if not members:
@@ -682,7 +809,7 @@ def drop(batch, flow, lead):
     _put(root, found["branch"], members[-1]["head"],
          [("%s drop: %s 뺌" % (batch, flow), shape_body(found["base"], members, first))], found["tip"])
     out["members"] = [x["flow"] for x in members]
-    out["left"] = [{"flow": n, "why": w} for n, w in left]
+    out["left"] = _left_rows(batch, left, True)
     out["next"] = "coding-job batch check %s — 남은 쌓기는 새 트리라 다시 검증해야 pass 가 된다" % batch
     return out
 

@@ -25,14 +25,16 @@ def own_req(worktree, sha, folder, at=None):
 def todo_numbers(rules, rest):
     """제목 rest(콜론 뒤)의 할 일 번호 — 맨 앞에 이어진 '#N' 묶음만 읽는다(규칙 todo 는 그 낱말 하나의 꼴, 앞에서부터 차례로
     맞추고 처음 안 맞는 자리에서 멈춘다). '#5 결함 대조 — #239 원자료' 는 [5] — 설명 속 '#239'(보고서·다른 저장소 번호)는
-    할 일이 아니다. guard 관문·flowlog(inspect·coding-job)가 이 한 벌을 쓴다."""
+    할 일이 아니다. 묶음은 '#' 로 시작하는 낱말이 이어진 동안이고, 그 가운데 번호 꼴(무리 1)만 할 일로 읽는다 — '#6 #7a #7' 은
+    [6, 7]('#7a' 는 건너뛰되 묶음은 잇는다). guard 관문·flowlog(inspect·coding-job)가 이 한 벌을 쓴다."""
     token = re.compile(rules["todo"])
     found, at = [], 0
     while True:
         m = token.match(rest, at)
         if not m or m.end() == at:
             return found
-        found.append(int(m.group(1)))
+        if m.group(1):
+            found.append(int(m.group(1)))
         at = m.end()
 
 

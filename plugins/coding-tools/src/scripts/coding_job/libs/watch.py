@@ -34,7 +34,7 @@ import sys
 import time
 
 from coding_job.libs import packages, place
-from libs import sock, tuning
+from libs import batchrec, sock, tuning
 from libs.at import LOCAL
 from libs.errors import Stop
 
@@ -228,6 +228,7 @@ class Memo(object):
         self.pending = None  # 리드 세션이 없어 아직 못 보낸 글
         self.down = 0
         self.dead = 0  # 검증 dead 를 잇따라 본 횟수(두 번째에 알린다)
+        self.stuck = 0  # 리베이스를 긱이 못 풀었다(rebase-stuck)를 잇따라 본 횟수(두 번째에 알린다 — 리드 명령의 리베이스 한 순간을 거른다)
         self.closed = False  # 보내기 직전에 흐름이 닫힌 것을 봤다 — 보내지 않고 끝난다
         self.status_at = None  # 상태 명령(verify.status)을 마지막으로 부른 때
         self.status_pending = None  # 리드 세션이 없어 못 보낸 상태 명령 알림(종류, 글) — 판정 알림의 pending 과 따로
@@ -307,13 +308,15 @@ def _judge(fl, record, facts, t, memo, now):
     """알릴 일(종류, 무엇, 부를 명령, 기준 시간, 센 때부터) 또는 None. 차례·할 일은 guard turns(t)의 답 그대로 옮긴다 — 여기서
     따로 판정하지 않는다(차례 판정 한 벌, guard stop.judge). 여기 몫은 알릴 꼴(문턱·되풀이·글)과 긱 차례 동안의 멈춤 시계뿐."""
     if not t:
-        memo.down = memo.dead = 0
+        memo.down = memo.dead = memo.stuck = 0
         return None
     reason = t.get("reason")
     if reason != "down":
         memo.down = 0
     if reason != "verify-dead":
         memo.dead = 0
+    if reason != "rebase-stuck":
+        memo.stuck = 0
     if reason == "reauth":
         return ("stale", "긱(%s)의 계정이 리드와 어긋났다" % "·".join(t.get("stale_token") or []),
                 "coding-job reauth %s --now" % fl.name, 0, ("stale", tuple(t.get("stale_token") or [])))
@@ -345,6 +348,12 @@ def _judge(fl, record, facts, t, memo, now):
             if open_ask:
                 what += ", 답 안 한 물음도 있다(%s — 흐름 기록 폴더의 asks.md)" % (open_ask.get("title") or "ask 커밋")
             return ("down", what, action, 0, "down")
+        if reason == "rebase-stuck":
+            # 진행 중인 리베이스를 긱이 못 풀었다 — 리드 명령(batch 쌓기·rebase·merge)이 긱 작업 경로에서 돌리는 리베이스도 끝나기
+            # 전 그 잠깐은 같은 꼴(표지 없는 진행 중 리베이스)이라 한 번 본 것으로 알리지 않는다: 두 번 잇따라(내려감과 같은 꼴)
+            memo.stuck += 1
+            if memo.stuck < 2:
+                return None
         if open_ask:
             # 할 일(lead_actions.ask)도 '긱이 물었다(…) — ' 로 시작한다 — 알림 글에 두 번 나오지 않게 그 머리는 떼고 잇는다
             ask = action.split(" — ", 1)[1] if action.startswith("긱이 물었다") and " — " in action else action
@@ -405,9 +414,12 @@ def tick(fl, record, memo, now):
             memo.talk[role] = (size, now)
     verify = (facts.get("verify") or {}).get("state")
     steps = facts.get("steps") or []
+    # 묶음 구성(리드 쪽 묶음 가지 — guard in_batch 가 읽는 batchrec.members 그대로)도 차례를 바꾼다: 맨 아래 구성원은 묶음에
+    # 들어도 긱 사실이 그대로라, 이것 없이는 묶음에 들기 전 리드 차례(check·batch open 권함)를 되풀이 알린다
+    members = tuple(sorted(batchrec.members(fl.lead_worktree, fl.lead).items()))
     key = (tip, facts.get("work"), facts.get("review"), verify, facts.get("rebase"),
            steps[-1]["sha"] if steps else None, record.get("answered_ask"),
-           record.get("fix_sent"))  # 답한 ask·검증 실패 뒤 보낸 글(send)도 차례를 바꾼다
+           record.get("fix_sent"), members)  # 답한 ask·검증 실패 뒤 보낸 글(send)도 차례를 바꾼다
     if key != memo.key or memo.turn is None:
         found = packages.call("guard", "turns", rules=place.RULES, worktree=fl.lead_worktree, flow=fl.name)["coding_jobs"]
         memo.turn = found[0] if found else None
