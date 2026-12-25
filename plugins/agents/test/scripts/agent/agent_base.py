@@ -125,8 +125,13 @@ elif two == "terminal list":
         handle, path = row.split("\t")[:2]
         title = (row.split("\t")[2:] or [None])[0]
         orphan = handle in lost or bool(os.environ.get("FAKE_ORPHAN_ALL"))
-        rows.append({"handle": handle, "orphaned": orphan, "worktreePath": None if orphan else path, "title": title})
+        # tabId 는 진짜처럼 다시 떠도 그대로(손잡이만 바뀐다) — tabid.<손잡이> 파일의 글, 없으면 tab-<손잡이>
+        rows.append({"handle": handle, "orphaned": orphan, "worktreePath": None if orphan else path, "title": title,
+                     "tabId": (lines("tabid." + handle) or ["tab-" + handle])[0]})
     print(json.dumps({"ok": True, "result": {"terminals": rows}}))
+elif two == "diagnostics memory":  # panes 파일: <탭 id>:<판><탭>pid
+    sessions = [{"paneKey": row.split("\t")[0], "pid": int(row.split("\t")[1])} for row in lines("panes")]
+    print(json.dumps({"ok": True, "result": {"worktrees": [{"sessions": sessions}]}}))
 elif two == "repo show":  # repos 파일이 있을 때만 등록을 본다(없으면 늘 등록됨)
     if os.path.exists(os.path.join(d, "repos")) and (opt("--repo") or "")[len("path:"):] not in lines("repos"):
         print('{"ok":false,"error":{"code":"selector_not_found"}}')
@@ -140,6 +145,9 @@ elif two == "repo add":
 elif two == "repo set":
     print('{"ok":true}')
 elif two == "terminal close":
+    if opt("--terminal") in lines("stale"):
+        print('{"ok":false,"error":{"code":"terminal_handle_stale"}}')
+        sys.exit(1)
     if lines("close_fail"):
         sys.stderr.write("close boom\n")
         sys.exit(1)
@@ -683,6 +691,18 @@ class Base(unittest.TestCase):
             os.kill(pid, 15)
         self.assertTrue(wait_for(lambda: self.state() == "absent"))
 
+    def crashed_launcher(self):
+        """Claude 가 끝나고 띄움 스크립트도 끝난 꼴(사람이 띄움 스크립트를 끊음 등) — 탭은 목록에 남는다. (세션 id, 옛 손잡이)."""
+        sid = self.started()["session_id"]
+        self.end_claude()
+        launch = os.path.join(self.home, "worker-thread", sid)
+        with open(os.path.join(launch, "pid")) as f:
+            launcher = int(f.read().strip())  # 이 시험의 가짜 터미널이 띄운 띄움 스크립트
+        os.kill(launcher, 15)
+        self.assertTrue(wait_for(lambda: subprocess.run(["kill", "-0", str(launcher)],
+                                                        stderr=subprocess.DEVNULL).returncode != 0))
+        return sid, self.ok("info", "a1")["handle"]
+
     def started(self):
         got = self.ok("start", "a1", "--branch", "feat/a1", "--prompt", "준비")
         self.assertEqual(got["state"], "idle")
@@ -785,11 +805,13 @@ def tty_args(tty):
             if row.split() and not row.split()[0].startswith("Z") and len(row.split(None, 1)) > 1]
 
 
-def presets_with(test, **change):
-    """worker-thread 터미널 프리셋 파일을 바꿔 끼운다 — orca 프리셋의 칸을 change 로 고친 사본."""
+def presets_with(test, back="orca", **change):
+    """worker-thread 터미널 프리셋 파일을 바꿔 끼운다 — orca 프리셋의 칸을 change 로 고친 사본. back=None 이면 Orca 가 살아 있어도
+    `--terminal detached` 가 분리된 pty 로 열린다(진짜 tty 가 있는 탭이 드는 시험)."""
     with open(os.path.join(SRC, "presets", "terminals.json")) as f:
         conf = json.load(f)
     conf["presets"]["orca"].update(change)
+    conf["presets"]["detached"]["back"] = back
     path = os.path.join(test.top, "terminals.json")
     with open(path, "w") as f:
         json.dump(conf, f)

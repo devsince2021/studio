@@ -25,6 +25,8 @@
                      (그 프로세스가 다음 번으로 이어 갈 메모 — 적은 pid 로만 읽힌다)
     main.py env      {get,put} [--pair <이름=값>]… --folder … --exec-prefix …   (에이전트에 늘 더할 환경 — 맡아 두기만, 0600)
     main.py anchor   {get,put,remove} [--path <절대 경로>] --folder … --exec-prefix …   (탭을 걸 자리 하나 — 맡아 두기만, 0600)
+    main.py tabs-left {get,add,remove} [--terminal <프리셋> --handle <손잡이> [--tab-id <탭 id>]] --folder … --exec-prefix …
+                     (못 닫은 탭들 — 맡아 두기만, 0600)
     main.py copy     --folder <옛> --exec-prefix … --to-folder <새> --to-exec-prefix …   (대화 기록·이어 쓰는 기록·환경을 새 홈으로 옮겨 담기)
     main.py prints   --folder … --exec-prefix … [--id <세션 id> --bytes <수>]           (오래 남는 것의 지문, 한 대화 기록의 앞부분 지문)
     main.py backup   {put,show,take,drop} --folder … --exec-prefix … [--note <JSON>] [--from-folder <폴더>]   (홈 백업 — 기기에 폴더마다 최신 하나)
@@ -58,7 +60,7 @@ from agent_home.libs import home  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
 COMMANDS = ("open", "show", "close", "meta", "live", "state", "terminal", "token", "result", "records", "transcript",
-            "open-tool", "work", "alert", "watch", "env", "anchor", "copy", "prints", "backup", "model", "marketplace",
+            "open-tool", "work", "alert", "watch", "env", "anchor", "tabs-left", "copy", "prints", "backup", "model", "marketplace",
             "fill", "claude-json", "fence", "talks", "config")
 
 
@@ -98,6 +100,8 @@ def command(name):
         from agent_home.commands import env as module
     elif name == "anchor":
         from agent_home.commands import anchor as module
+    elif name == "tabs-left":
+        from agent_home.commands import tabs_left as module
     elif name == "copy":
         from agent_home.commands import copy as module
     elif name == "prints":

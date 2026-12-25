@@ -1,4 +1,4 @@
-이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash·`mcp__.*`·`Agent|Task`·`Read|Grep`)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르는 것은 `secret-view` 하나 — 훅이 비밀 읽기를 막을 때 그 줄을 그대로 주고, agents `settings` 스킬이 세팅 파일 보기로 안내한다(스킬을 따로 두지 않는다). 세팅 검사 `config`도 `settings` 스킬이 안내한다.
+이 패키지는 플러그인 훅(`src/hooks/hooks.json`의 PreToolUse Bash·`mcp__.*`·`Agent|Task`·`Read|Grep`, PermissionRequest Bash)으로 걸리는 안쪽 부품이다. 에이전트가 직접 부르는 것은 `secret-view` 하나 — 훅이 비밀 읽기를 막을 때 그 줄을 그대로 주고, agents `settings` 스킬이 세팅 파일 보기로 안내한다(스킬을 따로 두지 않는다). 세팅 검사 `config`도 `settings` 스킬이 안내한다.
 
 # command-rules — 모든 세션의 명령 규칙
 
@@ -8,13 +8,14 @@
 
 ```
 python3 plugins/agents/src/scripts/command_rules/main.py pre-tool              # 훅(표준 입력 = 훅 JSON)
+python3 plugins/agents/src/scripts/command_rules/main.py permission-request    # 확인 창 훅(표준 입력 = 훅 JSON)
 python3 plugins/agents/src/scripts/command_rules/main.py config example|skeleton|check
 python3 plugins/agents/src/scripts/command_rules/main.py secret-view <파일|->   # 비밀을 키 이름과 꼴만(아래 "secret-view")
 ```
 
 ## 훅 `pre-tool` (PreToolUse — Bash)
 
-막으면 종료 2와 이유 한 줄(`[agents command-rules] 명령 규칙 <name>: …` — stderr, Claude 에게 돌아간다). **자기 오류로는 막지 않는다** — 입력이 깨졌거나 예상 밖 오류면 종료 0과 stderr 한 줄(`판정하지 못해 지나간다`). 인자는 받지 않는다 — 모르는 인자는 stderr 한 줄과 함께 버리고 판정한다. 판을 되돌려 훅 줄이 코드보다 새 판이 되면(모르는 하위 명령) 입구는 **훅 꼴 이름**(`…pre-tool`·`…post-tool`·`…stop`·`…start`)이면 종료 0 과 stderr 한 줄로 지나간다 — 종료 2 면 그 세션의 모든 Bash 가 막힌다. 그 밖 이름은 쓰는 법(종료 2). 되돌릴 때는 훅 줄과 코드의 판을 함께 맞춘다.
+막으면 종료 2와 이유 한 줄(`[agents command-rules] 명령 규칙 <name>: …` — stderr, Claude 에게 돌아간다). **자기 오류로는 막지 않는다** — 입력이 깨졌거나 예상 밖 오류면 종료 0과 stderr 한 줄(`판정하지 못해 지나간다`). 인자는 받지 않는다 — 모르는 인자는 stderr 한 줄과 함께 버리고 판정한다. 판을 되돌려 훅 줄이 코드보다 새 판이 되면(모르는 하위 명령) 입구는 **훅 꼴 이름**(`…pre-tool`·`…post-tool`·`…permission-request`·`…stop`·`…start`)이면 종료 0 과 stderr 한 줄로 지나간다 — 종료 2 면 그 세션의 모든 Bash 가 막힌다. 그 밖 이름은 쓰는 법(종료 2). 되돌릴 때는 훅 줄과 코드의 판을 함께 맞춘다.
 
 **모든 세션**(리드·긱·손 세션 — 플러그인이 켜진 곳이면)의 PreToolUse(Bash) 훅이다. 리드 훅·긱 울타리와 따로 돌고 스위치가 없다 — 규칙이 하나도 없으면 아무것도 하지 않는다. 판정 **종류는 코드**(deny·wrap·protect·glob-dotdot·settings-deny·tool-deny), **내용은 설정**이다(쓰는 프로젝트의 명령 이름·경로·표지는 코드에 없다).
 
@@ -162,6 +163,18 @@ claude-artifacts mcp 도구(아티팩트 만들기·올리기·읽기 전부)를
 
 같은 `pre-tool`을 hooks.json 이 matcher `Agent|Task`로도 건다 — 모든 세션의 하위 에이전트 부름마다 돈다. 규칙: **하위 에이전트는 `model`을 `opus`나 `sonnet`으로 적어 부른다. `fable`은 명시적 허락이 있을 때만.** 훅 입력 `tool_input.model`이 없거나 빈 글(공백만·글이 아닌 값 포함)이면 막고, `fable`을 담으면(대소문자 무시 — `Claude-Fable-5`도) 세팅 `agents.command-rules.allow_fable`이 `true`일 때만 지나간다(기본 꺼짐). 그 밖의 값(`opus`·`sonnet`·`haiku`·전체 이름)은 지나간다. 막으면 mcp 도구와 같이 **종료 0 과 PreToolUse JSON** deny — 까닭은 `[agents command-rules] 명령 규칙(내장) subagent-model: …`이고 fable 이면 "사용자가 허락하면 세팅 agents.command-rules.allow_fable 를 true 로 켠다"를 적는다. 세팅은 fable 일 때만 읽고(빈 model 은 칸과 무관하게 막는다), 세팅을 못 읽거나 칸이 `true`·`false`가 아니면 꺼짐(막음)으로 본다. 자기 오류로는 막지 않는다. 규칙 파일·`tool-deny` 규칙은 이 부름에 맞대지 않는다. 판정은 `libs/cmdrules.py`의 `subagent_model`·`fable_allowed`. 까닭: model 을 빼면 하위가 부른 세션의 모델을 물려받아 메인이 fable 인 세션의 하위가 말없이 fable 로 돈다 — 이 판정의 정본은 여기 한 자리다(coding-tools 긱 울타리는 같은 판정을 다시 하지 않고 긱 역할 표 `subagents`만 맞댄다 — 역할 표의 모델이 opus·sonnet 이라 빈 값·fable 은 거기서도 막힌다, 긱은 세팅을 읽지 않으므로 `allow_fable`도 보지 않는다).
 
+## 훅 `permission-request` (PermissionRequest — Bash, `commands/permission_request.py`, `libs/erase.py`)
+
+bypassPermissions 세션에서도 Claude Code 는 셸이 읽는 대로 읽었는지 자신 없는 명령(zsh 확장·함수와 heredoc 이 섞인 것 등)에 확인 창을 띄운다("Claude Code can't be sure it read this command the way the shell will…"). 하위 에이전트는 거기서 사용자 답을 기다리며 멈춘다. 이 훅은 창이 뜨려 할 때만 돌아, 창 대신 `{"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "deny", "message": …}}}`(종료 0)로 거부하고 단순한 문법으로 짧게 나눠 다시 보내라고 알린다(지우는 것이 있으면 다시 보내지 말고 사용자에게 묻는다). 창은 훅이 도는 동안 잠깐 보였다가 저절로 닫힌다. 스위치 없음, 설정은 읽지 않는다.
+
+**allow 는 어떤 때도 내지 않는다.** 다음 가운데 하나라도 어긋나면 아무것도 내지 않아 창이 그대로 뜬다.
+
+- `permission_mode`가 `bypassPermissions`이고 도구가 `Bash`.
+- `permission_suggestions`가 빈 목록 — 그 창의 꼴이다. 사용자가 세팅의 `permissions.ask`에 적은 명령의 창에는 이 칸이 없다(Claude Code 2.1.358 에서 본 것, 문서에는 없는 차이 — 바뀌면 창이 다시 뜨는 쪽으로 틀린다).
+- 지우거나 비우는 것이 보이지 않고 가려지지도 않음. 글 전체(heredoc·따옴표·주석 안까지)에서 지우기·덮어쓰기 낱말(`rm`·`rmdir`·`unlink`·`-delete`·`clean`·`truncate`·`rmtree`·`remove`·`mv`·`cp`·`tee`·`drop`·`git reset --hard`·`push --force` …), 가린 꼴(`eval`·`source`·`sh`·`bash`·`zsh`에 넘기기·`base64`·글자 번호·명령 자리의 변수나 글롭), 이미 있는 파일이나 알 수 없는 자리로 가는 `>`를 찾는다. 해 없는 명령도 낱말 하나로 창이 남을 수 있다(그쪽으로 틀리게 했다).
+
+못 보는 것: 부른 프로그램·스크립트 파일(`python3 x.py`, `./x.sh`)이 안에서 지우는 것 — 거부 글이 "지우는 것이 있으면 사용자에게 물어라"를 함께 말한다. 거부는 명령을 돌리지 않으므로 이 훅이 지우기를 일으키지는 않는다. 자기 오류는 stderr 한 줄과 종료 0(창이 뜬다). PermissionRequest 는 종료 2를 결정으로 읽지 않는다.
+
 ## `secret-view` — 비밀을 키 이름과 꼴만 (`commands/secret_view.py`, `libs/secretview.py`)
 
 ```
@@ -210,4 +223,4 @@ Vault 는 이 명령이 부르지 않는다 — 플러그인은 쓰는 프로젝
 
 ## 시험
 
-`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, wrap 이름 목록 꼴(`NameWrapTest`)·glob-dotdot(`GlobDotdotTest`)·settings-deny(임시 세션 홈·프로젝트 설정 — `SettingsDenyTest`)와 그 셋의 훅 전체(`NewKindsHookTest`), 도구 막기 tool-deny(`ToolDenyTest`)와 그 훅 전체(`ToolDenyHookTest`)·이 README 의 도구 막기 예(`ReadmeToolDenyTest`), 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`). 내장 판정 secret-read 는 막히는 꼴·지나가는 꼴 표(`SECRET_BLOCKED`·`SECRET_PASSED`)와 Read·Grep 판정(`SecretReadTest`), 훅 전체(`SecretReadHookTest`), `secret-view`는 가짜 값(`sk-ant-oat-FAKE…`·`hunter2`)이 어떤 꼴로도 결과에 나오지 않음과 막는 글의 줄을 그대로 돌림(`SecretViewTest`) — 모두 임시 가짜 파일로만.
+`test/scripts/command_rules/test_command_rules.py` — 예시 규칙(example-repo 저장소의 Bash 앞 훅 셋을 옮긴 것)으로 판정 종류마다, wrap 이름 목록 꼴(`NameWrapTest`)·glob-dotdot(`GlobDotdotTest`)·settings-deny(임시 세션 홈·프로젝트 설정 — `SettingsDenyTest`)와 그 셋의 훅 전체(`NewKindsHookTest`), 도구 막기 tool-deny(`ToolDenyTest`)와 그 훅 전체(`ToolDenyHookTest`)·이 README 의 도구 막기 예(`ReadmeToolDenyTest`), 훅 전체(임시 저장소·임시 세팅 파일), 옛 칸을 읽지 않고 `config check`만 짚음(`OldKeyTest`), 이 README 의 예(`ReadmeExampleTest`), 코드에 프로젝트 낱말이 없음(`SourceTest`). 내장 판정 secret-read 는 막히는 꼴·지나가는 꼴 표(`SECRET_BLOCKED`·`SECRET_PASSED`)와 Read·Grep 판정(`SecretReadTest`), 훅 전체(`SecretReadHookTest`), 확인 창 훅은 훅 입력만 넣어 본다(`PermissionRequestTest` — 지우는 명령을 돌리지 않는다). `secret-view`는 가짜 값(`sk-ant-oat-FAKE…`·`hunter2`)이 어떤 꼴로도 결과에 나오지 않음과 막는 글의 줄을 그대로 돌림(`SecretViewTest`) — 모두 임시 가짜 파일로만.

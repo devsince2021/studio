@@ -9,9 +9,11 @@
   없어져도(옛 경로 다리를 걷은 뒤) 메모리의 코드로 돌고 stop 이 내린다.
 - 옛 경로 agent/libs/watch.py(다리)는 걷었다(decisions "옛 살핌 경로와 그 다리를 걷었다") — 새로 띄우는 살핌은 늘 scheduler 이고, scheduler 가 없는
   옛 모음의 기기에는 붙이지 않고 reach 로 모음을 맞추라고 알린다.
+- 뜻밖에 내려간 Claude: 두 번 잇따라 내려가 있으면 같은 대화를 이어 띄운다 — 곧 또 내려가면 알리고 끝, 일부러 내린 것은 그대로.
 - 낡은 표지 이어받기: 띄우는 중·내리는 중 표지를 건 프로세스가 죽었거나 표지가 상한보다 오래면 살핌이 거두고 이어받는다.
 기다림은 조건으로(wait_for) — 잠깐 자고 세지 않는다(상한을 넘기는 시험만 그 상한만큼 잔다).
 """
+import datetime
 import json
 import os
 import shutil
@@ -22,7 +24,8 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agent_base import ENTRY, PLUGIN_DIR, Base, FarBase, rejected, usage, wait_for  # noqa: E402
+from agent_base import (  # noqa: E402
+    ENTRY, PLUGIN_DIR, Base, FarBase, open_tty, presets_with, rejected, tty_args, usage, wait_for)
 
 SCHEDULER = os.path.join("scheduler", "main.py")  # 살핌 프로세스의 명령 줄에 드는 자리
 BRIDGE = os.path.join(PLUGIN_DIR, "src", "scripts", "agent", "libs", "watch.py")  # 걷은 옛 경로 다리 — 없어야 한다
@@ -34,6 +37,10 @@ NOT_MINE = "살핌 기록이 이 프로세스의 것이 아니다(내렸거나 �
 TAKEN = "낡은 표지를 거두고 이어받았다("  # 거두고 다시 띄웠을 때
 DUE_OFF = "기다림 꼴 명령이 세팅(agents.agent.due.command)에 없어 기다림 기한 검사를 건너뛴다"  # libs/due.py OFF
 TAKEN_OFF = "낡은 표지를 거두었다("  # 거두기만(뒤 일이 내리려던 것)
+REVIVED = "내려가 있던 Claude 를 다시 띄웠다 — 이어 띄움("  # 뜻밖에 내려간 것을 살핌이 다시 띄웠을 때
+REVIVE_FAILED = "내려가 있는 Claude 를 다시 띄우지 못했다 — "
+REVIVE_HELD = "다시 띄운 Claude 가 또 내려갔다 — 자동으로 띄우지 않았다, 손으로 본다"
+LEFT = "Claude 가 세션 안에서 끝났다(종료 코드 0, 탭은 그대로) — 다시 띄우지 않는다"
 # 옛 살핌 프로세스 흉내: old_watch.py <agent-home 입구> <작업 경로> <간격> <로그> — 옛 몸통(flow.watch)이 살핌 기록과 주고받던 것만.
 # 기록·로그는 진짜 agent-home 입구로(새 판의 입구를 옛 프로세스가 부르는 꼴).
 OLD_WATCHER = r'''import json, os, signal, subprocess, sys, time
@@ -168,24 +175,16 @@ class LookTest(LookBase):
         shutil.rmtree(self.folder)
         self.assertEqual(self.look(pid=me, home=self.top)["end"], "작업 경로가 없어졌다")  # 건넨 홈 자리는 있는 꼴
 
-    def test_claude_down_twice_ends_even_across_new_processes(self):
-        """잇따라 내려가 본 횟수(down)는 볼 때마다 새 프로세스여도 홈 기록으로 이어진다 — 두 번째에 끝."""
-        self.started()
-        me = self.take_over()
-        self.end_claude()
-        self.assertEqual(self.look(pid=me), {"end": None, "lines": []})
-        self.assertEqual(self.look(pid=me), {"end": DOWN, "lines": []})
-
     def test_down_count_is_for_its_own_pid_only(self):
         """메모는 적은 pid 로만 읽힌다 — 새로 뜬 살핌은 처음부터 센다."""
         self.started()
         me = self.take_over()
         self.end_claude()
-        self.assertIsNone(self.look(pid=me)["end"])
+        self.assertEqual(self.look(pid=me), {"end": None, "lines": []})
         other = self.holder()
         self.home_call("watch", "put", "--pid", str(other), "--every", "60")  # 다른 살핌 프로세스가 갈아 적은 꼴
-        self.assertIsNone(self.look(pid=other)["end"])
-        self.assertEqual(self.look(pid=other)["end"], DOWN)
+        self.assertEqual(self.look(pid=other), {"end": None, "lines": []})
+        self.assertTrue(self.look(pid=other)["lines"][0].startswith(REVIVED))
 
     def test_relaunching_does_not_count_as_down_and_starts_the_count_over(self):
         sid = self.started()["session_id"]
@@ -194,10 +193,10 @@ class LookTest(LookBase):
         self.assertIsNone(self.look(pid=me)["end"])  # 한 번
         self.home_call("state", "put", "--id", sid, "--state", "starting", "--pid", str(self.holder()))
         for _ in range(2):  # restart·rotate 가 다시 띄우는 중(starting 표시가 살아 있음) — 세지 않고 0 으로
-            self.assertIsNone(self.look(pid=me)["end"])
+            self.assertEqual(self.look(pid=me), {"end": None, "lines": []})
         self.home_call("state", "remove", "--id", sid)
-        self.assertIsNone(self.look(pid=me)["end"])  # 다시 한 번부터
-        self.assertEqual(self.look(pid=me)["end"], DOWN)
+        self.assertEqual(self.look(pid=me), {"end": None, "lines": []})  # 다시 한 번부터
+        self.assertTrue(self.look(pid=me)["lines"][0].startswith(REVIVED))
 
     def test_the_same_failure_is_logged_once_across_processes_until_calm(self):
         self.started()
@@ -275,6 +274,98 @@ done = subprocess.run([sys.executable, agent_entry] + sys.argv[4:], stdout=subpr
                       universal_newlines=True)
 print(json.dumps({"pid": os.getpid(), "code": done.returncode, "err": done.stderr, "term": got}))
 """
+
+
+class TabsLeftTest(LookBase):
+    """옛 탭이 남지 않게 — 탭 id 를 적고, 못 닫은 탭은 적어 두었다가 다음 살핌·다시 띄우기·내리기 때 다시 닫아 본다."""
+
+    def shell(self):
+        master, pid, tty = open_tty(self, ["/bin/sh"], dict(self.env, PS1="$ "))
+        self.assertTrue(wait_for(lambda: tty_args(tty)))
+        return master, pid, tty
+
+    def tabs(self):
+        with open(os.path.join(self.bin, "tabs")) as f:
+            return f.read().splitlines()
+
+    def revive(self, old, new, pid):
+        """터미널 앱이 옛 탭을 새 셸·새 손잡이로 되살렸다 — 탭 id(tab-<옛 손잡이>)는 그대로."""
+        self.set_lines("tabs", *[row.replace(old + "\t", new + "\t") for row in self.tabs()])
+        self.set_lines("tabid." + new, "tab-" + old)
+        self.set_lines("stale", old)
+        self.set_lines("panes", "tab-%s:leaf\t%d" % (old, pid))
+
+    def left(self):
+        return [(t["handle"], t["tab_id"]) for t in self.home_call("tabs-left", "get")["tabs"]]
+
+    def closed(self):
+        return [c[3] for c in self.closes()]
+
+    def kept(self, sid):
+        return self.home_call("terminal", "get", "--id", sid)
+
+    def test_start_closes_the_revived_tab(self):
+        sid, old = self.crashed_launcher()
+        self.assertEqual(self.kept(sid)["tab_id"], "tab-" + old)
+        _, pid, _ = self.shell()
+        self.revive(old, "term_again", pid)
+        got = self.ok("start", "a1")
+        self.assertTrue(got["old_tab"]["closed"], got)
+        self.assertEqual(self.closed(), ["term_again"])
+        self.assertEqual(self.left(), [])
+        self.ok("stop", "a1", "--force")
+
+    def busy_left(self):
+        """되살아난 옛 탭에 도는 것이 있어 못 닫고 새 탭으로 떴다. (세션 id, 옛 손잡이, 그 탭의 pty)."""
+        sid, old = self.crashed_launcher()
+        master, pid, tty = self.shell()
+        os.write(master, b"sleep 30\n")
+        self.assertTrue(wait_for(lambda: any(a.startswith("sleep") for a in tty_args(tty))))
+        self.revive(old, "term_again", pid)
+        got = self.ok("start", "a1")
+        self.assertEqual(got["old_tab"]["kept"], "busy")
+        self.assertTrue(any("적어 두었다" in n for n in got["notices"]), got["notices"])
+        self.assertEqual(self.left(), [("term_again", "tab-" + old)])
+        return sid, old, master, tty
+
+    def idle(self, master, tty):
+        os.write(master, b"\x03")
+        self.assertTrue(wait_for(lambda: not any(a.startswith("sleep") for a in tty_args(tty))))
+
+    def test_a_tab_that_could_not_be_closed_is_closed_on_a_later_look(self):
+        _, old, master, tty = self.busy_left()
+        me = self.take_over()
+        self.assertEqual(self.look(pid=me)["lines"], [])  # 아직 돈다 — 닫지 않고, 되풀이해 말하지도 않는다
+        self.assertEqual((self.closed(), len(self.left())), ([], 1))
+        self.idle(master, tty)
+        self.assertEqual([l for l in self.look(pid=me)["lines"] if "term_again" in l], ["전에 못 닫은 탭을 닫았다: term_again"])
+        self.assertEqual((self.closed(), self.left()), (["term_again"], []))
+        self.ok("stop", "a1", "--force")
+
+    def test_a_tab_that_could_not_be_closed_is_closed_on_the_next_restart(self):
+        _, old, master, tty = self.busy_left()
+        self.idle(master, tty)
+        self.ok("restart", "a1", "--force")
+        self.assertEqual((self.closed(), self.left()), (["term_again"], []))
+        self.assertEqual(self.state(), "idle")
+        self.ok("stop", "a1", "--force")
+
+    def test_the_current_tab_is_never_closed_as_a_left_one(self):
+        got = self.started()
+        self.home_call("tabs-left", "add", "--terminal", "orca", "--handle", "term_other", "--tab-id", "tab-" + got["handle"])
+        me = self.take_over()
+        self.look(pid=me)
+        self.assertEqual((self.closed(), self.left(), self.state()), ([], [], "idle"))
+        self.ok("stop", "a1", "--force")
+
+    def test_look_fills_the_tab_id_of_an_old_record(self):
+        got = self.started()
+        self.home_call("terminal", "put", "--id", got["session_id"], "--terminal", "orca", "--handle", got["handle"])
+        me = self.take_over()
+        self.look(pid=me)
+        kept = self.kept(got["session_id"])
+        self.assertEqual((kept["handle"], kept["tab_id"]), (got["handle"], "tab-" + got["handle"]))
+        self.ok("stop", "a1", "--force")
 
 
 class RenewRaceTest(LookBase):
@@ -576,6 +667,155 @@ class StaleMarkTest(LookBase):
         self.assertEqual([n for n in notices if n.startswith(TAKEN_OFF)], [got["lines"][0]])
 
 
+class ReviveTest(LookBase):
+    """뜻밖에 내려간 Claude(stop 을 거치지 않음, 우리 표지 없음)는 살핌이 start 와 같은 길로 같은 대화를 이어 띄운다."""
+
+    def told(self):
+        return [r["message"]["content"] for r in self.inbox_rows() if "내려" in r["message"]["content"]]
+
+    def down(self):
+        """부모 boss 가 떠 있고, a1 의 Claude 만 뜻밖에 내려간 꼴 — (세션, 살핌 pid)."""
+        self.hand_session()
+        sid = self.started()["session_id"]
+        me = self.take_over()
+        self.end_claude()
+        return sid, me
+
+    def twice(self, me):
+        """두 번 본다 — 첫 번은 세기만 하고 둘째의 답을 돌려준다."""
+        self.assertEqual(self.look(pid=me), {"end": None, "lines": []})
+        return self.look(pid=me)
+
+    def old_result(self, sid, hours):
+        """그 세션의 결과 기록을 그만큼 전에 적힌 것으로."""
+        path = os.path.join(self.home, "records", sid + ".json")
+        with open(path) as f:
+            row = json.load(f)
+        row["result"]["written_at"] = datetime.datetime.fromtimestamp(
+            time.time() - hours * 3600).astimezone().isoformat(timespec="seconds")
+        with open(path, "w") as f:
+            json.dump(row, f)
+
+    def test_the_same_conversation_is_relaunched_once(self):
+        sid, me = self.down()
+        before = len(self.runs())
+        got = self.twice(me)
+        self.assertIsNone(got["end"])
+        self.assertEqual(len(got["lines"]), 1, got)
+        line = got["lines"][0]
+        self.assertTrue(line.startswith(REVIVED), line)
+        first = self.ok("state", "a1")
+        self.assertEqual(first["state"], "idle")
+        self.assertEqual(self.runs()[-1]["args"][-2:], ["--resume", sid])
+        self.assertEqual([n for n in first["notices"] if n.startswith(REVIVED)], [line])
+        self.assertEqual([n for n in self.ok("state", "a1")["notices"] if n.startswith(REVIVED)], [])  # 한 번만
+        kept = self.home_call("result", "get", "--id", sid)
+        self.assertEqual((kept["what"], kept["outcome"], kept["detail"]), ("takeover", "done", line))
+        self.assertEqual(self.watcher(), me)
+        self.assertEqual(self.look(pid=me), {"end": None, "lines": []})
+        self.assertEqual(len(self.runs()), before + 1)
+        told = self.told()
+        self.assertEqual(len(told), 1, told)
+        self.assertTrue(told[0].startswith("[agent → boss] a1 "), told)
+
+    def test_going_down_again_soon_is_told_and_left_down(self):
+        sid, me = self.down()
+        self.assertTrue(self.twice(me)["lines"][0].startswith(REVIVED))
+        before = len(self.runs())
+        self.end_claude()
+        got = self.twice(me)
+        self.assertEqual(got["end"], DOWN)
+        self.assertTrue(got["lines"][0].startswith(REVIVE_HELD), got)
+        self.assertEqual(self.state(), "absent")
+        self.assertEqual(len(self.runs()), before)
+        self.assertEqual(self.home_call("result", "get", "--id", sid)["what"], "takeover-held")
+        self.assertEqual(len(self.told()), 2, self.told())
+
+    def test_going_down_after_running_long_is_relaunched_again(self):
+        sid, me = self.down()
+        self.assertTrue(self.twice(me)["lines"][0].startswith(REVIVED))
+        self.old_result(sid, 3)
+        self.assertIsNone(self.look(pid=me)["end"])
+        self.end_claude()
+        self.assertTrue(self.twice(me)["lines"][0].startswith(REVIVED))
+        self.assertEqual(self.state(), "idle")
+
+    def test_no_place_for_a_tab_keeps_trying_and_tells_once(self):
+        """탭을 열 자리가 없으면(터미널이 아직 안 뜸) 끝나지 않고 간격마다 다시 — 횟수를 세지 않고, 알림은 한 번."""
+        sid, me = self.down()
+        self.set_lines("visible")
+        got = self.twice(me)
+        self.assertIsNone(got["end"])
+        self.assertTrue(got["lines"][0].startswith(REVIVE_FAILED), got)
+        for _ in range(3):
+            self.assertEqual(self.look(pid=me), {"end": None, "lines": []})
+        self.assertEqual(len(self.told()), 1, self.told())
+        self.set_lines("visible", self.root)
+        self.assertTrue(self.look(pid=me)["lines"][0].startswith(REVIVED))
+        self.assertEqual(self.runs()[-1]["args"][-2:], ["--resume", sid])
+
+    def test_a_claude_that_never_comes_up_is_not_launched_forever(self):
+        """띄우긴 했는데 돌고 있음으로 확인되지 않는 일이 두 번이면 알리고 끝난다."""
+        _, me = self.down()
+        self.env["AGENTS_AGENT_START_WAIT_SECONDS"] = "1"
+        with open(os.path.join(self.bin, "claude"), "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        got = self.twice(me)
+        self.assertIsNone(got["end"])
+        self.assertTrue(got["lines"][0].startswith(REVIVE_FAILED), got)
+        got = self.look(pid=me)
+        self.assertEqual(got["end"], DOWN)
+        self.assertTrue(got["lines"][-1].startswith(REVIVE_HELD), got)
+        self.assertEqual(self.state(), "absent")
+
+    def detached(self):
+        """진짜 탭(tty)이 있는 꼴 — 분리된 pty 로 띄운다."""
+        presets_with(self, back=None)
+        self.ok("start", "a1", "--branch", "feat/a1", "--prompt", "준비", "--terminal", "detached")
+        return self.take_over()
+
+    def test_a_session_ended_from_inside_is_left_down(self):
+        me = self.detached()
+        self.end_claude()  # 가짜 claude 는 종료 코드 0 으로 끝난다 — 탭은 그대로
+        self.assertEqual(self.twice(me)["end"], LEFT)
+        self.assertEqual(self.state(), "absent")
+
+    def test_a_killed_claude_in_a_live_tab_is_relaunched(self):
+        me = self.detached()
+        folder = os.path.join(self.home, "sessions")
+        pid = [int(n[:-5]) for n in os.listdir(folder) if n.endswith(".json")][0]
+        os.kill(pid, 9)
+        self.assertTrue(wait_for(lambda: self.state() == "absent"))
+        self.assertTrue(self.twice(me)["lines"][0].startswith(REVIVED))
+        self.assertEqual(self.state(), "idle")
+
+    def test_stopped_agents_stay_down(self):
+        """stop(기다림·--force)은 살핌을 함께 내린다 — 내려가는 것을 짧은 간격으로 보아도 다시 띄우지 않는다."""
+        self.env["AGENTS_AGENT_WATCH_SECONDS"] = "0.1"
+        for args in ([], ["--force"]):
+            with self.subTest(args=args):
+                self.ok("start", "a1", "--branch", "feat/a1", "--prompt", "준비")
+                old = wait_for(self.watcher)
+                before = len(self.runs())
+                self.ok("stop", "a1", *args)
+                self.assertTrue(wait_for(lambda: self.state() == "absent" and self.record() is None and not _ps(old)))
+                self.assertEqual((self.state(), len(self.runs())), ("absent", before))
+
+    def test_agents_that_go_down_together_come_back_once_each(self):
+        self.env["AGENTS_AGENT_WATCH_SECONDS"] = "0.5"
+        self.started()
+        self.ok("start", "a2", "--branch", "feat/a2", "--prompt", "준비")
+        before = len(self.runs())
+        for name in ("a1", "a2"):
+            folder = os.path.join(self.projects, "repo-" + name, ".agents", "home", "claude", "sessions")
+            for one in os.listdir(folder):
+                if one.endswith(".json"):
+                    os.kill(int(one[:-5]), 9)
+        self.assertTrue(wait_for(lambda: len(self.runs()) == before + 2, 60), self.log())
+        self.assertTrue(wait_for(lambda: (self.state("a1"), self.state("a2")) == ("idle", "idle")))
+        self.assertEqual(len(self.runs()), before + 2)
+
+
 class LookUnderSchedulerTest(LookBase):
     """start 가 띄우는 살핌 프로세스는 scheduler run 이고, 그 명령 줄이 agent look 이다 — 로그 줄은 옛 살핌과 같은 글."""
 
@@ -589,6 +829,9 @@ class LookUnderSchedulerTest(LookBase):
         self.assertIn(os.path.join(self.home, "watch.log"), command)
         self.assertTrue(wait_for(lambda: "살핌 시작(pid %d, 0.3초마다)" % pid in self.log()), self.log())
         self.end_claude()
+        self.assertTrue(wait_for(lambda: REVIVED in self.log(), 30), self.log())
+        self.assertEqual(self.state(), "idle")
+        self.end_claude()  # 다시 띄우자마자 또 내려감 — 알리고 끝난다
         self.assertTrue(wait_for(lambda: not _ps(pid), 30), self.log())
         self.assertTrue(self.log().splitlines()[-1].endswith(" 끝 — " + DOWN), self.log())
         self.assertIsNone(self.record())

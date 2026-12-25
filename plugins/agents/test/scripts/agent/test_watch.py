@@ -11,7 +11,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from agent_base import Base, NO_TOKEN_NOTICE, SCRIPTS, TOKENS, WATCHER, box, rejected, usage, wait_for  # noqa: E402
+from agent_base import Base, NO_TOKEN_NOTICE, SCRIPTS, TOKENS, WATCHER, box, presets_with, rejected, usage, wait_for  # noqa: E402
 
 
 class WatchTest(Base):
@@ -167,13 +167,14 @@ class WatchTest(Base):
         self.ok("discard", "a1")
         self.assertTrue(self.gone(pid))
 
-    def test_watcher_ends_by_itself_when_claude_is_gone(self):
-        self.started()
+    def test_watcher_ends_by_itself_when_claude_was_ended_from_inside(self):
+        presets_with(self, back=None)
+        self.ok("start", "a1", "--branch", "feat/a1", "--terminal", "detached")
         pid = wait_for(self.watcher)
-        self.end_claude()  # Claude 만 스스로 끝났다(stop 을 거치지 않음)
+        self.end_claude()  # 살아 있는 탭에서 Claude 만 종료 코드 0 으로 끝났다(stop 을 거치지 않음)
         self.assertTrue(self.gone(pid))
         self.assertIsNone(self.watcher())
-        self.assertIn("내려가", self.log().splitlines()[-1])
+        self.assertIn("세션 안에서 끝났다", self.log().splitlines()[-1])
 
     def test_commands_attach_a_watcher_to_an_agent_that_has_none(self):
         self.started()

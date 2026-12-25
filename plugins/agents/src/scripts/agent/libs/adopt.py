@@ -37,7 +37,7 @@ import datetime
 import os
 import subprocess
 
-from agent.libs import area, down, packages, parent, settings, up
+from agent.libs import area, down, packages, parent, settings, tabs, up
 from libs import settings as studio
 from libs.errors import Stop
 
@@ -440,21 +440,21 @@ def release(agent):
     if seen["state"] != "absent":
         raise Stop("absent 일 때만 등록을 푼다(상태 %s)" % seen["state"])
     down.end_watch(agent)
-    tabs = []
+    closings = []
+    agent.notes.extend(tabs.sweep(agent))  # 전에 못 닫은 탭
     home = agent.home_path()
     for row in agent.home("records")["records"]:
         args = ["close", "--home", home, "--session-id", row["id"]]
         if row["terminal"]:
-            kept = agent.home("terminal", "get", "--id", row["id"])
-            args += ["--terminal", kept["terminal"], "--handle", kept["handle"]]
+            args += tabs.args_of(agent.home("terminal", "get", "--id", row["id"]))
         closed = agent.thread(*args)
-        tabs.append({"session_id": row["id"], "closed": closed["closed"], "gone": closed["gone"],
+        closings.append({"session_id": row["id"], "closed": closed["closed"], "gone": closed["gone"],
                      "launcher": closed["launcher"], "kept": closed.get("kept")})
         agent.notes.extend(t for t in closed.get("notices") or [] if t not in agent.notes)  # 닫지 않은 탭의 까닭
     dropped = parent.drop(agent)
     path, book = registry()
     book.pop(agent.name, None)
     _save(path, book)
-    return {"name": agent.name, "machine": agent.machine, "tabs": tabs, "home": False, "ignore_line": None,
+    return {"name": agent.name, "machine": agent.machine, "tabs": closings, "home": False, "ignore_line": None,
             "folder": None, "branch": None, "backup": None, "released": True, "parent": dropped["parent"],
             "kept": {"folder": agent.folder, "home": home, "branch": agent.branch}}

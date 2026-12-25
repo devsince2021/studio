@@ -11,6 +11,7 @@ Claude 가 끝나도 스스로 끝나지 않고 다음 토큰을 기다렸다가
                스크립트는 파일을 다시 써도 바뀌지 않고, 탭에 글을 쳐 넣어 갈아타지 않으므로 탭을 바꾼다.
     pid       띄움 스크립트의 pid(스스로 적는다)
     phase      waiting(토큰을 기다림) · running(Claude 가 돎)
+    ended      탭이 살아 있는 채 끝난 Claude 의 종료 코드(다음에 띄울 때 지운다). 탭을 잃고 끝났거나 tty 없이 시작했으면 없다
     token      건넨 토큰(0600, 같은 자리의 임시 파일에 쓴 뒤 이름 바꾸기로 놓는다 — 띄움 스크립트가 읽자마자 지운다)
     prompt     이번에 띄울 때 넣을 첫 지시(있을 때만, 읽자마자 지운다)
     env        이번에 띄울 때 Claude 에 더할 환경(--env 이름=값, 한 줄에 하나 — 있을 때만, 읽자마자 지운다). 뜻은 모른다 —
@@ -68,31 +69,39 @@ sid=%(sid)s
 mode=%(mode)s
 own=$1
 trap ':' INT
+# 화면 글은 서브셸에서 — 탭을 잃어 쓰기에 실패한 글이 이 셸의 출력 버퍼에 남으면 다음 파일 쓰기(phase)에 섞여 들어간다
+say() { ( printf '%%s\n' "$1" ) 2>/dev/null; }
+# 시작할 때 있던 탭(tty)을 잃었나 — 탭 없는 자리에서 다음 Claude 를 띄우지 않게 끝낸다(다음 이어 띄우기는 새 탭)
+lost() { [ -n "$t" ] && [ ! -t 0 ]; }
+leave() { rm -f "$dir/pid" "$dir/phase" "$dir/tty"; exit 0; }
 mine() { [ -n "$own" ] && [ "$(cat "$dir/owner" 2>/dev/null)" = "$own" ]; }
-mine || { echo "[worker-thread] 이 띄움 스크립트는 이번 주인이 아니다(다시 놓였다) — 끝낸다"; exit 0; }
+mine || { say "[worker-thread] 이 띄움 스크립트는 이번 주인이 아니다(다시 놓였다) — 끝낸다"; exit 0; }
 old=$(cat "$dir/pid" 2>/dev/null)
 case "$old" in
   ""|*[!0123456789]*) ;;
   *) if [ "$old" != "$$" ] && ps -ww -o command= -p "$old" 2>/dev/null | grep -qF "$dir/launch.sh $own"; then
-       echo "[worker-thread] 같은 자리의 띄움 스크립트(pid $old)가 이미 돈다 — 끝낸다"; exit 0
+       say "[worker-thread] 같은 자리의 띄움 스크립트(pid $old)가 이미 돈다 — 끝낸다"; exit 0
      fi;;
 esac
 echo $$ > "$dir/pid"
-t=$(tty 2>/dev/null) && echo "$t" > "$dir/tty" || rm -f "$dir/tty"
-cd "$folder" || { rm -f "$dir/token" "$dir/prompt" "$dir/model" "$dir/env" "$dir/pid" "$dir/phase"; echo "[worker-thread] 폴더로 갈 수 없다: $folder"; exit 1; }
+t=$(tty 2>/dev/null) || t=
+if [ -n "$t" ]; then echo "$t" > "$dir/tty"; else rm -f "$dir/tty"; fi
+cd "$folder" || { rm -f "$dir/token" "$dir/prompt" "$dir/model" "$dir/env" "$dir/pid" "$dir/phase"; say "[worker-thread] 폴더로 갈 수 없다: $folder"; exit 1; }
 while :; do
   echo waiting > "$dir/phase"
   while [ ! -f "$dir/token" ]; do
-    [ -f "$dir/launch.sh" ] || { echo "[worker-thread] 띄움 자리가 없어졌다 — 끝낸다: $dir"; exit 0; }
-    mine && [ "$(cat "$dir/pid" 2>/dev/null)" = "$$" ] || { echo "[worker-thread] 다른 띄움 스크립트가 이 자리를 맡았다 — 끝낸다"; exit 0; }
+    [ -f "$dir/launch.sh" ] || { say "[worker-thread] 띄움 자리가 없어졌다 — 끝낸다: $dir"; exit 0; }
+    mine && [ "$(cat "$dir/pid" 2>/dev/null)" = "$$" ] || { say "[worker-thread] 다른 띄움 스크립트가 이 자리를 맡았다 — 끝낸다"; exit 0; }
+    lost && leave
     sleep %(poll)s
   done
-  mine && [ "$(cat "$dir/pid" 2>/dev/null)" = "$$" ] || { echo "[worker-thread] 다른 띄움 스크립트가 이 자리를 맡았다 — 끝낸다"; exit 0; }
+  mine && [ "$(cat "$dir/pid" 2>/dev/null)" = "$$" ] || { say "[worker-thread] 다른 띄움 스크립트가 이 자리를 맡았다 — 끝낸다"; exit 0; }
+  rm -f "$dir/ended"
   echo running > "$dir/phase"
   model=$(cat "$dir/model" 2>/dev/null); rm -f "$dir/model"
   if [ -z "$model" ]; then
     rm -f "$dir/token" "$dir/prompt" "$dir/env"
-    echo "[worker-thread] 모델 값이 없어 띄우지 않는다 — 다음 토큰을 기다린다"
+    say "[worker-thread] 모델 값이 없어 띄우지 않는다 — 다음 토큰을 기다린다"
     continue
   fi
   set -- --dangerously-skip-permissions --permission-mode bypassPermissions --name "$name" --model "$model"
@@ -104,8 +113,9 @@ while :; do
   CLAUDE_CONFIG_DIR="$home" CLAUDE_CODE_OAUTH_TOKEN="$(cat "$dir/token"; rm -f "$dir/token")" env "$@"
   code=$?
   set +m
+  [ -z "$t" ] || lost || echo "$code" > "$dir/ended"
   mode=resume
-  printf '\n[worker-thread] Claude 끝남(종료 코드 %%s) — 이어 띄울 토큰을 기다린다\n' "$code"
+  say "" && say "[worker-thread] Claude 끝남(종료 코드 $code) — 이어 띄울 토큰을 기다린다" || { [ -z "$t" ] || leave; }
 done
 '''
 
@@ -114,22 +124,32 @@ LAUNCHER_VERSION = hashlib.sha256(LAUNCHER.encode("utf-8")).hexdigest()[:12]
 
 # 띄움 자리를 만들고(0700) 이번 주인 표($3)를 적고 표준 입력의 띄움 스크립트를 놓고 그 판($2)을 적는다. 죽은 띄움 스크립트가
 # 남긴 pid·phase 는 지운다. 주인 표를 먼저 — 옛 표로 늦게 뜬 띄움 스크립트가 새 스크립트를 보는 때엔 이미 주인이 아니게.
-INSTALL = ('umask 077; mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/pid" "$1/phase" && '
+INSTALL = ('umask 077; mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/pid" "$1/phase" "$1/ended" && '
            'printf "%s\\n" "$3" > "$1/owner" && cat > "$1/launch.sh" && printf "%s\\n" "$2" > "$1/version"')
 # 놓여 있는 띄움 스크립트의 판(없으면 빈 줄).
 VERSION = 'cat "$1/version" 2>/dev/null; exit 0'
 # 표준 입력의 값을 같은 자리의 임시 파일(0600)에 쓰고 이름 바꾸기로 놓는다. $2 는 놓을 이름.
 PLACE = ('umask 077; t=$(mktemp "$1/.$2.XXXXXX") || exit 1; '
          'cat > "$t" || { rm -f "$t"; exit 1; }; mv "$t" "$1/$2" || { rm -f "$t"; exit 1; }')
-# 띄움 스크립트 살피기: absent, 또는 "<phase> <pid>".
+# 띄움 스크립트 살피기: absent, 또는 "<waiting|running> <pid>". phase 는 마지막 줄만 본다(옛 판이 화면 글 뒤에 상태를 남긴다).
+# 비었으면 쓰는 중으로 보고 running. 모르는 값이면 띄움 스크립트의 자식으로 가른다 — 쉬는 sleep 말고 도는 것이 있으면 running.
 PROBE = r'''d=$1
 [ -f "$d/pid" ] || { echo absent; exit 0; }
 pid=$(cat "$d/pid")
 case "$pid" in ""|*[!0123456789]*) echo absent; exit 0;; esac
 cmd=$(ps -ww -o command= -p "$pid" 2>/dev/null) || { echo absent; exit 0; }
 case "$cmd" in *"$d/launch.sh"*) ;; *) echo absent; exit 0;; esac
-phase=$(cat "$d/phase" 2>/dev/null)
-echo "${phase:-running} $pid"'''
+phase=$(tail -n 1 "$d/phase" 2>/dev/null)
+case "$phase" in
+  waiting|running) ;;
+  "") phase=running;;
+  *) phase=waiting
+     for kid in $(ps -ax -o ppid=,pid= | awk -v p="$pid" '$1 == p { print $2 }'); do
+       name=$(ps -o comm= -p "$kid" 2>/dev/null)
+       case "$name" in ""|sleep|*/sleep) ;; *) phase=running;; esac
+     done;;
+esac
+echo "$phase $pid"'''
 # 건넨 토큰 파일이 집혀 가길 기다린다: taken 또는 left.
 TAKEN = r'''i=0
 while [ -f "$1/token" ]; do
@@ -148,7 +168,7 @@ while alive "$pid"; do
 done
 echo ended'''
 # 띄움 자리 걷기(우리가 둔 파일만 지우고 빈 폴더만 걷는다).
-CLEAR = ('cd "$1" 2>/dev/null || exit 0; rm -f launch.sh version owner pid phase tty token prompt model env .token.* .prompt.* .model.* .env.*; '
+CLEAR = ('cd "$1" 2>/dev/null || exit 0; rm -f launch.sh version owner pid phase ended tty token prompt model env .token.* .prompt.* .model.* .env.*; '
          'cd / && rmdir "$1" 2>/dev/null; rmdir "$(dirname "$1")" 2>/dev/null; exit 0')
 WITHDRAW = 'rm -f "$1/token" "$1/prompt" "$1/model" "$1/env" "$1"/.token.* "$1"/.prompt.* "$1"/.model.* "$1"/.env.*'
 
@@ -204,6 +224,7 @@ echo tty
 ps -ww -o stat=,pid=,ppid=,args= -t "${t#/dev/}" 2>/dev/null
 exit 0'''
 TTY_OF_PID = 'ps -o tty= -p "$1" 2>/dev/null; exit 0'  # 그 프로세스의 제어 터미널(없으면 ? 꼴)
+READ_ENDED = 'cat "$1/ended" 2>/dev/null; exit 0'  # 탭이 살아 있는 채 끝난 Claude 의 종료 코드
 READ_TTY = 'cat "$1/tty" 2>/dev/null; exit 0'  # 띄움 스크립트가 적은 제 탭의 tty
 # 맨 셸로 치는 명령 이름(앞의 '-' 는 로그인 셸 표시). 뒤 낱말이 모두 '-' 로 시작해야 맨 셸이다(스크립트를 돌리는 sh 는 아니다).
 # login 은 셸을 감싸 띄우는 것이라 뒤 낱말을 보지 않는다.
@@ -211,6 +232,8 @@ SHELLS = ("sh", "bash", "zsh", "dash", "fish", "ksh", "mksh", "tcsh", "csh")
 WRAPPERS = ("login",)
 KEPT_BUSY = "탭 %s 에 아직 도는 것이 있어 닫지 않았다(%s) — 끝난 뒤 손으로 닫는다"
 KEPT_UNKNOWN = "탭 %s 은 셸만 남았는지 확인할 수 없어 닫지 않았다(%s) — 셸만 남았으면 닫아도 된다"
+MANY_PANES = "판이 여럿이다"
+NOT_LISTED = "터미널이 아직 탭 목록을 내지 않는다"
 NO_WAY = "이 터미널은 셸만 남았는지 물을 길이 없다"
 UNRECORDED = "옛 탭(tty %s)은 탭 기록이 없어(손으로 연 탭) 닫지 않았다 — 셸만 남았으면 닫아도 된다"
 UNCONFIRMED = ("탭 %s 닫기 명령은 성공했지만 탭까지 닫았다는 답이 없다(%s) — 프로세스만 끝났을 수 있다, 탭이 남았으면 "
@@ -351,11 +374,11 @@ class Launch(object):
         return out.strip()
 
     def answer(self, tab, terminal, handle, anchor=None, worktree=None, replaced=None, reason=None, old_tab=None,
-               notices=None):
+               notices=None, tab_id=None):
         return {"launched": True, "tab": tab, "terminal": terminal, "handle": handle, "folder": self.folder,
                 "home": self.home, "name": self.name, "session_id": self.session_id, "model": self.model,
                 "launcher": self.dir, "anchor": anchor, "worktree": worktree, "replaced": replaced,
-                "replaced_reason": reason, "old_tab": old_tab, "notices": list(notices or [])}
+                "replaced_reason": reason, "old_tab": old_tab, "tab_id": tab_id, "notices": list(notices or [])}
 
 
 def _check_token(token):
@@ -380,7 +403,7 @@ def _preset_ready(runner, terminal, anchor):
 
 
 def _shown(runner, preset, handle):
-    """탭이 보이는 자리에 걸렸는가: None(터미널 목록에 그 손잡이가 없다) 또는 (보이는가, 걸린 자리).
+    """탭이 보이는 자리에 걸렸는가: None(터미널 목록에 그 손잡이가 없다) 또는 (보이는가, 걸린 자리, 탭 id 또는 None).
     보인다 = orphaned 가 아니고, 프리셋에 anchor 가 있으면 걸린 자리가 그 보이는 자리 목록에도 있을 것.
     (Orca 는 바깥 작업 경로 보이기가 hide 인 저장소의 git 작업 경로에 건 탭을 orphaned 가 아닌 채로 그 경로에
     걸어 두지만 사이드바에는 올리지 않는다 — 실제 확인.)"""
@@ -388,17 +411,17 @@ def _shown(runner, preset, handle):
     if seen is None:
         return None
     if seen["orphaned"]:
-        return False, seen["worktree"]
+        return False, seen["worktree"], seen["tab"]
     if preset.get("anchor"):
         where = seen["worktree"]
-        return where is not None and os.path.normpath(where) in presets.visible(runner, preset), where
-    return True, seen["worktree"]
+        return where is not None and os.path.normpath(where) in presets.visible(runner, preset), where, seen["tab"]
+    return True, seen["worktree"], seen["tab"]
 
 
 def _attached(runner, preset, handle):
-    """연 탭이 걸린 자리. 프리셋에 attached 가 없으면 None. 보이는 자리에 걸리지 않았거나 목록에 없으면 멈춘다."""
+    """연 탭의 (걸린 자리, 탭 id). 프리셋에 attached 가 없으면 (None, None). 보이는 자리에 걸리지 않았거나 목록에 없으면 멈춘다."""
     if not preset.get("attached"):
-        return None
+        return None, None
     tries = tuning.tries("AGENTS_WORKER_THREAD_ATTACH_SECONDS", "AGENTS_WORKER_THREAD_ATTACH_STEP_SECONDS")
     for i in range(tries):
         seen = _shown(runner, preset, handle)
@@ -409,21 +432,21 @@ def _attached(runner, preset, handle):
     if seen is None:
         raise Stop("연 탭(%s)을 터미널 목록에서 %g초 안에 찾지 못했다 — 걸렸는지 모른다"
                    % (handle, tuning.seconds("AGENTS_WORKER_THREAD_ATTACH_SECONDS")))
-    shown, where = seen
+    shown, where, tab_id = seen
     if not shown:
         raise Stop("연 탭(%s)이 사이드바에 보이는 워크트리에 걸리지 않았다(%s)"
                    % (handle, "orphaned" if where is None else "걸린 자리 %s 가 보이는 목록에 없다" % where))
-    return where
+    return where, tab_id
 
 
 def _new_tab(launch, terminal, preset, anchor, mode, token, prompt):
-    """띄움 스크립트를 놓고 → 탭을 열고 → 걸렸는지 보고 → 그때 모델·첫 지시·토큰을 놓는다. (이름, 손잡이, 걸린 자리, 닻, 알림) —
+    """띄움 스크립트를 놓고 → 탭을 열고 → 걸렸는지 보고 → 그때 모델·첫 지시·토큰을 놓는다. (이름, 손잡이, 걸린 자리, 닻, 알림, 탭 id) —
     넘어갔으면 이름은 fallback, 닻은 None.
     탭을 연 뒤에 실패하면 이번에 연 탭을 닫고(띄움 스크립트·자리도) 멈춘다.
     열기나 걸림 보기에서 터미널이 멎었으면(presets.Down — 시간 한계·멎음 글) 프리셋의 fallback 으로 다시 연다: 자리를 걷고 다시 놓은
     뒤 연다. 멎은 터미널의 탭이 늦게 떠도 그 띄움 스크립트는 자리를 맡은 다른 것을 보고 스스로 끝난다(LAUNCHER)."""
     launch.install(mode)
-    notes, handle, worktree, down = [], None, None, None
+    notes, handle, worktree, tab_id, down = [], None, None, None, None
     try:
         handle = launch.open_tab(terminal, preset, anchor)
     except presets.Down as error:
@@ -434,7 +457,7 @@ def _new_tab(launch, terminal, preset, anchor, mode, token, prompt):
     try:
         if down is None:
             try:
-                worktree = _attached(launch.runner, preset, handle)
+                worktree, tab_id = _attached(launch.runner, preset, handle)
             except presets.Down as error:
                 down = error  # 연 탭이 걸렸는지 볼 수 없다 — 그 탭은 버린다(늦게 깨어나도 띄움 스크립트가 스스로 끝난다)
         if down is not None:
@@ -451,7 +474,7 @@ def _new_tab(launch, terminal, preset, anchor, mode, token, prompt):
             except Stop:
                 launch.clear()
                 raise
-            worktree = _attached(launch.runner, preset, handle)
+            worktree, tab_id = _attached(launch.runner, preset, handle)
         launch.deliver(token, prompt)
     except Stop as stop_:
         if handle is None or (down is not None and stop_ is down):
@@ -463,7 +486,7 @@ def _new_tab(launch, terminal, preset, anchor, mode, token, prompt):
         except Stop as failed:
             note = "이번에 연 탭(%s)을 닫지 못했다: %s" % (handle, failed)
         raise Stop("%s — %s" % (stop_, note))
-    return terminal, handle, worktree, anchor, notes + presets.notice(preset, handle)
+    return terminal, handle, worktree, anchor, notes + presets.notice(preset, handle), tab_id
 
 
 def start(runner, folder, home, name, prompt, token, terminal, session_id, model, anchor=None, handle=None, env=None):
@@ -474,12 +497,12 @@ def start(runner, folder, home, name, prompt, token, terminal, session_id, model
     phase, pid = probe(runner, launch.dir)
     if phase != "absent":
         raise Stop("이 세션의 띄움 스크립트가 이미 있다(pid %d, %s) — 이어 띄우려면 resume" % (pid, phase))
-    terminal, handle, worktree, anchor, more = _new_tab(launch, terminal, preset, anchor, "new", token, prompt)
-    return launch.answer("new", terminal, handle, anchor, worktree, notices=notices + more)
+    terminal, handle, worktree, anchor, more, tab_id = _new_tab(launch, terminal, preset, anchor, "new", token, prompt)
+    return launch.answer("new", terminal, handle, anchor, worktree, notices=notices + more, tab_id=tab_id)
 
 
 def resume(runner, folder, home, name, prompt, token, terminal, session_id, model, anchor=None, handle=None, env=None,
-           old_tty=None):
+           old_tty=None, old_tab_id=None):
     """같은 대화(--resume)로 이어 띄운다. 기다리는 띄움 스크립트가 있으면 그 탭에 토큰을 넘기고, 없으면 새 탭.
     handle(기록에 있는 옛 탭의 손잡이)을 주면 그 탭이 보이는 자리에 걸렸는지 보고, 아니면(orphaned 이거나 걸린 자리가
     보이는 목록에 없으면) 바꿔 끼운다. 목록에 그 손잡이가 없으면 판정하지 않고 다시 쓴다.
@@ -488,6 +511,7 @@ def resume(runner, folder, home, name, prompt, token, terminal, session_id, mode
     바꿔 끼울 때와 띄움 스크립트가 없어 새 탭을 열 때, 옛 탭(handle)은 **새 탭이 뜬 것을 확인한 뒤에** 셸만 남았을 때만 닫는다
     (_close_checked — 결과 old_tab·notices). 새 탭이 못 뜨면 옛 탭은 그대로다. old_tty: 부르는 쪽이 방금 내린 Claude 의 tty —
     띄움 스크립트가 적은 tty 가 없을 때 옛 탭을 볼 길로 쓰고, 기록된 손잡이가 없으면 그 tty 로 옛 탭을 알리기만 한다.
+    old_tab_id: 옛 탭의 탭 id — 손잡이가 바뀌어 있으면 이것으로 다시 찾는다(_close_checked).
     터미널이 멎었으면(presets.alive 거짓 — fallback 이 있는 프리셋) 기다리던 탭도 다시 쓰지 않고 바꿔 끼운다(replaced_reason down) —
     멎은 터미널이 pty 를 비워 주지 않으면 그 안에서 이어 띄운 Claude 가 출력에 막혀 멈춘다. 옛 탭이 걸렸는지 볼 목록을 읽지 못하면
     (터미널이 멎음) 판정하지 않는다. 옛 탭은 기록된 프리셋(terminal)으로 닫고, 새 탭은 고른 프리셋(pick)으로 연다."""
@@ -543,15 +567,15 @@ def resume(runner, folder, home, name, prompt, token, terminal, session_id, mode
         notices += more
     if not reason and handle:  # 띄움 스크립트가 없는데 기록된 옛 탭이 있다 — 그 tty 는 새 띄움 스크립트가 덮기 전에 읽는다
         old = (handle, _launcher_tty(runner, launch.dir) or old_tty, False)
-    terminal, new, worktree, anchor, more = _new_tab(launch, terminal, preset, anchor, "resume", token, prompt)
+    terminal, new, worktree, anchor, more, tab_id = _new_tab(launch, terminal, preset, anchor, "resume", token, prompt)
     notices += more
     old_tab = None
     if old and old[0] != new:
-        old_tab, more = _close_checked(runner, recorded, old[0], old[1], old[2])
+        old_tab, more = _close_checked(runner, recorded, old[0], old[1], old[2], tab_id=old_tab_id)
         notices += more
     elif not handle and old_tty:
         notices.append(UNRECORDED % old_tty)
-    return launch.answer("new", terminal, new, anchor, worktree, replaced, reason, old_tab, notices)
+    return launch.answer("new", terminal, new, anchor, worktree, replaced, reason, old_tab, notices, tab_id)
 
 
 def _launcher_tty(runner, launch):
@@ -559,6 +583,14 @@ def _launcher_tty(runner, launch):
     _, out, _ = runner.run(["sh", "-c", READ_TTY, "sh", launch])
     value = out.strip()
     return value if value.startswith("/") else None
+
+
+def ended(runner, home, session_id):
+    """그 세션의 Claude 가 탭이 살아 있는 채 끝났으면 {"code": 종료 코드}, 모르면(탭을 잃음·tty 없음·아직 돎·옛 판의 띄움 스크립트)
+    {"code": None}. 사람이 세션 안에서 끝내면 0 — 탭이 끊겨도 Claude 는 0 으로 끝날 수 있어, 탭이 살아 있을 때만 적는다."""
+    _, out, _ = runner.run(["sh", "-c", READ_ENDED, "sh", launch_dir(_abs("--home", home), _session_id(session_id))])
+    value = out.strip()
+    return {"code": int(value) if value.isdigit() else None}
 
 
 def tty_of_pid(runner, pid):
@@ -607,7 +639,8 @@ def _quiet(runner, preset, handle, tty, waited):
     ① tty(띄움 스크립트가 적은 것·부르는 쪽이 건넨 것)를 OS 로 — 방금 띄움 스크립트를 끝냈으면(waited) 그 자식(기다림의 sleep)이
        사라질 때까지 END 초 안에서 다시 본다 ② tty 를 모르지만 띄움 스크립트가 기다리던 탭(waited)이면 셸만 남은 것 — 그 탭의
        셸은 띄움 스크립트를 돌리고 있었으니 사람이 다른 것을 칠 수 없었다(phase 기록) ③ 프리셋의 tty 동작으로 tty 를 얻어 OS 로
-       (빈 출력 = 탭이 이미 없다) ④ 프리셋의 탭 목록(attached)에 그 손잡이가 없으면 이미 없다 ⑤ 그 밖은 모른다."""
+       (빈 출력 = 탭이 이미 없다) ④ 프리셋의 탭 목록(attached)에 그 손잡이가 없으면 이미 없다 ⑤ 목록에 있으면 그 탭 id 의 판에서 도는
+       셸의 tty 를 OS 로(프리셋 panes — 판이 여럿이면 모른다) ⑥ 그 밖은 모른다."""
     if tty:
         verdict, detail = _on_tty(runner, tty)
         if verdict == "busy" and waited:
@@ -627,15 +660,47 @@ def _quiet(runner, preset, handle, tty, waited):
         return "gone", None
     if preset.get("attached"):
         try:
-            if presets.attachment(runner, preset, handle) is None:
+            seen = presets.attachment(runner, preset, handle)
+            if seen is None:
                 return "gone", None
+            pids = presets.pids_of(runner, preset, seen["tab"])
         except Stop:
-            pass
+            pids = None
+        if pids and len(pids) > 1:
+            return "unknown", MANY_PANES
+        found = tty_of_pid(runner, pids[0]) if pids and isinstance(pids[0], int) else None
+        if found:
+            return _on_tty(runner, found)
     return "unknown", why
 
 
-def _close_checked(runner, terminal, handle, tty=None, waited=False, check=True):
-    """기록에 있는 탭 하나를 닫는다 — 닫기 전에 셸만 남았는지 본다(_quiet, check=False 면 보지 않음: 이번에 연 탭).
+def _close_checked(runner, terminal, handle, tty=None, waited=False, check=True, tab_id=None):
+    """기록에 있는 탭 하나를 닫는다(_close_one). 그 손잡이의 탭이 없다는데 기록에 탭 id 가 있으면, 터미널이 끊겼다 되살아나며
+    손잡이만 바뀌었을 수 있어 탭 id 로 지금 손잡이를 다시 찾아 그 탭을 닫는다 — 결과의 handle 은 다시 찾은 손잡이. 되살아난 탭의
+    셸은 새것이라 옛 tty·waited 는 쓰지 않고 처음부터 셸만 남았는지 본다. 제목·이름으로는 찾지 않는다(사람이 연 탭일 수 있다).
+    찾을 목록을 읽지 못했거나 비었거나 판이 여럿이면 닫지 않고 kept unknown."""
+    tab, notices = _close_one(runner, terminal, handle, tty, waited, check)
+    name, preset = presets.get(terminal, runner)
+    if not (tab["gone"] and tab_id and presets.knows_tabs(preset)):
+        return tab, notices
+    why = NOT_LISTED
+    try:
+        found = presets.handles_of(runner, preset, tab_id)
+    except Stop as stop_:
+        found, why = None, str(stop_)[:200]
+    if found is not None:
+        found = [other for other in found if other != handle]
+        if not found:
+            return tab, notices  # 탭 id 로도 없다 — 정말 닫힌 탭
+        if len(found) == 1:
+            return _close_one(runner, terminal, found[0])
+        why = MANY_PANES
+    tab.update(gone=False, kept="unknown")
+    return tab, notices + [KEPT_UNKNOWN % (handle, why)]
+
+
+def _close_one(runner, terminal, handle, tty=None, waited=False, check=True):
+    """손잡이로 탭 하나를 닫는다 — 닫기 전에 셸만 남았는지 본다(_quiet, check=False 면 보지 않음: 이번에 연 탭).
     도는 것이 있거나 볼 수 없으면 닫지 않고, 닫기 명령이 실패하거나 탭까지 닫았다는 답(프리셋 closed)이 없어도 멈추지 않는다 —
     까닭은 알림으로. (탭 결과 {terminal, handle, closed, gone, kept: None|busy|unknown|unconfirmed}, 알림 목록)."""
     terminal, preset = presets.get(terminal, runner)
@@ -706,10 +771,24 @@ def _waiting_launcher(runner, launch):
     return pid if phase == "waiting" else None
 
 
-def _close_while_held(runner, launch, terminal, handle, tty):
+def tab_id_of(runner, terminal, handle):
+    """그 손잡이의 탭 id: {"terminal", "handle", "known": 이 터미널이 탭 id 를 주는가, "tab_id": 값 또는 None(목록에 없음·아직 임시 값)}."""
+    terminal, preset = presets.get(terminal, runner)
+    known = presets.knows_tabs(preset)
+    seen = presets.attachment(runner, preset, handle) if known else None
+    return {"terminal": terminal, "handle": handle, "known": known, "tab_id": seen["tab"] if seen else None}
+
+
+def close_left(runner, terminal, handle, tab_id=None):
+    """전에 못 닫은 탭 하나를 다시 닫아 본다 — 띄움 스크립트·띄움 자리는 건드리지 않는다. 탭 결과와 notices."""
+    tab, notices = _close_checked(runner, terminal, handle, tab_id=tab_id)
+    return dict(tab, notices=notices)
+
+
+def _close_while_held(runner, launch, terminal, handle, tty, tab_id=None):
     """띄움 스크립트가 기다리는 탭이면 **띄움 스크립트를 끝내기 전에**(손잡이가 살아 있을 때) 탭부터 닫는다. 셸만 남았나는
     띄움 스크립트와 그 자식을 빼고 본다 — tty 를 알면 OS 로(_on_tty), 모르면 띄움 스크립트가 셸을 차지하고 있었으니 셸만 남은
-    것(_quiet ②와 같은 판정). (탭 결과, 알림) 또는 None(손잡이가 없다·기다리는 띄움 스크립트가 없다·다른 것이 돈다·볼 수 없다 —
+    것(_quiet ②와 같은 판정). (탭 결과, 알림) 또는 None(손잡이가 없다·기다리는 띄움 스크립트가 없다·다른 것이 돈다·볼 수 없다·손잡이는 죽었지만 탭 id 로 다시 찾을 수 있다 —
     옛 차례: 띄움 스크립트를 끝낸 뒤 _close_checked 가 다시 보고 알린다).
     까닭: 탭의 프로세스가 띄움 스크립트와 함께 끝나는 터미널에서는 끝낸 뒤의 손잡이가 죽어, 닫기가 프로세스 쪽만 치우고 성공을
     돌려주며 탭이 남을 수 있다."""
@@ -720,10 +799,11 @@ def _close_while_held(runner, launch, terminal, handle, tty):
         return None
     if tty and _on_tty(runner, tty, ours=pid)[0] != "shell":
         return None
-    return _close_checked(runner, terminal, handle, check=False)
+    tab, notices = _close_one(runner, terminal, handle, check=False)
+    return None if tab["gone"] and tab_id else (tab, notices)
 
 
-def close(runner, home, session_id, terminal, handle, check=True):
+def close(runner, home, session_id, terminal, handle, check=True, tab_id=None):
     """띄움 스크립트를 끝내고(SIGTERM) 띄움 자리를 걷은 뒤, 손잡이가 있으면 셸만 남았을 때 프리셋의 close 로 탭을 닫는다
     (_close_checked — check=False 는 이번에 연 탭). 띄움 스크립트가 기다리고 있었으면 탭은 그보다 먼저 닫는다(_close_while_held).
     탭을 닫지 못한 것(도는 것이 있음·볼 수 없음·닫기 실패·닫았다는 답 없음)은 멈추지 않고 notices 로. 띄움 스크립트가 끝나지
@@ -733,19 +813,19 @@ def close(runner, home, session_id, terminal, handle, check=True):
     result = {"launcher": "absent", "terminal": None, "handle": None, "closed": False, "gone": False, "kept": None,
               "notices": []}
     tty = _launcher_tty(runner, launch)
-    first = _close_while_held(runner, launch, terminal, handle, tty)
+    first = _close_while_held(runner, launch, terminal, handle, tty, tab_id)
     ended, why = _end_launcher(runner, launch)
     if ended == "alive":
         raise Stop("%s — %s" % (why, "탭은 먼저 닫았다" if first and first[0]["closed"] else "탭은 닫지 않았다"))
     result["launcher"] = ended
     runner.run(["sh", "-c", CLEAR, "sh", launch])
     if handle:
-        tab, notices = first or _close_checked(runner, terminal, handle, tty, ended == "ended", check)
+        tab, notices = first or _close_checked(runner, terminal, handle, tty, ended == "ended", check, tab_id)
         result.update(tab, notices=notices)
     return result
 
 
-def close_softly(runner, home, session_id, terminal, handle):
+def close_softly(runner, home, session_id, terminal, handle, tab_id=None):
     """stop --close-tab 의 탭 닫기: close 와 같은 차례이되 닫지 못한 것은 멈추지 않고 알림으로 돌려준다.
     (탭 결과, 알림 목록). 알림이 되는 것: 탭의 기록(손잡이)이 없다(띄움 스크립트만 끝낸다) · 띄움 스크립트가 끝나지
     않았다 · 탭 닫기 명령이 실패했다 · 탭까지 닫았다는 답이 없다. 탭이 이미 없음(gone)은 알림이 아니다.
@@ -757,7 +837,7 @@ def close_softly(runner, home, session_id, terminal, handle):
            "closed": False, "gone": False, "kept": None}
     notices = []
     tty = _launcher_tty(runner, launch)
-    first = _close_while_held(runner, launch, terminal, handle, tty)
+    first = _close_while_held(runner, launch, terminal, handle, tty, tab_id)
     if first:
         tab.update(closed=first[0]["closed"], gone=first[0]["gone"], kept=first[0]["kept"])
         notices += first[1]
@@ -772,8 +852,8 @@ def close_softly(runner, home, session_id, terminal, handle):
         return tab, notices
     if first:
         return tab, notices
-    got, notices = _close_checked(runner, terminal, handle, tty, ended == "ended")
-    tab.update(closed=got["closed"], gone=got["gone"], kept=got["kept"])
+    got, notices = _close_checked(runner, terminal, handle, tty, ended == "ended", tab_id=tab_id)
+    tab.update(handle=got["handle"], closed=got["closed"], gone=got["gone"], kept=got["kept"])
     return tab, notices
 
 
@@ -795,7 +875,7 @@ def send(runner, socket_path, text, sender):
 def stop(runner, pid, close_tab=None, kill=False):
     """Claude 에 SIGTERM(pid 가 있으면) — 기본은 탭과 띄움 스크립트를 남긴다(띄움 스크립트는 다음 토큰을 기다린다).
     kill 이면 기다림이 다해도 멈추지 않고 직계 자식에 SIGTERM·Claude 에 SIGKILL 뒤 다시 기다린다(process "killed" — TERMINATE).
-    close_tab = {"home", "session_id", "terminal", "handle"} 이면 Claude 가 끝난 뒤 띄움 스크립트도 끝내고 탭까지 닫는다 —
+    close_tab = {"home", "session_id", "terminal", "handle", "tab_id"} 이면 Claude 가 끝난 뒤 띄움 스크립트도 끝내고 탭까지 닫는다 —
     닫지 못한 것은 멈추지 않고 notices 로 알린다(close_softly). pid 는 close_tab 일 때만 빼도 된다(Claude 가 이미 없음)."""
     if pid is None and close_tab is None:
         raise Stop("--pid 도 --close-tab 도 없다 — 할 일이 없다")
@@ -807,7 +887,7 @@ def stop(runner, pid, close_tab=None, kill=False):
     if close_tab is None:
         return result
     tab, notices = close_softly(runner, close_tab["home"], close_tab["session_id"], close_tab.get("terminal"),
-                                close_tab.get("handle"))
+                                close_tab.get("handle"), close_tab.get("tab_id"))
     result.update(tab=tab, notices=notices)
     return result
 

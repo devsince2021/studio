@@ -5,11 +5,14 @@
     main.py anchor --path <후보> [--path <후보> …] [--terminal <프리셋>] --exec-prefix <JSON 배열>
     main.py start  --folder <폴더> --home <홈> --name <이름> --session-id <UUID> --model <모델> [--prompt <첫 지시>]
                    [--terminal <프리셋>] [--anchor <닻>] [--env <이름=값>]… --exec-prefix <JSON 배열>      (토큰은 표준 입력)
-    main.py resume (start 와 같은 인자) [--handle <옛 탭의 손잡이>]                        (토큰은 표준 입력)
+    main.py resume (start 와 같은 인자) [--handle <옛 탭의 손잡이> [--tab-id <탭 id>]]     (토큰은 표준 입력)
     main.py send   --socket <소켓> --text <글> --from <보내는 쪽> --exec-prefix <JSON 배열>
-    main.py stop   [--pid <pid>] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>]]
+    main.py stop   [--pid <pid>] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이> [--tab-id <탭 id>]]]
                    --exec-prefix <JSON 배열>
-    main.py close  --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>] --exec-prefix <JSON 배열>
+    main.py close  --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이> [--tab-id <탭 id>]] --exec-prefix <JSON 배열>
+    main.py tab {id|close} --handle <손잡이> [--terminal <프리셋>] [--tab-id <탭 id>] --exec-prefix <JSON 배열>
+                   (그 탭의 탭 id 를 묻는다 / 전에 못 닫은 탭 하나를 셸만 남았으면 닫는다)
+    main.py ended  --home <홈> --session-id <UUID> --exec-prefix <JSON 배열>      (탭이 살아 있는 채 끝난 Claude 의 종료 코드)
     main.py worktree {check|create --path <자리> --name <이름> --base <가지>|remove --worktree <워크트리>}
                    [--terminal <프리셋>] --exec-prefix <JSON 배열>          (터미널이 관리하는 워크트리 — orca 만)
 
@@ -26,7 +29,7 @@ sys.path.insert(0, SCRIPTS)
 
 from libs.errors import Stop  # noqa: E402
 
-COMMANDS = ("prepare", "anchor", "start", "resume", "send", "stop", "close", "worktree")
+COMMANDS = ("prepare", "anchor", "start", "resume", "send", "stop", "close", "tab", "ended", "worktree")
 
 
 def command(name):
@@ -45,6 +48,10 @@ def command(name):
         from worker_thread.commands import stop as module
     elif name == "close":
         from worker_thread.commands import close as module
+    elif name == "tab":
+        from worker_thread.commands import tab as module
+    elif name == "ended":
+        from worker_thread.commands import ended as module
     elif name == "worktree":
         from worker_thread.commands import worktree as module
     return module.main
@@ -52,7 +59,7 @@ def command(name):
 
 def main(argv):
     if not argv or argv[0] not in COMMANDS:
-        sys.stderr.write("쓰는 법: main.py {prepare,anchor,start,resume,send,stop,close,worktree} …\n")
+        sys.stderr.write("쓰는 법: main.py {prepare,anchor,start,resume,send,stop,close,tab,ended,worktree} …\n")
         return 2
     try:
         return command(argv[0])(argv[1:])

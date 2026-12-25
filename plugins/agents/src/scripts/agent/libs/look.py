@@ -9,7 +9,8 @@ sid·같은 글 거름 log·알림 종류마다의 거름)은 agent-home `watch 
 둔다. 거름도 여기서 한다 — scheduler 는 줄을 거르지 않는다.
 
 한 번 보기의 갈래: ① 제 살핌인가(아니면 끝) ② Claude 가 내려가 있으면 — 낡은 표지면 거두고 이어받고(_take_over), 아니면 잇따라 두 번에
-끝(부모에게 알리지 않는다 — 죽음 알림은 없다) ③ 떠 있으면 — 교대 전 알림(확인 창) → 교대(rotate, 살핌이
+뜻밖에 내려간 것으로 보고 start 와 같은 길로 다시 띄운다(_revive — 세션 안에서 끝낸 것·뒤 일이 내리려던 낡은 표지·곧 또 내려간 것은
+띄우지 않고 끝) ③ 떠 있으면 — 교대 전 알림(확인 창) → 교대(rotate, 살핌이
 부르므로 attach=False — 살핌을 붙이거나 갈아 태우지 않는다: 자기를 내리게 된다) → 교대 답을 보는 알림(쓸 토큰 없음).
 
 알림 종류(ALERTS): 살핌이 부모에게 알리는 것은 한 표에 한 줄씩이고, 보내기·되풀이·풀림 기록·부모 없을 때는 한
@@ -24,7 +25,7 @@ import json
 import os
 import time
 
-from agent.libs import adopt, due as due_shape, packages, parent, rest, work
+from agent.libs import adopt, due as due_shape, packages, parent, rest, tabs, up, work
 from libs import tuning
 from libs.errors import Stop
 
@@ -57,6 +58,18 @@ TAKE_HELD = "두 번째 낡은 표지 — 자동으로 띄우지 않았다, 손�
 TELL_TAKEN = "%s 의 낡은 '%s'(%s)를 거두고 다시 띄웠다"
 TELL_HELD = "%s 의 두 번째 낡은 표지 '%s'(%s) — 자동으로 띄우지 않았다, 손으로 본다"
 TELL_FAILED = "%s 의 낡은 '%s'(%s)를 거두었으나 다시 띄우지 못했다 — %s"
+# 뜻밖에 내려간 Claude 다시 띄우기(터미널 끊김 등): 내린 쪽의 자취가 없을 때 — stop·remove·move 는 살핌을 함께 내리고, 도는 동안은
+# 표지가 서 있다. 결과 기록의 what 은 낡은 표지와 같다(TAKEOVER·TAKEOVER_HELD). 다시 띄운 것이 REVIVE_AGAIN 안에 또 내려갔거나,
+# 띄웠는데 돌고 있음으로 확인되지 않은 일(up.NotUp)이 REVIVE_TRIES 번이면 멈추고 알린다. 띄우기 전에 멈춘 것(탭을 열 자리·쓸 토큰이
+# 없음)은 세지 않고 간격마다 다시 해 본다 — 터미널이 돌아오면 풀리고, 아무것도 뜨지 않았으므로 쌓이는 것이 없다.
+REVIVED = "내려가 있던 Claude 를 다시 띄웠다 — %s"
+REVIVE_FAILED = "내려가 있는 Claude 를 다시 띄우지 못했다 — %s"
+REVIVE_HELD = "다시 띄운 Claude 가 또 내려갔다 — 자동으로 띄우지 않았다, 손으로 본다"
+REVIVE_TRIES = 2
+LEFT = "Claude 가 세션 안에서 끝났다(종료 코드 0, 탭은 그대로) — 다시 띄우지 않는다"
+TELL_REVIVED = "%s 의 Claude 가 뜻밖에 내려가 있어 다시 띄웠다"
+TELL_REVIVE_HELD = "%s 의 Claude 가 다시 띄운 뒤 또 내려갔다 — 자동으로 띄우지 않았다, 손으로 본다"
+TELL_REVIVE_FAILED = "%s 의 Claude 가 뜻밖에 내려가 있는데 다시 띄우지 못했다(간격마다 다시 해 본다) — %s"
 ALERT_FROM = "agent"  # 부모에게 가는 글의 보내는 쪽(리드가 쓴 글이 아니다)
 ASK_FOR = "input needed"  # 등록의 waitingFor — AskUserQuestion 창(실측 Claude Code 2.1.330), 도구 부름 없는 선택 창도(실측 2.1.337: 세션이 연 뒤 깐 플러그인을 켤지 묻는 창)
 PERMISSION_FOR = "permission prompt"  # 권한 묻기·붙잡힌 세션 간 글(같은 실측)
@@ -193,15 +206,26 @@ def stale(sid, ours, memo):
 
 def taken_before(agent, sid):
     """직전에 자동으로 이어 띄운 뒤 다른 일의 결과가 하나도 적히지 않았는가 — 그 세션(과 가장 최근 기록된 세션)의 결과 기록 마지막이
-    아직 이어 띄운 takeover(done)면 연달아 낡은 것."""
-    for one in (sid, agent.latest()):
-        if not one:
-            continue
-        last = rest.result_row(agent.home("result", "get", "--id", one))
-        if last and last["what"] == TAKEOVER and last["outcome"] == "done" and (last["detail"] or "").startswith(
-                TAKEN_OVER.split("(")[0]):
-            return True
-    return False
+    아직 이어 띄운 takeover(done)면 연달아 낡은 것. 내려간 것을 다시 띄운 기록(REVIVED)은 얼마 안 된 것만 센다."""
+    return any(_taken(agent, one, TAKEN_OVER.split("(")[0]) for one in (sid, agent.latest()) if one) or revived_lately(
+        agent, sid)
+
+
+def revived_lately(agent, sid):
+    """자동으로 띄운(낡은 표지·내려간 것) 지 얼마 안 됐는가 — 낡은 표지 상한과 살핌 세 간격 중 긴 쪽 안(두 번 보고 띄우므로 간격이
+    길어도 되풀이가 걸리게). 그보다 오래 돌았으면 새 일로 보고 다시 띄운다."""
+    limit = max(tuning.seconds(MARK_STALE), 3 * tuning.seconds(up.WATCH_EVERY))
+    heads = (TAKEN_OVER.split("(")[0], REVIVED.split("%")[0])
+    return any(_taken(agent, one, heads, limit) for one in (sid, agent.latest()) if one)
+
+
+def _taken(agent, sid, heads, within=None):
+    """그 세션의 결과 기록 마지막이 그 글로 시작하는 takeover(done)인가 — within 을 주면 그 초 안에 적힌 것만(때를 못 읽으면 안으로)."""
+    last = rest.result_row(agent.home("result", "get", "--id", sid))
+    if not last or last["what"] != TAKEOVER or last["outcome"] != "done" or not (last["detail"] or "").startswith(heads):
+        return False
+    at = _epoch(last["written_at"])
+    return within is None or at is None or time.time() - at < within
 
 
 def _epoch(iso):
@@ -758,14 +782,26 @@ def _look(job, me, kept):
     memo, log = kept.load(), kept.log
     seen = agent.state()
     if seen["claude"]["state"] == "absent":
-        return _down(agent, job, seen, memo, log)
-    memo.pop("held", None)
+        return _down(agent, job, me, seen, memo, log)
+    for key in ("held", "stay", "tries", "failed"):  # 내려가 있던 동안의 것
+        memo.pop(key, None)
     memo["down"], memo["sid"] = 0, seen["id"]
+    _tabs(agent, seen["id"], memo, log)
     _alerts(agent, job, seen, kept)  # 교대 전에 보는 알림(확인 창)
     turned = _turn(agent, log)
     if turned is not None:
         _alerts(agent, job, seen, kept, turned)  # 교대의 답을 보는 알림(쓸 토큰 없음)
     return None
+
+
+def _tabs(agent, sid, memo, log):
+    """탭 살핌 — 탭 id 가 없는 기록을 채우고, 전에 못 닫은 탭을 다시 닫아 본다. 못 해도 살핌은 이어 간다."""
+    try:
+        tabs.learn(agent, sid, memo)
+    except Stop as stop:
+        log.line("탭 id 를 적지 못했다 — %s" % packages.one_line(stop))
+    for line in tabs.sweep(agent, sid):
+        log.line(line)
 
 
 def _mine(job, me):
@@ -782,9 +818,9 @@ def _mine(job, me):
     return agent, None
 
 
-def _down(agent, job, seen, memo, log):
+def _down(agent, job, me, seen, memo, log):
     """Claude 가 내려가 있다 — 우리 표지가 살아 있으면(restart·rotate 로 다시 뜨는 중) 세지 않고, 낡았으면 거두고 이어받는다. 아니면
-    잇따라 내려가 본 횟수를 세어 두 번째에 끝(부모에게 알리지 않는다)."""
+    잇따라 내려가 본 횟수를 세어 두 번째부터 다시 띄운다(_revive). 낡은 표지를 거두고 띄우지 않기로 했으면(memo stay) 두 번째에 끝."""
     found = held(agent, seen, memo)
     if found:
         sid, ours = found
@@ -794,9 +830,61 @@ def _down(agent, job, seen, memo, log):
             return None
         if _take_over(agent, job, sid, ours, why, memo, log):
             return None
+        memo["stay"] = True
     memo.pop("held", None)
     memo["down"] = memo.get("down", 0) + 1
-    return DOWN if memo["down"] >= 2 else None
+    if memo["down"] < 2:
+        return None
+    return DOWN if memo.get("stay") else _revive(agent, job, me, memo, log)
+
+
+def _revive(agent, job, me, memo, log):
+    """뜻밖에 내려간 Claude 를 start 와 같은 길로 같은 대화로 이어 띄운다. 끝낼 까닭(띄우지 않는 갈래) 또는 None."""
+    sid = agent.latest()
+    if not sid:
+        return DOWN  # 이을 세션이 없다
+    if agent.thread("ended", "--home", agent.home_path(), "--session-id", sid)["code"] == 0:
+        return LEFT
+    if revived_lately(agent, sid) or memo.get("tries", 0) >= REVIVE_TRIES:
+        return _hold(agent, job, sid, log)
+    if _mine(job, me)[1] or agent.state()["state"] != "absent":
+        return None  # 그 사이 내리거나 띄운 쪽이 있다 — 다음 살핌에 다시 본다
+    try:
+        got, done = _start(job)
+    except Stop as stop:
+        if agent.state()["state"] != "absent":
+            return None  # 다른 쪽이 먼저 띄웠다
+        if isinstance(stop, up.NotUp):
+            memo["tries"] = memo.get("tries", 0) + 1
+        line = packages.one_line(REVIVE_FAILED % stop)
+        log.line(line)
+        if not memo.get("failed"):  # 기록·알림은 처음 한 번 — 간격마다 다시 해 보는 동안 되풀이하지 않는다
+            memo["failed"] = True
+            agent.result(sid, TAKEOVER, "failed", line)
+            _tell_parent(agent, TELL_REVIVE_FAILED % (job["name"], packages.one_line(stop)), log)
+        return _hold(agent, job, sid, log) if memo.get("tries", 0) >= REVIVE_TRIES else None
+    line = packages.one_line(REVIVED % done)
+    agent.result(got["session_id"], TAKEOVER, "done", line)
+    memo["down"], memo["sid"] = 0, got["session_id"]
+    log.line(line)
+    _tell_parent(agent, TELL_REVIVED % job["name"], log)
+    return None
+
+
+def _hold(agent, job, sid, log):
+    """되풀이해 내려간다 — 띄우지 않고 기록·부모 알림만, 살핌은 끝난다(DOWN)."""
+    agent.result(sid, TAKEOVER_HELD, "done", REVIVE_HELD)
+    log.line(REVIVE_HELD)
+    _tell_parent(agent, TELL_REVIVE_HELD % job["name"], log)
+    return DOWN
+
+
+def _start(job):
+    """그 에이전트를 start 와 같은 길로 — (start 의 답, 한 일 한 줄)."""
+    flow = _flow()
+    got = flow.start(job["name"], machine=job["machine"], tell=False)
+    return got, ("%s(새 세션 %s, 토큰 %s)" % (flow.FRESH, got["session_id"], got["token"]) if got["fresh"]
+                 else "이어 띄움(%s, 토큰 %s)" % (got["tab"], got["token"]))
 
 
 def _turn(agent, log):
@@ -846,17 +934,14 @@ def _take_over(agent, job, sid, ours, why, memo, log):
         log.line(line)
         _tell_parent(agent, TELL_HELD % (job["name"], mark, since), log)
         return False  # 내려간 에이전트를 보는 평소 길 — 두 번이면 살핌도 끝난다(사람이 본다)
-    flow = _flow()
     try:
-        got = flow.start(job["name"], machine=job["machine"], tell=False)
+        got, done = _start(job)
     except Stop as stop:
         line = packages.one_line(TAKE_FAILED % (what, since, stop))
         agent.result(sid, TAKEOVER, "failed", line)
         log.line(line)
         _tell_parent(agent, TELL_FAILED % (job["name"], mark, since, packages.one_line(stop)), log)
         return True
-    done = ("%s(새 세션 %s, 토큰 %s)" % (flow.FRESH, got["session_id"], got["token"]) if got["fresh"]
-            else "이어 띄움(%s, 토큰 %s)" % (got["tab"], got["token"]))
     line = packages.one_line(TAKEN_OVER % (what, since, done))
     agent.result(got["session_id"], TAKEOVER, "done", line)
     memo["down"], memo["sid"] = 0, got["session_id"]

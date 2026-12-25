@@ -8,7 +8,7 @@ import os
 import signal
 import time
 
-from agent.libs import packages, rest
+from agent.libs import packages, rest, tabs
 from libs import tuning
 from libs.errors import Stop
 
@@ -26,10 +26,10 @@ def stop_now(agent, sid, close_tab=False, kill=False):
     if close_tab:
         args = ["stop"] + (["--pid", str(meta["pid"])] if meta["running"] else [])
         args += ["--close-tab", "--home", agent.home_path(), "--session-id", sid]
+        agent.notes.extend(tabs.sweep(agent, sid))  # 전에 못 닫은 탭
         kept = agent.home("terminal", "get", "--id", sid)
-        if kept["found"]:
-            args += ["--terminal", kept["terminal"], "--handle", kept["handle"]]
-        got = agent.thread(*args)
+        got = agent.thread(*(args + tabs.args_of(kept)))
+        tabs.forget_id(agent, sid, kept, got["tab"])
         closed = {"tab": got["tab"], "notices": got["notices"]}
     elif meta["running"]:
         got = agent.thread("stop", "--pid", str(meta["pid"]), *(["--kill"] if kill else []))

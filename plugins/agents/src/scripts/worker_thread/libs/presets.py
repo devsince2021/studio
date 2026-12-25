@@ -3,7 +3,7 @@
 프리셋이 맡는 것은 여는 것과 닫는 것(그리고 고르면 터미널이 관리하는 워크트리)뿐이다. 글 보내기는 어느 터미널이든 소켓으로 한다(send).
 프리셋 하나: tool(그 기기에 있는지 command -v 로 보는 도구), open(여는 argv), handle(손잡이 얻는 법:
 {"from":"json","path":[…]} 이면 여는 명령의 JSON 출력에서 그 길, {"from":"stdout"} 이면 출력 그대로),
-close(닫는 argv), 그리고 고를 수 있는 셋:
+close(닫는 argv), 그리고 고를 수 있는 것:
 - closed: 닫기가 종료 0 일 때 탭까지 닫혔다는 답의 꼴. {"path": [JSON 길], "equals": 값} — 닫기의 JSON 출력에서 그 길의 값이
   equals 와 같아야 닫은 것. 없으면 종료 0 이 곧 닫음. 답이 없으면 닫았다고 하지 않고 알린다(thread._close_tab) — 터미널이
   탭의 프로세스만 끝내고 탭은 남긴 채 성공을 돌려줄 수 있어서(그 뒤로는 손잡이가 죽어 다시 닫을 길이 없다).
@@ -11,8 +11,13 @@ close(닫는 argv), 그리고 고를 수 있는 셋:
 - anchor: open 이 {anchor}(탭을 걸 자리)를 쓰면 꼭. {"list": argv, "rows": [JSON 길], "path": 열쇠} — 그 터미널에
   보이는 자리의 목록(orca 는 사이드바에 올리는 워크트리). 닻 후보의 git 꼭대기가 이 목록에 있어야 닻이 된다.
 - attached: 연 탭이 어딘가에 걸렸는지 보는 법. {"list": argv, "rows": [JSON 길], "handle": 열쇠, "orphaned": 열쇠,
-  "worktree": 열쇠, "title": 열쇠(고를 수 있음)} — 목록에서 그 손잡이의 줄을 찾아 orphaned 가 참이면 걸리지 않은 것.
-  같은 목록으로 한 워크트리에 걸린 탭들(손잡이·제목)도 본다(tabs_at).
+  "worktree": 열쇠, "title": 열쇠(고를 수 있음), "tab": 열쇠(고를 수 있음)} — 목록에서 그 손잡이의 줄을 찾아 orphaned 가 참이면 걸리지 않은 것.
+  같은 목록으로 한 워크트리에 걸린 탭들(손잡이·제목)도 본다(tabs_at). tab: 터미널이 끊겼다 되살아나 손잡이가 바뀌어도 그대로인
+  탭 id — 기록된 손잡이가 목록에 없을 때 이것으로 다시 찾는다(handles_of). ":" 가 든 값은 아직 화면에 걸리지 않은 탭의 임시 값이라
+  쓰지 않는다.
+- panes: 탭 id 로 그 탭의 프로세스를 찾는 법. {"list": argv, "rows": [JSON 길], "each": 열쇠, "key": 열쇠, "pid": 열쇠} — 줄마다
+  each 의 목록에서 key 가 <탭 id>:<판> 인 것이 그 탭의 판이고 pid 가 그 판의 셸(pids_of). tty 동작이 없는 터미널에서 셸만
+  남았는지 볼 길이다. 없으면 볼 수 없다.
 - prepare: 그 저장소에서 탭을 열 수 있게 하는 단계(orca 는 등록된 저장소에서만 탭을 열고 사이드바에 올린다) 또는 null.
   {"check": argv, "register": [argv, …], "notice": 글} — {root} 는 본 저장소 자리. check 가 종료 0 이면 이미 됨(아무것도
   안 한다 — 있는 설정을 바꾸지 않는다), 아니면 register 를 차례로 돌리고 notice 를 알린다(thread.prepare).
@@ -332,14 +337,48 @@ def tty_of(runner, preset, handle):
 
 
 def attachment(runner, preset, handle):
-    """연 탭의 걸림: None(목록에 그 손잡이가 없다) 또는 {"orphaned": 참·거짓, "worktree": 걸린 자리 또는 None}.
-    프리셋에 attached 가 없으면 볼 길이 없으므로 {"orphaned": False, "worktree": None}."""
+    """연 탭의 걸림: None(목록에 그 손잡이가 없다) 또는 {"orphaned": 참·거짓, "worktree": 걸린 자리 또는 None, "tab": 탭 id
+    또는 None}. 프리셋에 attached 가 없으면 볼 길이 없으므로 {"orphaned": False, "worktree": None, "tab": None}."""
     how = preset.get("attached")
     if not how:
-        return {"orphaned": False, "worktree": None}
+        return {"orphaned": False, "worktree": None, "tab": None}
     for row in _rows(runner, how, "터미널", preset):
         if row.get(how["handle"]) == handle:
             worktree = row.get(how["worktree"])
             return {"orphaned": bool(row.get(how["orphaned"])),
-                    "worktree": worktree if isinstance(worktree, str) else None}
+                    "worktree": worktree if isinstance(worktree, str) else None, "tab": _tab_id(how, row)}
     return None
+
+
+def _tab_id(how, row):
+    value = row.get(how.get("tab") or "")
+    return value if isinstance(value, str) and value and ":" not in value else None
+
+
+def knows_tabs(preset):
+    """이 터미널이 바뀌지 않는 탭 id 를 주는가(프리셋 attached.tab)."""
+    return bool((preset.get("attached") or {}).get("tab"))
+
+
+def handles_of(runner, preset, tab_id):
+    """그 탭 id 의 지금 손잡이들(판을 나눈 탭이면 여럿, 그 탭이 없으면 []). 목록이 통째로 비었으면 None — 막 뜬 터미널이 아직
+    탭을 되살리지 않았을 수 있어 "없다"고 하지 않는다."""
+    how = preset["attached"]
+    rows = _rows(runner, how, "터미널", preset)
+    if not rows:
+        return None
+    return [row[how["handle"]] for row in rows if _tab_id(how, row) == tab_id and isinstance(row.get(how["handle"]), str)]
+
+
+def pids_of(runner, preset, tab_id):
+    """그 탭의 판마다 셸의 pid(프리셋 panes). 볼 길이 없으면 None."""
+    how = preset.get("panes")
+    if not how or not tab_id:
+        return None
+    out = []
+    for row in _rows(runner, how, "판", preset):
+        each = row.get(how["each"])
+        for pane in each if isinstance(each, list) else []:
+            if isinstance(pane, dict) and str(pane.get(how["key"])).startswith(tab_id + ":"):
+                out.append(pane.get(how["pid"]))
+    return out

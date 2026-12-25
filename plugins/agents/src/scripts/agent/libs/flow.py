@@ -47,7 +47,7 @@ import subprocess
 import time
 import uuid
 
-from agent.libs import adopt, area, carry, down, handoff, look, packages, parent, rest, up, upward, work
+from agent.libs import adopt, area, carry, down, handoff, look, packages, parent, rest, tabs, up, upward, work
 from libs import settings, tuning
 from libs.errors import Stop
 
@@ -715,7 +715,7 @@ def start(name, branch=None, base=None, machine=None, token=None, terminal=None,
         got = up.launch(agent, sid, bool(previous), model, token, terminal, prompt, old_tty=old_tty)
     except Stop as stop:
         notes = _undo_made(agent, made)
-        raise Stop("%s%s" % (stop, ("\n치움: " + "; ".join(notes)) if notes else ""))
+        raise up.again(stop, "%s%s" % (stop, ("\n치움: " + "; ".join(notes)) if notes else ""))
     notices.extend(t for t in agent.notes if t not in notices)  # 띄우며 알릴 것(옛 탭을 닫지 않은 까닭 등)
     got["made"] = made
     got["fence"] = fenced
@@ -842,10 +842,16 @@ def _now(agent, sid, then, token_name):
     rows, _, again = work.running(agent, sid)  # 바로 내리면 함께 죽을 일 — 내린 뒤 알린다(다시 뜬 세션에는 다시 걸 재료)
     if relaunch:
         # 내리기 전에 '다시 띄우는 중'(starting) 표시 — 내린 뒤 launch 가 표시를 걸기까지 빈 틈이 있으면 살핌 프로세스가 그 사이
-        # 두 번 잇따라 absent 를 보고 끝난다(그 에이전트는 토큰 교체·확인 창 알림을 조용히 잃는다). 겹친 stop 도 "띄우는 중"으로 막힌다.
+        # 두 번 잇따라 absent 를 보고 뜻밖에 내려간 것으로 여겨 겹쳐 띄우려 한다. 겹친 stop 도 "띄우는 중"으로 막힌다.
         agent.mark(sid, "starting", os.getpid())
-    launching = False
+    launching = watched = False
     try:
+        if not relaunch:
+            # 다시 띄우지 않을 것이면 살핌부터 내린다 — 내려간 것을 뜻밖의 일로 보고 다시 띄우지 않게
+            try:
+                watched = down.end_watch(agent)[0] is not None
+            except Stop:
+                pass  # 내리기는 그대로 — 못 내린 살핌은 follow 가 다시 내려 보고 알린다
         # stop 만 탭을 닫는다 — restart·rotate 는 같은 탭(SIGTERM 에 안 끝나면 강제로 — worker-thread stop --kill), remove 는 discard 가
         closed = down.stop_now(agent, sid, close_tab=then is None, kill=relaunch)
         launching = True
@@ -860,6 +866,8 @@ def _now(agent, sid, then, token_name):
                 missed = _relaunch_failed(agent, sid, then, launching, stop)
                 if missed:
                     raise Stop("%s — %s" % (stop, " / ".join(missed)))
+        elif watched:
+            up.attach(agent, [])  # 내리지 못해 아직 떠 있으면 살핌을 되돌린다(내려갔으면 붙이지 않는다)
         raise
     if agent.stopped_how.get(sid) == "killed":
         agent.notes.append(KILLED_OLD)
@@ -1027,21 +1035,21 @@ def discard(agent):
     if agent.home("show")["exists"]:
         down.end_watch(agent)  # 홈을 치우기 전에 살핌 프로세스부터(남아 있으면 SIGTERM)
     shown = agent.home("show")
-    tabs = []
+    closings = []
     if shown["exists"]:
+        agent.notes.extend(tabs.sweep(agent))  # 전에 못 닫은 탭
         for row in agent.home("records")["records"]:
             args = ["close", "--home", shown["home"], "--session-id", row["id"]]
             if row["terminal"]:
-                kept = agent.home("terminal", "get", "--id", row["id"])
-                args += ["--terminal", kept["terminal"], "--handle", kept["handle"]]
+                args += tabs.args_of(agent.home("terminal", "get", "--id", row["id"]))
             closed = agent.thread(*args)
-            tabs.append({"session_id": row["id"], "closed": closed["closed"], "gone": closed["gone"],
+            closings.append({"session_id": row["id"], "closed": closed["closed"], "gone": closed["gone"],
                          "launcher": closed["launcher"], "kept": closed.get("kept")})
             agent.notes.extend(t for t in closed.get("notices") or [] if t not in agent.notes)  # 닫지 않은 탭의 까닭
     home = agent.home("close")
     gone = agent.workspace("close")
     backup = agent.home("backup", "drop")  # 에이전트를 아예 지우면 이 기기의 백업도
-    return {"name": agent.name, "machine": agent.machine, "tabs": tabs, "home": home["removed"],
+    return {"name": agent.name, "machine": agent.machine, "tabs": closings, "home": home["removed"],
             "ignore_line": home["ignore_line"], "folder": gone["folder"], "branch": gone["branch"],
             "backup": backup["path"] if backup["removed"] else None}
 

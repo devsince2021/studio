@@ -176,8 +176,10 @@ def _parse(name, body):
     return record
 
 
-def put_terminal(folder, runner, session_id, terminal, handle):
+def put_terminal(folder, runner, session_id, terminal, handle, tab_id=None):
     part = {"terminal": _value("--terminal", terminal), "handle": _value("--handle", handle)}
+    if tab_id is not None:
+        part["tab_id"] = _value("--tab-id", tab_id)
     return Records(folder, runner).put(session_id, "terminal", part)
 
 

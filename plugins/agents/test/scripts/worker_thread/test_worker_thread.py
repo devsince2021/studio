@@ -128,7 +128,14 @@ elif two == "terminal list":
             continue
         orphan = handle in lost
         rows.append({"handle": handle, "orphaned": orphan, "worktreePath": None if orphan else path, "title": title})
+        if lines("tabid." + handle):  # 진짜 Orca 의 tabId — 다시 떠도 그대로(손잡이만 바뀐다)
+            rows[-1]["tabId"] = lines("tabid." + handle)[0]
     print(json.dumps({"ok": True, "result": {"terminals": rows}}))
+elif two == "diagnostics memory":  # panes 파일: <탭 id>:<판>[<탭>]pid
+    if not lines("panes"):
+        sys.exit(1)
+    sessions = [{"paneKey": row.split("\t")[0], "pid": int(row.split("\t")[1])} for row in lines("panes")]
+    print(json.dumps({"ok": True, "result": {"worktrees": [{"sessions": sessions}, {"sessions": []}]}}))
 elif two == "repo show":
     if (opt("--repo") or "")[len("path:"):] in lines("repos"):
         print(json.dumps({"ok": True, "result": {"repo": {"path": opt("--repo")[len("path:"):]}}}))
@@ -146,7 +153,7 @@ elif two == "repo add":
 elif two == "repo set":
     print('{"ok":true}')
 elif two == "terminal close":
-    if opt("--terminal") == "term_stale":
+    if opt("--terminal") == "term_stale" or opt("--terminal") in lines("stale"):
         print('{"ok":false,"error":{"code":"terminal_handle_stale"}}')
         sys.exit(1)
     if os.environ.get("FAKE_CLOSE_FAIL"):
@@ -200,6 +207,7 @@ if [ -n "$FAKE_CLAUDE_PTY" ]; then
   # 진짜 탭 시험용: 받은 Ctrl-C(SIGINT)를 적으며 내려질 때까지 떠 있다. trap 을 건 **뒤에** 제 pid 를 적는다 —
   # 시험은 pid 가 보이고 앞단이 넘어오면 바로 Ctrl-C 를 쓰므로, 거꾸로면 그 틈의 SIGINT 에 기본 동작으로 죽는다
   trap 'echo int >> "$d/claude.ints"' INT
+  [ -n "$FAKE_CLAUDE_KEEP" ] && trap '' HUP  # 탭이 끊겨도 바로 죽지 않는다(띄움 스크립트가 앞단을 되찾기 전에 탭이 없어진다)
   echo $$ > "$d/.claude.pid.$$"; mv "$d/.claude.pid.$$" "$d/claude.pid"
   while :; do sleep 0.1; done
 fi
@@ -368,7 +376,7 @@ class StartTest(Base):
                                   "folder": self.folder, "home": self.home, "name": "wt-one",
                                   "session_id": SID, "model": "opus", "launcher": self.launch,
                                   "anchor": self.anchor, "worktree": self.anchor, "replaced": None,
-                                  "replaced_reason": None, "old_tab": None, "notices": []})
+                                  "replaced_reason": None, "old_tab": None, "tab_id": None, "notices": []})
         # 띄움 스크립트의 판 표시: 놓을 때 지금 코드의 판을 적는다
         self.assertRegex(self.read("version"), r"^[0-9a-f]{12}$")
         calls = self.calls("orca")
@@ -624,6 +632,43 @@ class ResumeTest(Base):
         self.assertIn("집어 가지 않았다", done.stderr)
         self.assertIsNone(self.read("token"))
         self.assertIsNone(self.read("prompt"))
+
+
+    def stuck_launcher(self, phase, child="sleep 30", version=LAUNCHER_VERSION):
+        """phase 파일에 준 글이 든 띄움 스크립트 흉내(child: 그 자식)."""
+        os.makedirs(self.launch)
+        with open(os.path.join(self.launch, "garbled"), "w") as f:
+            f.write(phase)
+        with open(os.path.join(self.launch, "launch.sh"), "w") as f:
+            f.write('d=$(dirname "$0"); cp "$d/garbled" "$d/phase"; echo $$ > "$d/pid"; %s; :\n' % child)
+        with open(os.path.join(self.launch, "version"), "w") as f:
+            f.write(version + "\n")
+        proc = self.run_tab("sh " + os.path.join(self.launch, "launch.sh"))
+        self.assertTrue(wait_for(lambda: (self.read("pid") or "").isdigit()))
+        return proc
+
+    def test_screen_text_before_the_phase_word_is_read_past(self):
+        # 옛 판 띄움 스크립트가 탭을 잃고 남긴 꼴 — 화면 글 뒤에 상태가 온다. 옛 판이라 새 탭으로 바꿔 끼운다
+        old = self.stuck_launcher("\n[worker-thread] Claude 끝남(종료 코드 3) — 이어 띄울 토큰을 기다린다\nwaiting\n", version="old")
+        done = self.resume()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        result = json.loads(done.stdout)
+        self.assertEqual((result["tab"], result["replaced_reason"]), ("new", "launcher"))
+        self.assertTrue(wait_for(lambda: old.poll() is not None))
+
+    def test_unknown_phase_without_claude_can_be_replaced(self):
+        old = self.stuck_launcher("모르는 글 둘\n", version="old")
+        done = self.resume()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["tab"], "new")
+        self.assertTrue(wait_for(lambda: old.poll() is not None))
+
+    def test_unknown_phase_with_a_running_child_counts_as_running(self):
+        self.stuck_launcher("모르는 글\n", child="FAKE_CLAUDE_SLEEP=30 claude")
+        self.assertTrue(wait_for(lambda: self.claude_run()))
+        done = self.resume()
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("돌리는 중", done.stderr)
 
 
 class CloseTest(Base):
@@ -1360,9 +1405,8 @@ def tty_args(tty):
             if row.split() and not row.split()[0].startswith("Z") and len(row.split(None, 1)) > 1]
 
 
-class TabCloseTest(Base):
-    """옛 탭 닫기 — 기록에 있는 손잡이만, 새 탭이 뜬 뒤에, 셸만 남았을 때만. 셸만 남았는지는 터미널과 무관한 길(띄움 스크립트가
-    적은 tty·건네받은 tty 를 OS 로)부터, 다음은 프리셋의 tty 동작. 물을 길이 없으면 닫지 않고 알린다."""
+class TabCloseBase(Base):
+    """옛 탭 닫기 시험의 도우미 — 셸만 남은 탭·도는 탭·프리셋 바꾸기."""
 
     def shell_tab(self):
         """셸만 남은 탭 흉내 — 대화형 셸 하나만 붙은 pty. (master, pid, tty)."""
@@ -1406,6 +1450,11 @@ class TabCloseTest(Base):
             elif call[:2] == ["terminal", "close"]:
                 out.append(("close", call[3]))
         return out
+
+
+class TabCloseTest(TabCloseBase):
+    """옛 탭 닫기 — 기록에 있는 손잡이만, 새 탭이 뜬 뒤에, 셸만 남았을 때만. 셸만 남았는지는 터미널과 무관한 길(띄움 스크립트가
+    적은 tty·건네받은 tty 를 OS 로)부터, 다음은 프리셋의 tty 동작. 물을 길이 없으면 닫지 않고 알린다."""
 
     def test_resume_closes_the_old_tab_after_the_new_one_when_only_a_shell_is_left(self):
         self.orca_with_tty()
@@ -1551,19 +1600,152 @@ class TabCloseTest(Base):
         self.assertEqual(self.closes(), [])
 
 
+class RevivedTabTest(TabCloseBase):
+    """터미널 앱이 끊겼다 되살린 탭 — 손잡이는 바뀌고 탭 id 는 그대로. 기록의 탭 id 로 다시 찾고, 셸만 남았을 때만 닫는다."""
+
+    def closed(self):
+        return [call[3] for call in self.closes()]
+
+    def revived(self, pid=None, *more):
+        """옛 탭 term_fake-1(탭 id tab-a)이 term_again 으로 되살아났다. pid: 그 탭의 셸, more: 목록의 다른 줄."""
+        self.old_tab()
+        self.set_lines("stale", "term_fake-1")
+        self.set_lines("tabs", "term_again\t" + self.anchor, *more)
+        self.set_lines("tabid.term_again", "tab-a")
+        if pid:
+            self.set_lines("panes", "tab-a:leaf-1\t%d" % pid)
+
+    def again(self, *extra):
+        done = self.resume("--handle", "term_fake-1", "--tab-id", "tab-a", *extra, FAKE_HANDLE="term_fake-2")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_start_reports_the_tab_id(self):
+        self.set_lines("tabid.term_fake-1", "tab-a")
+        self.assertEqual(json.loads(self.start().stdout)["tab_id"], "tab-a")
+
+    def test_a_placeholder_tab_id_is_not_reported(self):
+        self.set_lines("tabid.term_fake-1", "pty:123")  # 화면에 아직 안 걸린 탭의 임시 값
+        self.assertIsNone(json.loads(self.start().stdout)["tab_id"])
+
+    def test_resume_finds_the_revived_tab_by_its_id_and_closes_it(self):
+        _, pid, _ = self.shell_tab()
+        self.revived(pid)
+        result = self.again()
+        self.assertEqual((result["old_tab"]["handle"], result["old_tab"]["closed"]), ("term_again", True))
+        self.assertEqual(result["notices"], [])
+        self.assertEqual(self.closed(), ["term_again"])
+
+    def test_the_old_tty_is_not_trusted_for_the_revived_tab(self):
+        # 옛 tty 는 비었지만 되살아난 탭에는 도는 것이 있다
+        _, _, old = self.shell_tab()
+        master, pid, tty = self.shell_tab()
+        self.busy(master, tty)
+        self.revived(pid)
+        result = self.again("--old-tty", old)
+        self.assertEqual((result["old_tab"]["handle"], result["old_tab"]["kept"]), ("term_again", "busy"))
+        self.assertIn("sleep 30", result["notices"][0])
+        self.assertNotIn("term_again", self.closed())
+
+    def test_a_revived_tab_that_cannot_be_seen_is_kept(self):
+        self.revived()
+        result = self.again()
+        self.assertEqual((result["old_tab"]["handle"], result["old_tab"]["kept"]), ("term_again", "unknown"))
+        self.assertEqual(self.closed(), [])
+
+    def test_a_split_tab_is_kept(self):
+        _, pid, _ = self.shell_tab()
+        self.revived()
+        self.set_lines("panes", "tab-a:leaf-1\t%d" % pid, "tab-a:leaf-2\t%d" % pid)
+        self.assertEqual(self.again()["old_tab"]["kept"], "unknown")
+        self.assertEqual(self.closed(), [])
+
+    def test_two_rows_of_one_tab_are_kept(self):
+        _, pid, _ = self.shell_tab()
+        self.revived(pid, "term_split\t" + self.anchor)
+        self.set_lines("tabid.term_split", "tab-a")
+        self.assertEqual(self.again()["old_tab"]["kept"], "unknown")
+        self.assertEqual(self.closed(), [])
+
+    def test_a_tab_with_the_same_title_is_not_touched(self):
+        _, pid, _ = self.shell_tab()
+        self.revived(pid)
+        self.set_lines("tabs", "term_hand\t%s\twt-one" % self.anchor)  # 같은 제목·같은 자리, 다른 탭 id
+        self.set_lines("tabid.term_hand", "tab-hand")
+        result = self.again()
+        self.assertTrue(result["old_tab"]["gone"])
+        self.assertEqual(self.closed(), [])
+
+    def test_without_a_tab_id_a_missing_handle_is_gone(self):
+        # 탭 id 가 없는 옛 기록 — 전과 같다
+        _, pid, _ = self.shell_tab()
+        self.revived(pid)
+        done = self.resume("--handle", "term_fake-1", FAKE_HANDLE="term_fake-2")
+        self.assertTrue(json.loads(done.stdout)["old_tab"]["gone"])
+        self.assertEqual(self.closed(), [])
+
+    def test_a_listed_tab_without_a_tty_is_seen_through_its_pane(self):
+        _, pid, _ = self.shell_tab()
+        self.set_lines("tabid.term_fake-1", "tab-a")
+        self.old_tab()
+        self.set_lines("panes", "tab-a:leaf-1\t%d" % pid)
+        self.assertTrue(self.again()["old_tab"]["closed"])
+        self.assertEqual(self.closed(), ["term_fake-1"])
+
+    def test_stop_and_close_find_the_revived_tab(self):
+        for args in (["stop", "--close-tab"], ["close"]):
+            _, pid, _ = self.shell_tab()
+            self.revived(pid)
+            done = self.wt(*(args + ["--home", self.home, "--session-id", SID, "--terminal", "orca", "--handle",
+                                     "term_fake-1", "--tab-id", "tab-a", "--exec-prefix", self.prefix()]))
+            self.assertEqual(done.returncode, 0, done.stderr)
+            result = json.loads(done.stdout)
+            self.assertTrue(result.get("tab", result)["closed"], args)
+            self.assertEqual(self.closed()[-1], "term_again")
+
+    def tab(self, action, handle, *extra, **env):
+        done = self.wt("tab", action, "--terminal", "orca", "--handle", handle, *extra, "--exec-prefix", self.prefix(), **env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_tab_close_closes_only_an_idle_tab(self):
+        master, pid, tty = self.shell_tab()
+        self.busy(master, tty)
+        self.revived(pid)
+        result = self.tab("close", "term_fake-1", "--tab-id", "tab-a")
+        self.assertEqual((result["handle"], result["kept"]), ("term_again", "busy"))
+        self.assertEqual(self.closed(), [])
+        os.write(master, b"\x03")
+        self.assertTrue(wait_for(lambda: not any(a.startswith("sleep") for a in tty_args(tty))))
+        self.assertTrue(self.tab("close", "term_again", "--tab-id", "tab-a")["closed"])
+        self.assertEqual(self.closed(), ["term_again"])
+
+    def test_tab_close_with_an_empty_list_does_not_say_gone(self):
+        self.revived()
+        self.set_lines("tabs")  # 터미널이 막 떠 목록이 비었다
+        result = self.tab("close", "term_fake-1", "--tab-id", "tab-a")
+        self.assertEqual((result["gone"], result["kept"]), (False, "unknown"))
+
+    def test_tab_id_asks_the_list(self):
+        self.revived()
+        self.assertEqual(self.tab("id", "term_again"), {"terminal": "orca", "handle": "term_again", "known": True,
+                                                        "tab_id": "tab-a"})
+        self.assertIsNone(self.tab("id", "term_fake-1")["tab_id"])
+
+
 class PtyTest(Base):
     """진짜 pty(탭 흉내) 안에서 띄움 스크립트를 돌린다 — Claude 가 그 tty 의 앞단 프로세스 묶음 우두머리로 뜨는가.
     Orca 는 탭 앞단 프로세스로 에이전트를 알아보는 것으로 보인다(추정)."""
 
     SHELLS = [s for s in ("/bin/sh", "/bin/dash") if os.path.exists(s)]
 
-    def open_pty(self, shell, script, *args):
+    def open_pty(self, shell, script, *args, keep=""):
         import fcntl
         import pty
         import signal
         import termios
         master, slave = pty.openpty()
-        env = dict(self.env, PATH=self.path, FAKE_CLAUDE_PTY="1")
+        env = dict(self.env, PATH=self.path, FAKE_CLAUDE_PTY="1", FAKE_CLAUDE_KEEP=keep)
         pid = os.fork()
         if pid == 0:  # 탭의 셸처럼: 새 세션의 우두머리, 이 pty 가 제어 터미널
             try:
@@ -1605,9 +1787,16 @@ class PtyTest(Base):
                 os.waitpid(pid, 0)
             except OSError:
                 pass
-            stop.set()
-            reader.join(2)
-            os.close(master)
+            hang_up()
+        closed = []
+
+        def hang_up():  # 탭이 끊긴다 — 터미널 쪽(master)이 닫힌다
+            if not closed:
+                closed.append(True)
+                stop.set()
+                reader.join(2)
+                os.close(master)
+        self.hang_up = hang_up
         self.addCleanup(cleanup)
         return master, pid
 
@@ -1687,6 +1876,73 @@ class PtyTest(Base):
                 done = self.wt("close", "--home", self.home, "--session-id", SID, "--exec-prefix", self.prefix())
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertEqual(json.loads(done.stdout)["launcher"], "ended")
+
+    def ended(self):
+        done = self.wt("ended", "--home", self.home, "--session-id", SID, "--exec-prefix", self.prefix())
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)["code"]
+
+    def test_exit_code_is_kept_only_when_the_tab_outlives_claude(self):
+        """탭이 살아 있는 채 끝난 종료 코드만 남긴다 — 다시 뜨면 지우고, 탭을 잃고 끝난 것은 적지 않는다."""
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                launcher, claude, lose = self.lose_tab(shell)
+                self.assertIsNone(self.ended())  # 아직 돈다
+                self.quiet_kill(claude, 9)
+                self.assertTrue(wait_for(lambda: self.read("phase") == "waiting"))
+                self.assertEqual(self.ended(), 137)
+                self.assertEqual(self.resume().returncode, 0)
+                self.assertTrue(wait_for(lambda: self.claude_pid() not in (None, claude) and self.read("phase") == "running"))
+                self.assertIsNone(self.ended())
+                lose()
+                self.quiet_kill(self.claude_pid())
+                self.assertTrue(wait_for(lambda: self.gone(launcher)))
+                self.assertIsNone(self.ended())
+
+    def lose_tab(self, shell):
+        """탭의 셸 안에서 띄움 스크립트를 돌리다 탭을 끊는다(셸은 죽고 띄움 스크립트는 남는다). (띄움 스크립트 pid, Claude pid, 끊는 함수)."""
+        if os.path.exists(os.path.join(self.bin, "claude.pid")):
+            os.remove(os.path.join(self.bin, "claude.pid"))
+        if os.path.exists(self.launch):
+            self.wt("close", "--home", self.home, "--session-id", SID, "--exec-prefix", self.prefix())
+        self.assertEqual(self.start().returncode, 0)
+        master, tab = self.open_pty(shell, "-c", "%s %s/launch.sh %s; :" % (shell, self.launch, self.read("owner")),
+                                    keep="1")
+        self.assertTrue(wait_for(lambda: (self.read("pid") or "").isdigit()))
+        launcher = int(self.read("pid"))
+        claude = self.wait_claude(master, None)
+
+        def lose():
+            self.hang_up()
+            self.quiet_kill(tab, 9)
+            os.waitpid(tab, 0)
+        return launcher, claude, lose
+
+    def gone(self, pid):
+        return self.stat(pid)[:1] in ("", "Z")
+
+    def test_launcher_ends_when_its_tab_is_gone_after_claude_ends(self):
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                launcher, claude, lose = self.lose_tab(shell)
+                lose()
+                self.assertFalse(self.gone(launcher))  # 띄움 스크립트는 탭의 앞단이 아니라 탭과 함께 죽지 않는다
+                self.quiet_kill(claude, 9)
+                self.assertTrue(wait_for(lambda: self.gone(launcher)), "phase %r" % self.read("phase"))
+                # 스스로 끝나면 비고, dash 는 set +m 에서 셸이 끝나 running 이 남는다 — 화면 글은 섞이지 않는다
+                self.assertIn(self.read("phase"), (None, "running"))
+                done = self.resume()
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(json.loads(done.stdout)["tab"], "new")
+
+    def test_waiting_launcher_ends_when_its_tab_is_gone(self):
+        for shell in self.SHELLS:
+            with self.subTest(shell=shell):
+                launcher, claude, lose = self.lose_tab(shell)
+                self.quiet_kill(claude, 9)
+                self.assertTrue(wait_for(lambda: self.read("phase") == "waiting"))
+                lose()
+                self.assertTrue(wait_for(lambda: self.gone(launcher)))
 
 
 class OrcaDownTest(Base):
@@ -1945,7 +2201,7 @@ class SourceTest(unittest.TestCase):
         with open(os.path.join(SRC, "presets", "terminals.json")) as f:
             for preset in json.load(f)["presets"].values():
                 self.assertEqual(sorted(set(preset) - {"gone", "closed", "anchor", "attached", "prepare", "tty",
-                                                     "worktree", "alive", "back", "notice"}),
+                                                     "worktree", "alive", "back", "notice", "panes"}),
                                  ["close", "handle", "open", "tool"])
 
     def test_force_kill_only_when_asked(self):

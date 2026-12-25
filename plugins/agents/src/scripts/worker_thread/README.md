@@ -22,7 +22,9 @@ JSON 배열. **앞머리 argv 뒤에 셸 한 줄을 붙여 실행하면 그 기�
                         "close": [argv…], "gone": "…",
                         "anchor": {"list": [argv…], "rows": ["result","worktrees"], "path": "path"},
                         "attached": {"list": [argv…], "rows": ["result","terminals"], "handle": "handle",
-                                     "orphaned": "orphaned", "worktree": "worktreePath"},
+                                     "orphaned": "orphaned", "worktree": "worktreePath", "tab": "tabId"},
+                        "panes": {"list": [argv…], "rows": ["result","worktrees"], "each": "sessions",
+                                  "key": "paneKey", "pid": "pid"},
                         "prepare": {"check": [argv…], "register": [[argv…], …], "notice": "…{root}…"},
                         "worktree": {"create": [argv…], "path": ["result","worktree","path"], "remove": [argv…]}}}}
 ```
@@ -37,9 +39,10 @@ JSON 배열. **앞머리 argv 뒤에 셸 한 줄을 붙여 실행하면 그 기�
 | `gone` | (고를 수 있음) 닫기가 실패했을 때 출력에 이 글이 있으면 "탭이 이미 없다"로 보고 성공으로 친다. orca는 `terminal_handle_stale` |
 | `anchor` | (`open`이 `{anchor}`를 쓰면 꼭) 그 터미널에 **보이는 자리**의 목록을 내는 argv와 JSON 길(`rows`), 줄마다 자리 열쇠(`path`). orca는 `orca worktree list --limit 10000 --json`의 `result.worktrees[].path` — Orca 사이드바에 올리는 워크트리 |
 | `prepare` | (고를 수 있음, 없거나 `null`이면 할 것 없음 — tmux) 그 저장소에서 탭을 열 수 있게 하는 단계. `{root}`는 본 저장소 자리(준 자리가 든 git 저장소의 본 작업 경로). `check`가 종료 0이면 이미 됨(아무것도 안 한다 — 있는 등록의 설정도 바꾸지 않는다), 아니면 `register`를 차례로 돌리고 `notice`를 알린다. orca: `repo show --repo path:{root}` → 없으면 `repo add --path {root}`·`repo set --repo path:{root} --external-worktree-visibility hide`(새로 등록할 때만 바깥 작업 경로 숨김 — 아래 "닻"의 까닭) |
-| `tty` | (고를 수 있음, 없거나 `null`이면 "물을 길 없음") 손잡이로 그 탭의 tty 를 묻는 argv(`{handle}`) — 표준 출력 첫 줄이 `/dev/…` 경로, 빈 출력이면 탭이 이미 없다. 옛 탭을 닫기 전에 셸만 남았는지 볼 때, 터미널과 무관한 길(아래 "옛 탭 닫기")로 tty 를 모를 때만 쓴다. tmux: `has-session` 뒤 `display-message -p -t <손잡이> '#{pane_tty}'`(세션이 없으면 빈 출력). orca: `null` — 손잡이로 tty 를 얻는 명령을 확인하지 못했다 |
+| `tty` | (고를 수 있음, 없거나 `null`이면 "물을 길 없음") 손잡이로 그 탭의 tty 를 묻는 argv(`{handle}`) — 표준 출력 첫 줄이 `/dev/…` 경로, 빈 출력이면 탭이 이미 없다. 옛 탭을 닫기 전에 셸만 남았는지 볼 때, 터미널과 무관한 길(아래 "옛 탭 닫기")로 tty 를 모를 때만 쓴다. tmux: `has-session` 뒤 `display-message -p -t <손잡이> '#{pane_tty}'`(세션이 없으면 빈 출력). orca: `null` — 손잡이로 tty 를 얻는 명령이 없다(대신 아래 `panes`) |
 | `worktree` | (고를 수 있음, 없거나 `null`이면 워크트리를 만들지 않는다 — tmux) 터미널이 관리하는 워크트리(Orca 사이드바에 실제 가지로 보이는 자리)를 만들고 치우는 argv. `create`는 `{root}`(본 저장소)·`{name}`·`{base}`(갈라질 가지)로 새 가지의 워크트리를 만들고, 그 JSON 출력의 `path` 길이 만든 자리. 가지 이름은 터미널이 정한다(Orca는 사용자 접두를 붙인 새 가지만 만든다 — 있는 가지를 꺼내는 길이 없다). `remove`는 `{worktree}`를 치운다(Orca는 꺼내 있던 가지도 지우려 한다 — 부르는 쪽은 지키려는 가지를 먼저 다른 자리로 옮긴다). orca: `orca worktree create --repo path:{root} --name {name} --base-branch {base} --setup skip --no-parent --json`(부르는 자리를 부모로 적지 않는다), `orca worktree rm --worktree path:{worktree} --json`. 고를 수 있는 `find`는 `{root}` 저장소의 관리 워크트리 목록 argv와 JSON 길(`rows`), 줄마다 자리(`path`)·가지(`branch`) 열쇠 — 만들기 전에 같은 이름이 이미 있는지 본다(터미널은 이름이 겹치면 다른 이름을 말없이 붙인다). orca: `orca worktree list --repo path:{root} --limit 10000 --json`의 `result.worktrees[]`(`path`·`branch`) |
-| `attached` | (고를 수 있음) 연 탭이 어디에 걸렸는지 보는 argv와 JSON 길, 줄마다 손잡이·orphaned·걸린 자리 열쇠, 고를 수 있는 제목 열쇠(`title` — 한 워크트리에 걸린 탭을 알릴 때). orca는 `orca terminal list --json`의 `result.terminals[]`(`handle`·`orphaned`·`worktreePath`·`title`). 없으면 확인하지 않는다(tmux) |
+| `attached` | (고를 수 있음) 연 탭이 어디에 걸렸는지 보는 argv와 JSON 길, 줄마다 손잡이·orphaned·걸린 자리 열쇠, 고를 수 있는 제목 열쇠(`title` — 한 워크트리에 걸린 탭을 알릴 때)와 탭 id 열쇠(`tab` — 터미널 앱이 탭을 되살려 손잡이가 바뀌어도 그대로인 것. `pty:`로 시작하는 임시 값은 쓰지 않는다). orca는 `orca terminal list --json`의 `result.terminals[]`(`handle`·`orphaned`·`worktreePath`·`title`·`tabId`). 없으면 확인하지 않는다(tmux) |
+| `panes` | (고를 수 있음) 탭 id 마다 셸의 pid 를 묻는 argv 와 JSON 길 — `rows` 줄마다 `each` 목록, 그 안의 `key`(`<탭 id>:<판 id>`)와 `pid`. `tty` 동작이 없는 터미널에서 옛 탭의 tty 를 아는 길. orca는 `orca diagnostics memory --json`(`paneKey`·`pid`) |
 
 - 있는 프리셋: `orca`(기본) — `orca terminal create --worktree path:<닻> --title <이름> --command <한 줄> --json`(한 줄은 Orca가 탭의 로그인 셸에 넣어 돌린다 — 셸은 닻에서 시작하고 띄움 스크립트가 `--folder`로 들어가 Claude를 띄운다), 손잡이 `result.terminal.handle`, 닫기 `orca terminal close --terminal <손잡이> --tab`. `tmux` — `tmux new-session -d -s <이름> -c <폴더> -P -F '#{session_id}' <한 줄>`(ssh로 들어가 실행하므로 tmux 세션 밖일 수 있어 새 분리 세션으로 연다), 손잡이는 세션 id(`$7` 꼴), 닫기는 세션이 남아 있을 때만 `tmux kill-session`.
 - **프리셋이 맡는 것은 열기와 닫기(와 그 둘을 돕는 읽기 — 보이는 자리·걸림·tty)뿐이다.** 터미널에 글을 쳐 넣는 명령(`orca terminal send`, `tmux send-keys` 등)은 두지 않는다. 글은 어느 터미널이든 `send`(소켓)로 보낸다.
@@ -70,7 +73,7 @@ Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 �
 
 탭에는 `claude …`를 바로 넣지 않고 **띄움 스크립트**를 돌리는 한 줄(`sh <띄움 자리>/launch.sh`)만 넣는다. 띄움 스크립트는 토큰이 오면 Claude를 띄우고, **Claude가 끝나도 스스로 끝나지 않고** 다음 토큰을 기다렸다가 같은 탭에서 `claude --resume <세션 id>`로 이어 띄운다. 그래서 다시 띄워도 탭의 옛 출력이 남는다. 폴더·홈·이름·세션 id는 띄움 스크립트가 처음부터 안다(놓을 때 `shlex.quote`로 박아 넣는다).
 
-- **띄움 자리**: 세션마다 하나, `<홈>/worker-thread/<세션 id>/`(0700). 안에 `launch.sh`(띄움 스크립트), `pid`(띄움 스크립트가 스스로 적는 자기 pid), `tty`(띄움 스크립트가 스스로 적는 제 탭의 tty — `tty` 명령, tty 가 없으면 두지 않는다), `phase`(`waiting` 토큰을 기다림 · `running` Claude가 돎), 그리고 건넬 때만 `token`·`prompt`·`model`.
+- **띄움 자리**: 세션마다 하나, `<홈>/worker-thread/<세션 id>/`(0700). 안에 `launch.sh`(띄움 스크립트), `pid`(띄움 스크립트가 스스로 적는 자기 pid), `tty`(띄움 스크립트가 스스로 적는 제 탭의 tty — `tty` 명령, tty 가 없으면 두지 않는다), `phase`(`waiting` 토큰을 기다림 · `running` Claude가 돎 — 읽을 때는 마지막 줄만 보고, 비었으면 `running`, 모르는 값이면 띄움 스크립트에 `sleep` 말고 도는 자식이 있을 때만 `running`으로, 없으면 `waiting`으로 친다), `ended`(탭이 살아 있는 채 끝난 claude 의 종료 코드 — 다음에 띄울 때 지운다. 탭을 잃고 끝났거나 tty 없이 시작했으면 없다), 그리고 건넬 때만 `token`·`prompt`·`model`.
 - **판 표시**: 띄움 스크립트를 놓을 때 그 판(띄움 스크립트 틀 글의 sha256 앞 12자, `LAUNCHER_VERSION`)을 같은 자리의 `version`에 적는다. 돌고 있는 띄움 스크립트는 파일을 다시 써도 바뀌지 않으므로, 띄움 스크립트를 고친 뒤 기다리던 옛 판 탭을 그대로 다시 쓰면 고친 것이 적용되지 않는다 — 그래서 `resume`이 판을 견준다(아래).
 - **권한 모드**: claude 실행 줄에 늘 `--dangerously-skip-permissions --permission-mode bypassPermissions`를 박는다 — 홈 settings의 `defaultMode`가 무엇이든 띄우는 모든 길(start·resume·restart·rotate·move·restore — 모두 이 띄움 스크립트)이 같은 모드로 뜬다. 모드가 갈리면 세션끼리 글 받기에 허락 창이 뜬다. 세션 안에서 Shift+Tab·plan 모드로 바꾸는 것은 막지 못한다.
 - **모델**: claude 실행 줄에 늘 `--model <값>`을 박는다(홈 settings의 `model`은 `/model` 한 번에 바뀌어 믿지 않는다). 값은 `start`·`resume`의 `--model`(꼭)로 받아 띄울 때마다 토큰보다 먼저 `model` 파일로 놓고, 띄움 스크립트가 읽자마자 지운다 — 기다리던 탭에 이어 띄울 때도 그때 건넨 값으로 뜬다. `model`이 없으면 띄우지 않고 토큰을 버린 뒤 다음 토큰을 기다린다. fable을 담은 값(대소문자 무시, `claude-fable-…` 포함)은 아무것도 놓기 전에 거절한다("fable은 띄우지 않는다 — 설정의 model을 고쳐라").
@@ -79,6 +82,7 @@ Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 �
 - **살아 있는지 아는 법**: `pid` 파일의 프로세스가 있고(`ps -p`), 그 명령 줄에 `<띄움 자리>/launch.sh`가 들어 있을 때만 산 것으로 본다(pid가 다른 프로세스에 다시 쓰인 경우를 거른다). 그다음 `phase`로 기다리는지·돌리는지 가린다.
 - 토큰 값은 명령 글·argv·탭 화면·Orca 기록·띄움 스크립트 글에 글자로 남지 않는다. 값은 claude 프로세스의 환경 변수로만 들어간다 — 같은 사용자의 `ps eww`처럼 환경을 보이는 도구에는 보인다.
 - 띄움 스크립트는 INT를 `:`로 받아 넘기고(탭에서 Ctrl-C로 띄움 스크립트가 끝나지 않게, claude에는 기본 동작이 간다), 탭이 닫히면 HUP으로 끝난다.
+- **탭을 잃으면 끝난다**: claude가 앞단인 동안 탭이 끊기면 띄움 스크립트는 HUP을 받지 않고 남는다. 그래서 시작할 때 tty가 있었으면 claude가 끝난 뒤와 기다리는 고리마다 그 tty가 살아 있는지 보고, 없어졌으면 `pid`·`phase`·`tty`를 지우고 끝난다 — 다음 `resume`은 새 탭을 연다(탭 없는 자리에서 claude가 뜨지 않게). tty 없이 시작한 것은 그대로 기다린다. 화면에 내는 글은 모두 서브셸(`say`)에서 낸다 — 탭이 없어 쓰지 못한 글이 셸의 출력 버퍼에 남으면 다음에 쓰는 `phase` 파일에 섞인다.
 - **claude는 탭의 앞단 우두머리로 뜬다.** 띄움 스크립트는 claude를 띄울 때만 셸의 작업 제어(`set -m`)를 켜고 끝나면 끈다. claude가 도는 동안 `ps -o pid,pgid,tpgid,comm -t <tty>`에서 claude의 PGID = claude의 pid = 그 tty의 TPGID이고, claude가 끝나면(SIGTERM·비정상 종료 모두) 셸이 앞단을 되찾아 정지(T) 없이 다음 토큰을 기다린다. Ctrl-C·창 크기 바뀜은 앞단인 claude에 간다. 까닭: 띄움 스크립트가 앞단이면(`zsh → sh launch.sh → claude`, TPGID가 sh) Orca 사이드바의 에이전트 수에 잡히지 않았다 — Orca가 탭 앞단 프로세스로 에이전트를 알아보는 것으로 보인다(추정, 명령으로 확인할 길 없음). 기다리는 동안 작업 제어를 끄는 까닭: 켜 두면 기다림의 `sleep`도 하나씩 앞단을 받아, 탭이 닫힐 때 띄움 스크립트가 HUP을 못 받고 남는 일이 있었다(시험 중 확인). macOS `/bin/sh`(bash 3.2)·`/bin/dash`에서 시험한다(dash는 tty가 없으면 "job control turned off"를 내고 그냥 띄운다).
 - claude가 스스로 멈추면(Ctrl-Z로 SIGTSTP) 띄움 스크립트가 기다린 채 탭이 멈춘다 — 고치기 전과 같다(다루지 않음).
 
@@ -110,11 +114,11 @@ Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 �
 4. 연 탭이 보이는 자리에 걸렸는지 본다(위 "닻"). 아니면 탭을 닫고 멈춘다.
 5. 모델·첫 지시·토큰을 놓는다.
 
-결과: `{"launched": true, "tab": "new", "terminal": "<프리셋>", "handle": "<손잡이>", "folder", "home", "name", "session_id", "model", "launcher": "<띄움 자리>", "anchor": "<닻>"|null, "worktree": "<탭이 걸린 자리>"|null, "replaced": null, "replaced_reason": null, "old_tab": null, "notices": []}`.
+결과: `{"launched": true, "tab": "new", "terminal": "<프리셋>", "handle": "<손잡이>", "tab_id": "<탭 id>"|null, "folder", "home", "name", "session_id", "model", "launcher": "<띄움 자리>", "anchor": "<닻>"|null, "worktree": "<탭이 걸린 자리>"|null, "replaced": null, "replaced_reason": null, "old_tab": null, "notices": []}`.
 
 `--session-id`(UUID, 대문자는 소문자로 맞춘다)는 꼭 준다 — 등록 파일의 sessionId와 대화 기록 파일 이름(`<세션 id>.jsonl`)이 그 값이 되고(Claude Code 2.1.328에서 확인), 띄움 자리도 이 값으로 가린다.
 
-### `resume` (`start`와 같은 인자(`--env` 포함) + `[--handle <옛 탭의 손잡이>] [--old-tty <tty>]`, 토큰은 표준 입력)
+### `resume` (`start`와 같은 인자(`--env` 포함) + `[--handle <옛 탭의 손잡이>] [--tab-id <옛 탭의 탭 id>] [--old-tty <tty>]`, 토큰은 표준 입력)
 
 `--handle`: 부르는 쪽 기록에 있는 그 세션의 탭. `--old-tty`: 부르는 쪽이 방금 내린 Claude 가 돌던 tty(`stop` 결과의 `tty`) — 옛 탭을 볼 길(아래 "옛 탭 닫기").
 
@@ -128,12 +132,12 @@ Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 �
 
 ### 옛 탭 닫기 (`resume`·`close`·`stop --close-tab`)
 
-손잡이를 건네받은 탭(부르는 쪽 기록에 있는 탭)만 닫는다 — 탭을 찾아 닫는 길은 없다. 닫기 전에 **셸만 남았는지** 본다. 판정은 터미널과 무관한 길부터:
+손잡이를 건네받은 탭(부르는 쪽 기록에 있는 탭)만 닫는다 — 이름·제목으로 찾지 않는다. 그 손잡이가 목록에 없거나 닫기가 `gone`이면, 건네받은 `--tab-id`와 탭 id가 같은 줄 하나를 찾아 새 손잡이로 **셸만 남았는지 새로 보고** 닫는다(결과의 `handle`은 새 손잡이). 닫기 전에 **셸만 남았는지** 본다. 판정은 터미널과 무관한 길부터:
 
 1. tty 를 알면(띄움 스크립트가 띄움 자리에 적은 `tty`, 또는 `resume --old-tty`) 그 tty 에 붙은 프로세스를 그 기기에서 OS 로 본다(`ps -o stat=,args= -t <tty>`, 좀비 빼고). 모두 맨 셸(명령 이름이 `sh`·`bash`·`zsh`·`dash`·`fish`·`ksh`·`mksh`·`tcsh`·`csh`이고 뒤 낱말이 모두 `-`로 시작 — `sh launch.sh`는 아니다, `login`은 감싸는 것이라 통과)이거나 아무것도 없으면(tty 장치가 없어도) 셸만이다. 방금 띄움 스크립트를 끝냈으면 그 자식(기다림의 `sleep`)이 사라지길 END 초 안에서 다시 본다.
 2. tty 를 모르지만 그 탭의 띄움 스크립트가 이때까지 살아 있었으면(방금 끝냈다) 셸만으로 친다 — 그 셸은 띄움 스크립트를 돌리느라 사람이 다른 것을 칠 수 없었다.
-3. 프리셋의 `tty` 동작으로 tty 를 물어 1처럼(빈 출력이면 이미 없음 — 조용히 건너뛴다).
-4. 프리셋의 `attached` 목록에 그 손잡이가 없으면 이미 없음.
+3. 프리셋의 `tty` 동작으로 tty 를 물어 1처럼(빈 출력이면 이미 없음 — 조용히 건너뛴다). 그 동작이 없으면 `panes`로 탭 id 의 셸 pid 를 얻어 그 tty 를 1처럼(판이 여럿이면 볼 수 없음).
+4. 프리셋의 `attached` 목록에 그 손잡이가 없으면 이미 없음(목록이 통째로 비었으면 볼 수 없음).
 5. 그 밖은 볼 수 없음.
 
 도는 것이 있으면 "탭 <손잡이> 에 아직 도는 것이 있어 닫지 않았다(<명령 줄>) — 끝난 뒤 손으로 닫는다", 볼 수 없으면 "탭 <손잡이> 은 셸만 남았는지 확인할 수 없어 닫지 않았다(<까닭 — 이 터미널은 셸만 남았는지 물을 길이 없다 등>) — 셸만 남았으면 닫아도 된다", 닫기 명령이 실패하면 "탭을 닫지 못했다(…)", 닫기가 종료 0 인데 프리셋 `closed`의 답이 없으면 "탭 <손잡이> 닫기 명령은 성공했지만 탭까지 닫았다는 답이 없다(<출력>) — 프로세스만 끝났을 수 있다, 탭이 남았으면 손으로 닫는다" — 모두 `notices`로 알리고 멈추지 않는다. 탭 결과의 `kept`는 `busy`·`unknown`·`unconfirmed`·null.
@@ -152,7 +156,7 @@ Orca는 자기가 아는 워크트리(`orca worktree list`)만 사이드바에 �
 
 결과: `{"sent": true, "socket", "msg_id", "reply"}`(`reply`는 받는 쪽이 돌려준 것, 없으면 null). 전달 확인은 부르는 쪽의 일이다(대화 기록에 `origin.msg_id`로 남는다). 글에 자기 주장 표시(`from-mode` 등)는 넣지 않는다 — 권한 건너뛰기로 뜬 쪽이 붙잡아 두는 것은 받는 쪽 설정(`crossSessionInbound: "accept"`)으로 푼다. 인증 줄(`{"type":"auth",…}`)은 보내지 않는다(맥에서 없어도 받았다).
 
-### `stop [--pid <pid> [--kill]] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>]] --exec-prefix <JSON 배열>`
+### `stop [--pid <pid> [--kill]] [--close-tab --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>] [--tab-id <탭 id>]] --exec-prefix <JSON 배열>`
 
 Claude에 SIGTERM을 보내 곱게 끝내고 끝날 때까지(최대 30초) 기다린다. 기다림이 다하면 멈춘다 — 다만 `--kill`(부르는 쪽이 청할 때만 — `agent`의 `restart`·`rotate`처럼 내렸다 다시 띄우는 길)이면 그 뒤 직계 자식(백그라운드 셸 등, Claude 가 끝나며 거두던 것)에 SIGTERM, Claude 에 SIGKILL 을 보내고 같은 만큼 더 기다린다(`process: "killed"`, 그래도 살아 있으면 멈춘다) — SIGTERM 을 받고도 30초 안에 끝나지 않은 Claude 가 내려간 채 남아 새 세션이 뜨지 않았다(2026-12-07). 이미 없으면 그대로 성공. 보내기 전에 그 프로세스의 tty(제어 터미널, OS `ps -o tty=`)를 읽어 결과 `tty`로 낸다(없으면 null) — 부르는 쪽이 이어 띄울 때 옛 탭을 볼 길로 `resume --old-tty`에 건넨다. 글을 쳐 넣어 끝내지 않는다. 일하는 중이면 기다릴지는 부르는 쪽이 정한다.
 
@@ -160,11 +164,19 @@ Claude에 SIGTERM을 보내 곱게 끝내고 끝날 때까지(최대 30초) 기�
 - `--close-tab`(`--home`·`--session-id` 꼭): Claude가 끝난 뒤 `close`와 같은 차례로 띄움 스크립트를 끝내고(SIGTERM, 5초 — 기다리던 띄움 스크립트면 그 전에 탭부터) 띄움 자리를 걷고 손잡이의 탭을 셸만 남았을 때 닫는다(위 "옛 탭 닫기") — `agent stop`의 길. 다만 **닫지 못한 것은 멈추지 않고** `notices`로 알린다(종료 코드 0): 탭 닫기 명령이 실패했다(띄움 스크립트는 끝났다) · `--handle`이 없다(닫을 탭의 기록이 없음 — 띄움 스크립트만 끝낸다) · 띄움 스크립트가 5초 안에 끝나지 않았다(탭은 닫지 않는다). 탭이 이미 없으면(`gone`) 알림이 아니다. Claude가 이미 없으면 `--pid`를 빼도 된다. 탭에 다른 것이 돌거나 볼 수 없으면 닫지 않고 알린다(위 "옛 탭 닫기"). tmux는 프리셋의 닫기(`tmux kill-session`, 세션이 남아 있을 때만)로 그 세션을 닫는다. 결과: `{"pid"|null, "process"|null, "tab": {"launcher": "ended"|"absent"|"alive", "terminal", "handle", "closed", "gone"}, "notices": [글…]}`.
 - `--home`·`--session-id`·`--terminal`·`--handle`은 `--close-tab`과 함께만 쓴다(아니면 멈춘다).
 
-### `close --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>] --exec-prefix <JSON 배열>`
+### `ended --home <홈> --session-id <UUID> --exec-prefix <JSON 배열>`
+
+그 세션의 claude 가 탭이 살아 있는 채 끝났으면 `{"code": <종료 코드>}`, 모르면(아직 돎·탭을 잃음·tty 없음·`ended`를 남기지 않는 옛 띄움 스크립트) `{"code": null}`. 사람이 세션 안에서 끝내면(`/exit`·Ctrl-C 두 번·Ctrl-D 두 번) 0, SIGTERM 143, SIGHUP 129 — 탭이 끊긴 claude 도 0으로 끝날 수 있어 탭이 살아 있을 때만 적는다.
+
+### `close --home <홈> --session-id <UUID> [--terminal <프리셋>] [--handle <손잡이>] [--tab-id <탭 id>] --exec-prefix <JSON 배열>`
 
 탭 닫기. 그 세션의 띄움 스크립트가 기다리고 있으면 탭부터 닫고(위 "옛 탭 닫기"), 띄움 스크립트가 살아 있으면 SIGTERM으로 끝내고(5초 안에 끝나야 한다, 좀비는 끝난 것), 띄움 자리를 걷고(우리가 둔 파일만 지우고 빈 폴더만 걷는다), 손잡이가 있으면 셸만 남았을 때 프리셋의 닫는 명령으로 탭을 닫는다(위 "옛 탭 닫기" — 못 닫은 것은 `notices`). 탭이 이미 없으면(프리셋의 `gone`) 성공으로 친다.
 
 결과: `{"launcher": "ended"|"absent", "terminal", "handle", "closed", "gone", "kept", "notices"}`.
+
+### `tab {id|close} --handle <손잡이> [--terminal <프리셋>] [--tab-id <탭 id>] --exec-prefix <JSON 배열>`
+
+세션과 무관하게 탭 하나만 본다(띄움 스크립트·띄움 자리는 건드리지 않는다). `id` — 그 손잡이의 탭 id 를 목록에서 읽기만: `{"terminal", "handle", "known": <이 터미널이 탭 id 를 주는가>, "tab_id": "<탭 id>"|null}`. `close` — 전에 못 닫은 옛 탭을 위 "옛 탭 닫기" 판정으로 닫는다: `{"terminal", "handle", "closed", "gone", "kept", "notices"}`.
 
 ## 멈추는 경우 (종료 코드 2)
 

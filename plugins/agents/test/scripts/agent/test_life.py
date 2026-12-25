@@ -273,6 +273,7 @@ class LifeTest(Base):
         # 옛 탭은 stop 이 이미 닫았다(띄움 스크립트도 끝남) — 거둘 때 터미널의 탭 목록에 없으니 조용히 건너뛴다
         self.assertEqual((again["old_tab"]["handle"], again["old_tab"]["launcher"], again["old_tab"]["gone"]),
                          (old_tab, "absent", True))
+        self.assertFalse(any("적어 두었다" in n for n in again["notices"]), again["notices"])  # 닫은 탭을 못 닫은 탭으로 적지 않는다
         self.assertEqual(self.runs()[-1]["args"][-2:], ["--session-id", sid])  # worker-thread start
         self.assertEqual([c[3] for c in self.closes()], [old_tab])
         self.assertEqual(len(self.creates()), 2)
@@ -450,18 +451,6 @@ class LifeTest(Base):
 
 class OldTabTest(Base):
     """띄움 스크립트가 끝났는데(탭에 셸만) 기록에 손잡이가 남은 옛 탭 — 다시 띄우면 새 탭이 뜬 뒤, 셸만 남았을 때만 닫는다."""
-
-    def crashed_launcher(self):
-        """Claude 가 끝나고 띄움 스크립트도 끝난 꼴(사람이 띄움 스크립트를 끊음 등) — 탭은 목록에 남는다. (세션 id, 옛 손잡이)."""
-        sid = self.started()["session_id"]
-        self.end_claude()
-        launch = os.path.join(self.home, "worker-thread", sid)
-        with open(os.path.join(launch, "pid")) as f:
-            launcher = int(f.read().strip())  # 이 시험의 가짜 터미널이 띄운 띄움 스크립트
-        os.kill(launcher, 15)
-        self.assertTrue(wait_for(lambda: subprocess.run(["kill", "-0", str(launcher)],
-                                                        stderr=subprocess.DEVNULL).returncode != 0))
-        return sid, self.ok("info", "a1")["handle"]
 
     def test_start_closes_the_old_tab_when_only_a_shell_is_left(self):
         presets_with(self, tty=ORCA_TTY)

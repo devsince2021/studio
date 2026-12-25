@@ -44,6 +44,7 @@
 | PreToolUse(matcher `Bash`) | `command_rules/main.py pre-tool` | 모든 세션의 명령 규칙 — 프로젝트 규칙 파일 `<저장소 꼭대기>/.agents/guard/rules.json`과 세팅 `agents.command-rules`의 기기 몫을 합쳐 맞는 명령을 막는다(종료 2), 자기 오류·세팅 못 찾음은 지나간다. 스위치 없음. 세부는 `src/scripts/command_rules/README.md` |
 | PreToolUse(matcher `mcp__.*`) | `command_rules/main.py pre-tool` | 도구 막기 — 같은 규칙 자리의 종류 `tool-deny`(도구 이름 glob)에 맞는 mcp 도구 부름을 PreToolUse JSON `permissionDecision: deny`와 까닭(규칙 `message`)으로 막는다(종료 0), 규칙 없음·설정 깨짐·자기 오류는 지나간다. mcp 아닌 도구에는 돌지 않는다 |
 | PreToolUse(matcher `Read|Grep`) | `command_rules/main.py pre-tool` | 비밀 읽기 막기(내장 판정 `secret-read`) — 세팅 파일·토큰 풀·`.env`를 Read 하거나 Grep 으로 내용을 내면 PreToolUse deny 와 값 없이 꼴만 보는 `secret-view` 줄로 막는다(종료 0). 세팅·규칙 파일을 읽지 않고, 자기 오류는 지나간다 |
+| PermissionRequest(matcher `Bash`) | `command_rules/main.py permission-request` | 확인 창 — bypassPermissions 세션에서 셸이 헷갈릴 수 있는 명령이라 뜨는 창을 deny 와 단순한 문법으로 나눠 다시 보내라는 글로 바꾼다. 지우거나 비우는 것이 보이거나 가려지면, 사용자가 적은 `ask` 규칙의 창이면 결정하지 않아 창이 그대로 뜬다. allow 는 내지 않는다 |
 
 ## 의존
 

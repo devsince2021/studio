@@ -204,7 +204,7 @@ Claude Code가 스스로 적는 `<홈>/sessions/<pid>.json`(칸: name, pid, proc
 
 | 명령 | 하는 일 | 결과 |
 |---|---|---|
-| `terminal put --id <세션 id> --terminal <프리셋 이름> --handle <손잡이>` | 그 세션의 터미널 정보를 적는다. 이미 있으면 덮어쓴다(다시 띄우면 손잡이가 바뀐다) | `{"home", "id", "found": true, "terminal", "handle", "written_at"}` |
+| `terminal put --id <세션 id> --terminal <프리셋 이름> --handle <손잡이> [--tab-id <탭 id>]` | 그 세션의 터미널 정보를 적는다(`tab_id`는 줄 때만 — 옛 기록에는 없다). 이미 있으면 덮어쓴다(다시 띄우면 손잡이가 바뀐다) | `{"home", "id", "found": true, "terminal", "handle", "written_at"}` |
 | `terminal get --id <세션 id>` | 읽는다 | 있으면 위와 같고, 없으면 `{"home", "id", "found": false}` |
 | `terminal remove --id <세션 id>` | 지운다. 없으면 그대로 성공 | `{"home", "id", "removed": true·false}`(지운 것이 있었는지) |
 | `token put --id <세션 id> --name <토큰 이름>` | 띄울 때 쓴 **토큰의 이름**(값이 아니다). 덮어쓴다 | `{"home", "id", "found": true, "name", "written_at"}` |
@@ -232,6 +232,10 @@ Claude Code가 스스로 적는 `<홈>/sessions/<pid>.json`(칸: name, pid, proc
 
 `anchor put --path <절대 경로>`는 `<홈>/records/anchor.json`(0600, `{"anchor", "written_at"}` — 세션 id 꼴이 아닌 이름이라 `records` 목록에 섞이지 않는다)을 통째로 바꾼다(표준 입력으로 그 기기에 건네 임시 파일 뒤 이름 바꾸기). `anchor get`은 `{"home", "anchor": <경로>|null}`, `anchor remove`는 파일을 걷고 `{"home", "anchor": null, "removed": <걷었는가>}`. `--path`는 `put`에만, 꼭 준다. 보이는 자리인지는 보지 않고 맡아 두기만 한다(부르는 쪽 `agent start·restart --anchor`가 본다). 홈이 없으면 `put`은 멈춘다. 오래 남는 기록이라 `copy`가 함께 옮긴다.
 
+### `tabs-left` — `get`·`add`·`remove` (못 닫은 탭들)
+
+`tabs-left add --terminal <프리셋> --handle <손잡이> [--tab-id <탭 id>]`는 `<홈>/records/tabs-left.json`(0600, `{"tabs": [{"terminal", "handle", "tab_id"}]}`)에 하나를 더한다 — 같은 터미널에서 손잡이나 탭 id 가 같은 것은 새것으로 바꾼다. `remove`는 그 손잡이를 빼고, 비면 파일을 걷는다. 결과는 셋 다 `{"home", "tabs"}`. 읽히지 않는 파일은 빈 목록으로 친다. 홈이 없으면 `add`는 멈춘다. 맡아 두기만 한다 — 다시 닫아 보는 것은 `agent`. 그 기기 터미널의 손잡이라 `copy`가 옮기지 않는다.
+
 ### `watch` — `put`·`get`·`remove`·`end`·`note-get`·`note-put` (홈에 딸려 뒤에서 도는 프로세스 하나)
 
 홈에 딸려 그 홈의 기기에서 뒤에서 도는 프로세스 **하나**를 맡아 두고, 그 pid가 아직 그때 그 프로세스인지 본다. 그 프로세스가 무슨 일을 하는지는 모른다(맡아 두기만 한다) — `agent`는 에이전트마다 하나 띄우는 살핌 프로세스를 여기 적는다(`agent` 스킬 "살핌 프로세스").
@@ -258,7 +262,7 @@ Claude Code가 스스로 적는 `<홈>/sessions/<pid>.json`(칸: name, pid, proc
 
 ### `copy --folder <옛> --exec-prefix … --to-folder <새> --to-exec-prefix …` (홈의 오래 남는 것을 다른 홈으로)
 
-- 옛 홈(`--folder`의 홈, 그 기기는 `--exec-prefix`)의 **오래 남는 것**을 새 홈(`--to-folder`의 홈 — 이미 `open`으로 연 것, 그 기기는 `--to-exec-prefix`)으로 옮겨 담는다. 오래 남는 것(`libs/carry.py` `LASTING`): `projects`(대화 기록)·`file-history`·`todos`·`plans`(이어 쓰는 기록)·`records`의 오래 남는 기록(바로 아래 파일 가운데 세션 기록 `<id>.json`·살핌 기록 `watch.json`과 그 메모 `watch-note.json`·임시 파일을 뺀 것 — 에이전트에 늘 더할 환경 `env.json`, 기록 자리를 빌려 쓴 쪽의 기록은 열지 않고 파일째). 그때의 상태 — 등록(`sessions`)·세션 기록(`records/<id>.json`)·살핌 기록(`records/watch.json`·`watch-note.json`)·띄움 스크립트·플러그인 설치·`settings.json`·`.claude.json`·입력 이력 — 은 옮기지 않는다(새 홈은 `open`이 그 자리의 경로·모음으로 만든다. 옛 홈을 통째로 옮기면 신뢰 등록·플러그인 자리가 옛 경로를 가리킨다).
+- 옛 홈(`--folder`의 홈, 그 기기는 `--exec-prefix`)의 **오래 남는 것**을 새 홈(`--to-folder`의 홈 — 이미 `open`으로 연 것, 그 기기는 `--to-exec-prefix`)으로 옮겨 담는다. 오래 남는 것(`libs/carry.py` `LASTING`): `projects`(대화 기록)·`file-history`·`todos`·`plans`(이어 쓰는 기록)·`records`의 오래 남는 기록(바로 아래 파일 가운데 세션 기록 `<id>.json`·살핌 기록 `watch.json`과 그 메모 `watch-note.json`·못 닫은 탭 `tabs-left.json`·임시 파일을 뺀 것 — 에이전트에 늘 더할 환경 `env.json`, 기록 자리를 빌려 쓴 쪽의 기록은 열지 않고 파일째). 그때의 상태 — 등록(`sessions`)·세션 기록(`records/<id>.json`)·살핌 기록(`records/watch.json`·`watch-note.json`)·띄움 스크립트·플러그인 설치·`settings.json`·`.claude.json`·입력 이력 — 은 옮기지 않는다(새 홈은 `open`이 그 자리의 경로·모음으로 만든다. 옛 홈을 통째로 옮기면 신뢰 등록·플러그인 자리가 옛 경로를 가리킨다).
 - **대화 기록 폴더 이름**: Claude 는 작업 폴더의 실제 경로를 바꾼 이름의 폴더(`<홈>/projects/<열쇠>/`)에 대화 기록을 둔다. 열쇠 = 경로의 글자마다 영문·숫자는 그대로, 나머지는 `-`(BMP 밖 글자는 `--`) — 실제 홈의 폴더 이름들(밑줄·점·한글·빈칸이 든 경로)에서 확인. 옛 경로의 열쇠 폴더를 새 경로의 열쇠 이름으로 바꿔 담는다. `projects` 안 다른 폴더 열쇠(같은 홈을 다른 폴더에서 쓴 Claude 의 것, 탭 닻 자리에서 뜬 흔적)는 **대화 기록 파일(`*.jsonl`)이 들어 있을 때만** 이름 그대로 옮기고, 빈 것(`memory`만 든 것 등)은 두고 간다 — `prints`도 같은 고름으로 센다(옛 홈과 새 홈의 지문이 맞게). 실제 경로는 그 기기에서 푼다. 열쇠가 200자를 넘으면 멈춘다(긴 경로를 줄이는 규칙은 확인 못 함). 대화 기록 줄 안의 옛 `cwd` 값은 고치지 않는다.
 - 옮기기: 옛 기기에서 `tar`로 묶어(맥의 `._*` 없이) 새 기기에서 홈 안 임시 폴더(0700)에 풀고, 열쇠 폴더 이름을 바꾼 뒤 제자리로 옮긴다. 받는 홈에 같은 것이 이미 있으면 아무것도 받지 않고 멈춘다. 옛 홈은 그대로.
 - 결과 `{"from", "to", "key_from", "key_to", "entries"(옮긴 것 — `LASTING`의 이름 차례), "files"(받은 파일 수)}`. 홈이 하나라도 없으면 멈춘다.

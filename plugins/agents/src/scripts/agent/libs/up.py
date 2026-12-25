@@ -18,7 +18,7 @@ import sys
 import time
 import uuid
 
-from agent.libs import down, packages, parent, rest
+from agent.libs import down, packages, parent, rest, tabs
 from libs import tuning
 from libs.errors import Stop
 
@@ -68,6 +68,15 @@ def launch_model(override=None):
 
 # 띄우기 ----------------------------------------------------------------------
 
+class NotUp(Stop):
+    """띄우기는 했는데 돌고 있음으로 확인되지 않았다(탭을 열 자리가 없는 것 등 띄우기 전의 멈춤과 가른다)."""
+
+
+def again(stop, text):
+    """멈춤을 글만 바꿔 다시 — 갈래(NotUp)는 지킨다."""
+    return (NotUp if isinstance(stop, NotUp) else Stop)(text)
+
+
 def launch(agent, sid, resume, model, token_name=None, terminal=None, prompt=None, resume_only=False, old_tty=None):
     """그 세션 id 로 띄운다(resume 이면 같은 대화를 잇는다). 이을 대화가 없으면 옛 세션을 거두고 새 세션 id 로 새 대화 —
     resume_only 면(move·restore — 옮겨 온 대화를 잇는 것이 목적) 새 대화로 넘어가지 않고 멈춘다.
@@ -81,6 +90,7 @@ def launch(agent, sid, resume, model, token_name=None, terminal=None, prompt=Non
     old_sid = old_tab = None
     if resume and resume_only and not agent.has_conversation(sid):
         raise Stop("이을 대화가 없다(세션 %s) — 새 대화로 넘어가지 않는다" % sid)
+    agent.notes.extend(tabs.sweep(agent, sid))  # 전에 못 닫은 탭
     if resume and not agent.has_conversation(sid):
         terminal, old_tab = retire(agent, sid, home, terminal)
         old_sid, sid, resume = sid, str(uuid.uuid4()), False
@@ -103,7 +113,7 @@ def launch(agent, sid, resume, model, token_name=None, terminal=None, prompt=Non
         if anchor:
             args += ["--anchor", anchor]
         if same:
-            args += ["--handle", old["handle"]]  # 기다리는 옛 탭이 걸리지 않았으면 worker-thread 가 닫고 새로
+            args += ["--handle", old["handle"]] + tabs.tab_id_args(old.get("tab_id"))  # 기다리는 옛 탭이 걸리지 않았으면 worker-thread 가 닫고 새로
         tty = old_tty or agent.stopped_tty.get(sid)
         if resume and tty:
             args += ["--old-tty", tty]
@@ -125,17 +135,20 @@ def launch(agent, sid, resume, model, token_name=None, terminal=None, prompt=Non
         agent.notes.extend(t for t in got.get("notices") or [] if t not in agent.notes)
         if got["tab"] == "new":
             tab = got
+            # 다른 터미널로 바꿔 띄웠으면 옛 탭은 건네지 않았다 — 다음 살핌이 닫게 적어 둔다
+            tabs.leave(agent, old, got.get("old_tab") if same or not old["found"] else {"handle": old["handle"]})
         up, seen = rest.until_state(agent, sid, lambda s: s["state"] not in GONE, tuning.seconds(START_WAIT))
         if not up:
-            raise Stop("%g초 안에 돌고 있음으로 확인되지 않았다(마지막 상태 %s)"
-                       % (tuning.seconds(START_WAIT), seen["state"]))
+            raise NotUp("%g초 안에 돌고 있음으로 확인되지 않았다(마지막 상태 %s)"
+                        % (tuning.seconds(START_WAIT), seen["state"]))
         if tab:
-            agent.home("terminal", "put", "--id", sid, "--terminal", tab["terminal"], "--handle", tab["handle"])
+            agent.home("terminal", "put", "--id", sid, "--terminal", tab["terminal"], "--handle", tab["handle"],
+                       *tabs.tab_id_args(tab.get("tab_id")))
         agent.home("token", "put", "--id", sid, "--name", picked["name"])
         agent.unmark(sid)
     except Stop as stop:
         notes = undo_launch(agent, sid, home, tab)
-        raise Stop("%s%s" % (stop, ("\n치움: " + "; ".join(notes)) if notes else ""))
+        raise again(stop, "%s%s" % (stop, ("\n치움: " + "; ".join(notes)) if notes else ""))
     kept = agent.home("terminal", "get", "--id", sid)
     return {"name": agent.name, "machine": agent.machine, "folder": agent.folder, "home": home,
             "session_id": sid, "resumed": bool(resume), "tab": got["tab"], "model": model,
@@ -159,8 +172,8 @@ def undo_launch(agent, sid, home, tab):
     notes = []
     steps = [("Claude 내림", lambda: down.stop_if_live(agent, sid))]
     if tab:
-        steps.append(("탭 닫음", lambda: agent.thread("close", "--home", home, "--session-id", sid,
-                                                    "--terminal", tab["terminal"], "--handle", tab["handle"])))
+        steps.append(("탭 닫음", lambda: tabs.leave(agent, tab, agent.thread(
+            "close", "--home", home, "--session-id", sid, *tabs.args_of(tab)))))
     steps.append(("표시 지움", lambda: agent.unmark(sid)))
     for label, step in steps:
         try:
@@ -180,10 +193,9 @@ def retire(agent, sid, home, terminal=None):
         terminal = kept["terminal"]
     agent.anchor(terminal)
     args = ["close", "--home", home, "--session-id", sid]
-    if kept["found"]:
-        args += ["--terminal", kept["terminal"], "--handle", kept["handle"]]
-    closed = agent.thread(*args)
+    closed = agent.thread(*(args + tabs.args_of(kept)))
     agent.notes.extend(t for t in closed.get("notices") or [] if t not in agent.notes)
+    tabs.leave(agent, kept, closed)
     for kind in ("terminal", "token", "result"):
         agent.home(kind, "remove", "--id", sid)
     return terminal, {key: closed.get(key) for key in ("handle", "closed", "gone", "launcher", "kept")}

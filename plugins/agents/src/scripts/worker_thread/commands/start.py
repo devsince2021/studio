@@ -26,6 +26,7 @@ def parser_for(prog, resume=False):
     if resume:
         parser.add_argument("--handle", help="기록에 있는 옛 탭의 손잡이 — 걸리지 않았거나(orphaned) 새 탭을 열게 되면, 새 탭이 뜬 뒤 "
                                              "셸만 남았을 때 닫는다")
+        parser.add_argument("--tab-id", help="그 탭의 탭 id(start·resume 결과의 tab_id) — 손잡이가 바뀌었으면 이것으로 다시 찾는다")
         parser.add_argument("--old-tty", help="방금 내린 Claude 가 돌던 tty(/dev/…, stop 결과의 tty) — 옛 탭을 볼 길, "
                                               "--handle 이 없으면 그 탭을 알리기만 한다")
     parser.add_argument("--exec-prefix", required=True,
@@ -36,7 +37,7 @@ def parser_for(prog, resume=False):
 def run(prog, action, args, resume=False):
     opts = parser_for(prog, resume).parse_args(args)
     token = sys.stdin.read().strip()
-    extra = {"old_tty": opts.old_tty} if resume else {}
+    extra = {"old_tty": opts.old_tty, "old_tab_id": opts.tab_id} if resume else {}
     if extra.get("old_tty") and not opts.old_tty.startswith("/dev/"):
         raise Stop("--old-tty 는 /dev/… 경로다: %r" % opts.old_tty)
     result = action(runner.Runner(runner.parse(opts.exec_prefix)), opts.folder, opts.home, opts.name,

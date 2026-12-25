@@ -998,6 +998,47 @@ class AnchorRecordTest(Base):
         self.assertIn("홈이 없다", self.fails("anchor", "put", "--path", "/x/lead"))
 
 
+class TabsLeftTest(Base):
+    """tabs-left get·add·remove — 못 닫은 탭들을 맡아 두기만(<홈>/records/tabs-left.json)."""
+
+    setUp = RecordsTest.setUp
+    ok = RecordsTest.ok
+    fails = RecordsTest.fails
+
+    def add(self, handle, *extra, **kw):
+        return self.ok("tabs-left", "add", "--terminal", "orca", "--handle", handle, *extra, **kw)["tabs"]
+
+    def test_add_get_remove(self):
+        self.assertEqual(self.ok("tabs-left", "get"), {"home": self.home, "tabs": []})
+        one = {"terminal": "orca", "handle": "term_1", "tab_id": "tab-a"}
+        two = {"terminal": "orca", "handle": "term_2", "tab_id": None}
+        self.assertEqual(self.add("term_1", "--tab-id", "tab-a"), [one])
+        self.assertEqual(self.add("term_2", prefix=OTHER), [one, two])
+        self.assertEqual(self.add("term_2"), [one, two])  # 같은 탭은 하나만
+        self.assertEqual(self.add("term_9", "--tab-id", "tab-a"), [two, dict(one, handle="term_9")])  # 탭 id 가 같으면 새 손잡이로
+        self.assertEqual(self.ok("tabs-left", "get", prefix=OTHER)["tabs"], [two, dict(one, handle="term_9")])
+        self.assertEqual(os.stat(os.path.join(self.records, "tabs-left.json")).st_mode & 0o777, 0o600)
+        self.assertEqual(self.ok("records")["records"], [])  # 세션 기록 목록에 섞이지 않는다
+        self.ok("tabs-left", "remove", "--terminal", "orca", "--handle", "term_2")
+        self.assertEqual(self.ok("tabs-left", "remove", "--terminal", "orca", "--handle", "term_9")["tabs"], [])
+        self.assertFalse(os.path.exists(os.path.join(self.records, "tabs-left.json")))
+
+    def test_broken_file_is_empty_and_bad_input_is_refused(self):
+        self.add("term_1")
+        with open(os.path.join(self.records, "tabs-left.json"), "w") as f:
+            f.write("{broken")
+        self.assertEqual(self.ok("tabs-left", "get")["tabs"], [])
+        self.assertIn("--handle", self.fails("tabs-left", "add", "--terminal", "orca"))
+        shutil.rmtree(self.home)
+        self.assertIn("홈이 없다", self.fails("tabs-left", "add", "--terminal", "orca", "--handle", "term_1"))
+
+    def test_terminal_record_keeps_the_tab_id_when_given(self):
+        self.ok("terminal", "put", "--id", SID, "--terminal", "orca", "--handle", "term_1", "--tab-id", "tab-a")
+        self.assertEqual(self.ok("terminal", "get", "--id", SID)["tab_id"], "tab-a")
+        self.ok("terminal", "put", "--id", SID, "--terminal", "orca", "--handle", "term_2")
+        self.assertNotIn("tab_id", self.ok("terminal", "get", "--id", SID))  # 옛 꼴 그대로
+
+
 class TranscriptTest(Base):
     """transcript --id — 이을 대화가 있는가. 폴더 이름(Claude 가 작업 경로를 바꾼 이름)에 기대지 않고 세션 id 로 찾는다."""
 
@@ -1478,8 +1519,10 @@ class CopyTest(CarryBase):
     def test_copy_leaves_the_watch_note(self):
         """살핌의 메모(records/watch-note.json)도 살핌 기록처럼 그때의 상태 — 새 홈으로 옮기지 않고 지문에도 넣지 않는다."""
         self.put(self.ha, "records/watch-note.json", '{"pid": 1, "note": {}}\n')
+        self.put(self.ha, "records/tabs-left.json", '{"tabs": []}\n')  # 못 닫은 탭의 손잡이도 그 기기의 터미널 것
         got = self.ok("copy", "--folder", self.a, "--exec-prefix", LOCAL, "--to-folder", self.b, "--to-exec-prefix", LOCAL)
         self.assertNotIn("records/watch-note.json", got["entries"])
+        self.assertNotIn("records/tabs-left.json", got["entries"])
         self.assertFalse(os.path.exists(os.path.join(self.hb, "records", "watch-note.json")))
         self.assertNotIn("records/watch-note.json", self.ok("prints", "--folder", self.a, "--exec-prefix", LOCAL)["files"])
 

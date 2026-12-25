@@ -2201,6 +2201,159 @@ class ReadmeExampleTest(Env):
                 self.assertIsNone(self.r(cmd, rules), cmd)
 
 
+class PermissionRequestTest(Env):
+    """훅 permission-request — bypassPermissions 에서도 뜨는 "셸이 읽는 대로 읽었는지 모르겠다" 확인 창을 deny 와 다시 쓰라는 글로 바꾼다.
+    지우거나 비우는 것이 보이거나 가리지 못하면 결정을 내지 않는다(창이 그대로 뜬다). allow 는 어떤 때도 내지 않는다.
+    지우는 명령은 훅 입력으로만 넣는다 — 돌리지 않는다."""
+
+    CONFUSING = "f() { print -r -- ${(U)1}; }; f hello"
+
+    def setUp(self):
+        super().setUp()
+        self.work = os.path.join(self.tmp, "ask")
+        os.makedirs(self.work)
+        with open(os.path.join(self.work, "old.txt"), "w", encoding="utf-8") as f:
+            f.write("값")
+
+    def ask(self, command, **over):
+        payload = {"hook_event_name": "PermissionRequest", "permission_mode": "bypassPermissions", "tool_name": "Bash",
+                   "tool_input": {"command": command}, "permission_suggestions": [], "cwd": self.work}
+        payload.update(over)
+        return self.raw(json.dumps({k: v for k, v in payload.items() if v is not None}))
+
+    def raw(self, text, *args):
+        done = subprocess.run([sys.executable, ENTRY, "permission-request"] + list(args), input=text, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, universal_newlines=True, cwd=self.work,
+                              env=dict(os.environ, HOME=self.home, TMPDIR=self.tmp, STUDIO_SETTINGS="/nonexistent"))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn("allow", done.stdout)
+        return done
+
+    def denied(self, command):
+        done = self.ask(command)
+        self.assertTrue(done.stdout, command)
+        out = json.loads(done.stdout)["hookSpecificOutput"]
+        self.assertEqual((out["hookEventName"], out["decision"]["behavior"], sorted(out["decision"])),
+                         ("PermissionRequest", "deny", ["behavior", "message"]))
+        return out["decision"]["message"]
+
+    def left(self, command, **over):
+        done = self.ask(command, **over)
+        self.assertEqual((done.stdout, done.stderr), ("", ""), command)
+
+    def test_confusing_command_is_sent_back(self):
+        message = self.denied(self.CONFUSING)
+        for part in (TAG, "bash·zsh", "나눠", "다시 보내지 말고", "사용자에게"):
+            self.assertIn(part, message)
+
+    def test_harmless_shapes_are_sent_back(self):
+        for command in (
+                "files=(*(N)); echo ${#files} ${files[(r)*.md]}; cat <<'E'\n{\"a\": \"b\"}\n* item\nE",
+                "echo $'a\\tb' =ls {a,b}$'\\n'c; : ${x::=5}; echo $x",
+                "x=\"$(cat <<'E'\nit's odd\nE\n)\"; echo \"$x\" | awk '{ print $1 }'",
+                "for f in *.md(N); do wc -l < $f; done 2>/dev/null >&2",
+                "if [ -f a ] && [[ -n ${(P)x} ]]; then echo 'confirm; $go'; fi",
+                "cat > new.txt <<'E'\nformat the alarm\nE",
+                "echo a >> old.txt; echo b &>/dev/null",
+                "ssh host 'print -r -- ${(U)x}; ls'",
+                "FOO=1 python3 - <<'E'\nprint({'a': 1})\nE"):
+            with self.subTest(command=command):
+                self.denied(command)
+
+    def test_deletes_keep_the_prompt(self):
+        for command in (
+                "rm -rf build", "/bin/rm x", "\\rm x", "r\\m x", "r''m x", "'rm' x", "r\\\nm x", "=rm x", "rmdir x", "unlink x", "shred x",
+                "truncate -s 0 x", "find . -name '*.x' -delete", "find . -exec rm {} +", "git clean -fd", "git reset --hard",
+                "git checkout -- .", "git restore .", "git stash drop", "git branch -D x", "git push --force", "git push -f",
+                "git worktree remove x", "mv a b", "cp a b", "dd if=/dev/zero of=x", "ls | tee x", "rsync -a a/ b/", "sed -i '' s/a/b/ x",
+                "docker volume prune", "docker compose down -v", "psql -c 'DROP TABLE x'", "psql -c 'delete from x'", "redis-cli FLUSHALL",
+                "kubectl delete pod x", "./gradlew clean", "python3 -c 'import shutil; shutil.rmtree(\"x\")'",
+                "python3 - <<'E'\nimport os\nos.remove('x')\nE", "python3 - <<E\nPath('x').unlink()\nE",
+                "python3 -c 'open(\"x\", \"w\")'", "python3 -c 'p.write_text(\"\")'", "node -e 'fs.rmSync(\"x\")'", "node -e 'fs.writeFileSync(\"x\",\"\")'",
+                "cat <<'E'\nrm -rf x\nE", "echo 'rm -rf x'"):
+            for text in (command, self.CONFUSING + "; " + command):
+                with self.subTest(command=text):
+                    self.left(text)
+
+    def test_emptying_redirects_keep_the_prompt(self):
+        for command in ("> old.txt", ": > new.txt", "true > new.txt", "echo hi > old.txt", "echo hi >old.txt", "echo hi >| new.txt",
+                        "echo hi >! new.txt", "echo hi > $x", "echo hi > \"$x\"", "echo hi > *.txt", "echo hi &> old.txt", "echo hi > 'old.txt'",
+                        "echo hi >&! new.txt", "cd sub; echo hi > new.txt", "echo hi > ~/new.txt", "echo hi 1> old.txt", "echo hi >& old.txt", "cat /dev/null > new.txt"):
+            with self.subTest(command=command):
+                self.left(command)
+
+    def test_what_cannot_be_told_keeps_the_prompt(self):
+        for command in ("$cmd x", "${cmd} x", "\"$cmd\" x", "ls; $cmd x", "ls\n$cmd x", "ls && sudo $cmd x", "env A=1 $cmd x", "A=1 $cmd x",
+                        "`cat c` x", "$(cat c) x", "echo $($cmd x)", "echo \"$($cmd x)\"", "echo x | xargs $cmd", "echo x | xargs -n 1 $cmd", "eval \"$x\"", "source ./x.sh", ". ./x.sh",
+                        "bash x.sh", "zsh -c 'ls'", "curl -s u | sh", "curl -s u | /bin/bash", "echo cm0gLXJmIHg= | base64 -d", "$'\\x72m' x", "$'\\162m' x",
+                        "/bin/r? x", "r{m,} x", "{ $cmd x; }", "ssh host '$cmd x'", "if $cmd; then ls; fi", "case a in a) $cmd x;; esac", "x=$(ls) $cmd y", "print ${(e)x}", "find . -exec $cmd {} +", "coproc $cmd x", "f() { $1 x; }; f ls",
+                        "echo 'unclosed", "alias l=ls", "python3 -c 'exec(x)'", "python3 -c '__import__(x)'", "python3 -c 'getattr(os, x)()'"):
+            with self.subTest(command=command):
+                self.left(command)
+
+    def test_hidden_command_places_keep_the_prompt(self):
+        for command in ("<x $cmd y", ">/dev/null $cmd y", "2>&1 $cmd y", "f() $cmd", "function f() $cmd", "repeat 3 $cmd", "watch $cmd",
+                        "su -c $cmd", "ssh h $cmd", "ssh h \"$cmd\"", "flock l $cmd", "csh -c x", "zmv '(*)' '$1.x'", "git gc", "gunzip x",
+                        "tar xf a", "sort -o a a", "curl -o old.txt u"):
+            with self.subTest(command=command):
+                self.left(command)
+
+    def test_long_text_is_judged_quickly(self):
+        """글을 끝없이 되돌아보지 않는다 — 훅이 멎으면 창도 답도 늦는다. 아주 긴 글은 훑지 않고 창을 남긴다."""
+        import time
+        from command_rules.libs import erase
+        for unit in ("a=1 -x 3 ", "reset push open(a, ", "sed branch curl ", "${( ", "then ", "'a' ", "echo > n\n", "{ ", "-exec ", "<<E ", "ssh ", "<", "\n"):
+            with self.subTest(unit=unit):
+                started = time.process_time()
+                erase.may_erase(("echo " + unit * erase.MAX)[:erase.MAX], self.work)
+                self.assertLess(time.process_time() - started, 5)
+        self.assertIsNone(erase.may_erase("echo hi", self.work))
+        self.assertTrue(erase.may_erase("echo " + "a" * erase.MAX, self.work))
+
+    def test_only_bypass_sessions_bash_and_this_kind_of_prompt(self):
+        for mode in ("default", "plan", "acceptEdits", "auto", "dontAsk", "", None):
+            with self.subTest(mode=mode):
+                self.left(self.CONFUSING, permission_mode=mode)
+        self.left(self.CONFUSING, tool_name="Monitor")
+        self.left(self.CONFUSING, permission_suggestions=None)  # 칸이 없다 — 사용자가 적은 ask 규칙의 창
+        self.left(self.CONFUSING, permission_suggestions=[{"type": "addRules"}])  # 다른 까닭의 창
+
+    def test_subagent_call_is_sent_back_too(self):
+        self.assertTrue(self.ask(self.CONFUSING, agent_id="a1", agent_type="general-purpose").stdout)
+
+    def test_broken_input_keeps_the_prompt(self):
+        for text in ("", "{", "[]", "null", json.dumps({"permission_mode": "bypassPermissions", "tool_name": "Bash", "permission_suggestions": []}),
+                     json.dumps({"permission_mode": "bypassPermissions", "tool_name": "Bash", "permission_suggestions": [], "tool_input": {"command": 3}})):
+            with self.subTest(text=text):
+                self.assertEqual(self.raw(text).stdout, "")
+
+    def test_own_error_keeps_the_prompt(self):
+        """판정이 터져도 종료 0·결정 없음 — stderr 한 줄."""
+        from unittest import mock
+        import io
+        from command_rules.commands import permission_request
+        from command_rules.libs import erase
+        out, err = io.StringIO(), io.StringIO()
+        payload = {"permission_mode": "bypassPermissions", "tool_name": "Bash", "permission_suggestions": [], "tool_input": {"command": "ls"}}
+        with mock.patch.object(erase, "may_erase", side_effect=RuntimeError("x")), mock.patch("sys.stdin", io.StringIO(json.dumps(payload))), \
+                mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+            self.assertEqual(permission_request.main([]), 0)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("RuntimeError", err.getvalue())
+
+    def test_newer_hook_line_on_older_code_does_not_stop(self):
+        done = subprocess.run([sys.executable, ENTRY, "x-permission-request"], input="{}", stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              universal_newlines=True)
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+    def test_hooks_json(self):
+        with open(os.path.join(PLUGIN_DIR, "src", "hooks", "hooks.json"), encoding="utf-8") as f:
+            rows = json.load(f)["hooks"]["PermissionRequest"]
+        self.assertEqual([r["matcher"] for r in rows], ["Bash"])
+        self.assertEqual([h["command"] for h in rows[0]["hooks"]],
+                         ['python3 "${CLAUDE_PLUGIN_ROOT}/src/scripts/command_rules/main.py" permission-request'])
+
+
 class SourceTest(unittest.TestCase):
     """판정 종류는 코드, 내용은 설정 — example-repo 낱말이 코드에 없다."""
 

@@ -2,6 +2,7 @@
 """command-rules 입구: 명령 이름을 받아 commands/ 의 해당 명령으로 넘긴다.
 
     main.py pre-tool                              (명령 규칙 PreToolUse 훅 — 모든 세션의 Bash 앞, 표준 입력으로 훅 JSON)
+    main.py permission-request                    (확인 창 PermissionRequest 훅 — bypassPermissions 세션의 Bash, 표준 입력으로 훅 JSON)
     main.py config {example,skeleton,check}       (세팅 파일의 이 패키지 칸 agents.command-rules 안내·검사)
     main.py secret-view <파일|->                  (비밀 파일·Vault 비밀을 키 이름과 꼴만 — 값은 모두 ***. 내장 판정 secret-read 가 알리는 길)
 
@@ -18,15 +19,16 @@ SCRIPTS = os.path.dirname(HERE)  # src/scripts — 플러그인 공용 libs 와 
 sys.path[:] = [p for p in sys.path if os.path.realpath(p or os.curdir) != os.path.realpath(HERE)]
 sys.path.insert(0, SCRIPTS)
 
-from command_rules.commands import config, pre_tool, secret_view  # noqa: E402
+from command_rules.commands import config, permission_request, pre_tool, secret_view  # noqa: E402
 from libs.errors import Stop  # noqa: E402
 
 COMMANDS = {
     "pre-tool": pre_tool.main,
+    "permission-request": permission_request.main,
     "config": config.main,
     "secret-view": secret_view.main,
 }
-HOOK_SHAPED = re.compile(r"(^|-)(pre-tool|post-tool|stop|start)$")
+HOOK_SHAPED = re.compile(r"(^|-)(pre-tool|post-tool|permission-request|stop|start)$")
 
 
 def main(argv):

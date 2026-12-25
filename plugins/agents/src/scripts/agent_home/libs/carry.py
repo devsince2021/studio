@@ -46,7 +46,7 @@ def chosen(keep):
         elif e == "records" and os.path.isdir(p) and not os.path.islink(p):
             out += ["records/" + n for n in sorted(os.listdir(p))
                     if os.path.isfile(os.path.join(p, n)) and not os.path.islink(os.path.join(p, n))
-                    and not n.startswith(".") and n not in ("watch.json", "watch-note.json") and not SESSION.match(n)]
+                    and not n.startswith(".") and n not in ("watch.json", "watch-note.json", "tabs-left.json") and not SESSION.match(n)]
         elif os.path.lexists(p):
             out.append(e)
     return out
