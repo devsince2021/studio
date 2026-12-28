@@ -422,7 +422,7 @@ done 뒤 합치기 전(마지막 단계 `done`·`check`·`pass`) 흐름 여럿�
 {"coding-tools": {"guard": {"lead_stop": true, "lead_pre_tool": true}}}
 ```
 
-같은 칸의 `trusted_scripts`(절대 경로나 `~/…`의 배열 — 여러 기기에 물려줄 세팅은 `~/…`)는 리드 훅 스위치와 별개로 작업 긱 울타리가 믿는 기기 자리 스크립트다(위 "기기 자리의 믿는 스크립트").
+같은 칸의 `trusted_scripts`(절대 경로나 `~/…`의 배열 — 여러 기기에 물려줄 세팅은 `~/…`)는 리드 훅 스위치와 별개로 작업 긱 울타리가 믿는 기기 자리 스크립트다(위 "기기 자리의 믿는 스크립트"). `deletable_remote_branches`(예: `["check/*", "!check/keep"]`)는 리드가 `git push <원격> --delete <가지>`로 지워도 되는 임시 원격 가지다 — 없으면 원격 가지 지우기를 모두 막고, 긱은 이 칸과 상관없이 막힌다(세부는 `src/scripts/guard/README.md` "강제 삭제").
 
 - 세팅 파일 자리: 환경 변수 `STUDIO_SETTINGS`(준 경로에 파일이 없으면 꺼짐 — 다른 자리는 보지 않는다), 없으면 지금 자리가 든 git 저장소의 본 저장소 자리 `.claude/studio.local.json`(작업 경로에서도 같은 파일). 훅은 훅 입력의 `cwd`로 찾는다.
 - 둘은 따로 켠다. 값이 `true`인 것만 켜진다 — 칸 없음·세팅 파일 없음·`false`·다른 값·세팅을 읽지 못함(깨진 JSON 등)은 꺼짐(막지 않는다, 열림 실패).

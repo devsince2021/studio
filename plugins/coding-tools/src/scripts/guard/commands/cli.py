@@ -157,6 +157,17 @@ def _machine_entries(payload):
         return []
 
 
+def _deletable_branches(payload):
+    """세팅 coding-tools.guard.deletable_remote_branches 의 허락 목록. 읽지 못하거나 하나라도 틀리면 허락 없음(막는 쪽)."""
+    cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
+    try:
+        return settings.deletable_branches(cwd or os.getcwd())
+    except Exception as broken:  # noqa: BLE001 — 모르면 허락하지 않는다
+        sys.stderr.write("%s 세팅의 %s.%s 가 틀려 원격 가지 지우기를 하나도 허락하지 않는다: %s\n"
+                         % (TAG, settings.WHERE, settings.DELETABLE, broken))
+        return []
+
+
 def lead_pre_tool(args):
     p = _hook_args("lead-pre-tool", False)
     p.add_argument("--trusted", action="append", default=[],
@@ -173,7 +184,8 @@ def lead_pre_tool(args):
         if error is not None:
             raise error
         rules = flowrules.load(opts.rules)
-        reason = pretool.judge_lead(rules, payload, opts.trusted, _machine_entries(payload))
+        reason = pretool.judge_lead(rules, payload, opts.trusted, _machine_entries(payload),
+                                    lambda: _deletable_branches(payload))
     except Exception as error:  # noqa: BLE001 — 자기 오류로는 막지 않는다
         return _open_fail(error)
     return _block(reason) if reason else 0

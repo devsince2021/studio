@@ -6,9 +6,12 @@
      아래 `.claude/studio.local.json` — 작업 경로(워크트리)에서 불러도 본 저장소의 파일 하나를 읽는다.
 다른 패키지와 달리 못 찾아도 멈추지 않는다 — 세팅이 없으면 리드 훅은 꺼짐(기본)이다.
 
-칸의 꼴: {"coding-tools": {"guard": {"lead_stop": true, "lead_pre_tool": true, "trusted_scripts": ["/절대/경로" 또는 "~/홈 기준 경로", …]}}}.
+칸의 꼴: {"coding-tools": {"guard": {"lead_stop": true, "lead_pre_tool": true, "trusted_scripts": ["/절대/경로" 또는 "~/홈 기준 경로", …],
+"deletable_remote_branches": ["check/*", "!check/keep"]}}}.
 lead_stop·lead_pre_tool 은 값이 true 인 훅만 켜진다(없음·false·다른 값은 꺼짐). trusted_scripts 는 기기 자리의 믿는 스크립트
 (절대 경로나 ~/… — ~/… 는 긱 훅이 도는 기기의 홈으로 푼다. 긱 훅이 실행 때 읽는다. 자리 검사는 pretool.machine_trusted).
+deletable_remote_branches 는 리드가 'git push --delete' 로 지워도 되는 임시 원격 가지다 — "<앞>/*" 는 그 앞으로 시작하는 가지, "!<이름>" 은
+그 가운데 계속 막을 이름 하나. 없으면 하나도 허락하지 않고, 낱말 하나라도 틀리면 목록 전체를 쓰지 않는다(branch_problems, 판정은 danger).
 rules·paths 는 옛 명령 규칙의 기기 몫이다 — 명령 규칙은 agents 플러그인 command_rules 로 옮겼고(칸 agents.command-rules),
 이 패키지는 그 둘을 읽지 않고 남아 있으면 옮기라는 문제로 짚는다(MOVED). 다른 칸은 읽지도 내지도 않는다. 이 패키지는 세팅 파일을 읽기만 한다.
 옛 칸 `tools.guard`(플러그인 이름이 tools 이던 때)는 0.9.0 한 판만 읽었고 0.9.1 에 걷었다 — 훅도
@@ -16,6 +19,7 @@ rules·paths 는 옛 명령 규칙의 기기 몫이다 — 명령 규칙은 agen
 """
 import json
 import os
+import re
 import subprocess
 
 from libs.errors import Stop
@@ -28,7 +32,10 @@ OLD_KEYS = ("tools", "guard")  # 옛 칸 — 읽지 않는다, config check 가 
 OLD_WHERE = ".".join(OLD_KEYS)
 HOOKS = ("lead_stop", "lead_pre_tool")
 TRUSTED = "trusted_scripts"
-KNOWN = HOOKS + (TRUSTED,)
+DELETABLE = "deletable_remote_branches"
+KNOWN = HOOKS + (TRUSTED, DELETABLE)
+SAFE_BRANCH = re.compile(r"[A-Za-z0-9._/-]+")
+REF_ROOTS = ("refs", "heads", "tags", "remotes")  # git 이 줄인 ref 이름으로 푸는 첫 조각 — 'heads/x' 는 가지 x 를 가리킨다
 MOVED = ("rules", "paths")  # 옛 명령 규칙 칸 — agents.command-rules 로 옮겼다
 MOVED_TO = "agents.command-rules"
 GUIDE = "안내: coding-tools 플러그인의 coding-job 스킬 '리드 훅 켜기'"
@@ -156,6 +163,47 @@ def trusted_entries(cwd):
     return found
 
 
+def safe_branch(name):
+    """그대로 가지 이름 하나로만 읽히는 글인가 — 안전한 글자뿐이고, 빈 조각('//'·앞뒤 '/')·'..'·'.' 으로 시작하는 조각·'-' 시작·
+    ref 뿌리(REF_ROOTS)로 시작하는 이름이 아니다. 변수·치환·글롭·중괄호·':'·공백은 글자에서 걸린다."""
+    if not isinstance(name, str) or not SAFE_BRANCH.fullmatch(name) or name.startswith("-") or ".." in name:
+        return False
+    parts = name.split("/")
+    return parts[0] not in REF_ROOTS and all(part and not part.startswith(".") for part in parts)
+
+
+def branch_allowed(name, entries):
+    """이름이 허락 목록에 드는가("<앞>/*" 에 맞고 "!<이름>" 에 없음). entries 는 branch_problems 를 지난 목록이다."""
+    return "!" + name not in entries and any(e.endswith("/*") and name.startswith(e[:-1]) for e in entries if e[0] != "!")
+
+
+def branch_problems(entries):
+    """deletable_remote_branches 값의 문제 글들(없으면 빈 목록)."""
+    if not isinstance(entries, list):
+        return ["글의 배열이다(지금은 %s)" % type(entries).__name__]
+    out, keep = [], []
+    good = [e for e in entries if isinstance(e, str) and e.endswith("/*") and safe_branch(e[:-2])]
+    for entry in entries:
+        if entry in good:
+            continue
+        if isinstance(entry, str) and entry.startswith("!") and safe_branch(entry[1:]):
+            keep.append(entry)
+        else:
+            out.append("%r: '<앞>/*' 나 '!<정확한 가지 이름>' 꼴이 아니다" % (entry,))
+    out += ["%r: 목록의 어느 '<앞>/*' 에도 들지 않는 이름이다" % e for e in keep if not branch_allowed(e[1:], good)]
+    return out
+
+
+def deletable_branches(cwd):
+    """리드가 지워도 되는 원격 가지 목록(칸이 없으면 []). 하나라도 틀리면 Stop — 부르는 쪽은 '허락 없음'으로 다룬다."""
+    _, value, _ = section(cwd)
+    found = (value or {}).get(DELETABLE, [])
+    wrong = branch_problems(found)
+    if wrong:
+        raise Stop("; ".join(wrong))
+    return found
+
+
 def moved_problem(where, key):
     return ("%s.%s 은 옮긴 칸이다 — %s.%s 로 옮기고 여기서 지운다(명령 규칙은 agents 플러그인 몫 — 읽지 않는다)"
             % (where, key, MOVED_TO, key))
@@ -178,6 +226,8 @@ def problems(value, entry_problem=None):
                 why = entry_problem(entry) if entry_problem else None
                 if why:
                     out.append("%s.%s 의 %r: %s — 이 낱말은 믿지 않는다" % (WHERE, key, entry, why))
+        elif key == DELETABLE:
+            out += ["%s.%s 의 %s — 고칠 때까지 하나도 허락하지 않는다" % (WHERE, key, why) for why in branch_problems(value[key])]
         elif not isinstance(value[key], bool):
             out.append("%s.%s 은 true 나 false 여야 한다(지금은 %s) — true 가 아니면 꺼짐으로 본다"
                        % (WHERE, key, type(value[key]).__name__))

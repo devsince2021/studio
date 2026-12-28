@@ -2,7 +2,8 @@
 
 막는 것: git branch 강제 지우기·옮기기(대문자 D·f·M·C 옵션), git worktree remove 의 강제 옵션, git update-ref -d,
 git push 로 원격 브랜치 지우기(--delete·-d·':<브랜치>'·--prune·--mirror), 그리고 긱 작업 경로 폴더·흐름 기록·그것들을 품은
-폴더를 'rm -r' 로 지우는 것. 보통 삭제(branch -d, worktree remove)는 git 이 합쳐지지 않은 것을 스스로 거절하므로 둔다.
+폴더를 'rm -r' 로 지우는 것. 원격 가지 지우기는 부르는 쪽이 허락 목록(세팅 deletable_remote_branches — 리드만)을 주면 그 가지만의
+또렷한 'git push --delete' 하나를 둔다(plain_delete). 보통 삭제(branch -d, worktree remove)는 git 이 합쳐지지 않은 것을 스스로 거절하므로 둔다.
 
 흐름 기록은 뿌리(기본 '.agents/coding-jobs', 세팅 coding-tools.coding-job.records 의 뿌리들 — libs/records.py) 안의 이것들이다:
 뿌리 자신, <뿌리>/.local(커밋 안 돼 되살릴 수 없다 — record.json·_verify·_home·_seen), <뿌리>/<리드>(흐름 폴더가 아직 없어도),
@@ -12,14 +13,39 @@ git push 로 원격 브랜치 지우기(--delete·-d·':<브랜치>'·--prune·-
 import os
 import re
 
-from guard.libs import flowrules, shell
+from guard.libs import flowrules, settings, shell
 from libs import records
 
 MESSAGE = "합쳐지지 않은 브랜치·작업 경로는 사용자 명령이 있을 때 사람이 지운다 — 흐름을 버리는 것은 `coding-job abandon`(긱 가지는 남김)"
 
 
-def forced_git(call):
-    """강제 삭제인 git 호출이면 까닭, 아니면 None."""
+DELETE_FLAGS = {"--delete", "-d"}
+HARMLESS_PUSH_FLAGS = {"--atomic", "-q", "--quiet", "-v", "--verbose", "--porcelain"}  # 지우기와 함께 와도 되는 것 전부 — 모르는 옵션은 막는다
+REMOTE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # 원격 이름만 — 주소·경로는 아니다
+CONFIG_ENV = set(shell.START_ENV) | {"XDG_CONFIG_HOME"}  # 바꾸면 다른 git 이나 다른 git 설정이 도는 환경(GIT_* 는 앞머리로 본다)
+
+
+def plain_delete(args, deletable):
+    """push 인자가 '원격 하나 + 허락된 가지들'을 --delete·-d 로 지우는 것뿐인가. 낱말 그대로만 본다 — 묶은 짧은 옵션·'='·'--' 도 아니다."""
+    flags = [a for a in args if a.startswith("-")]
+    names = [a for a in args if not a.startswith("-")]
+    return bool(DELETE_FLAGS & set(flags)) and all(f in DELETE_FLAGS | HARMLESS_PUSH_FLAGS for f in flags) \
+        and len(names) >= 2 and bool(REMOTE.fullmatch(names[0])) \
+        and all(settings.safe_branch(n) and settings.branch_allowed(n, deletable) for n in names[1:])
+
+
+def plain_git(cmd):
+    """설정·환경을 끼우지 않은 git 인가 — 'git [-C <경로>]… <하위 명령>' 이고 GIT_*·CONFIG_ENV 를 다시 정하지 않았다."""
+    argv, i = cmd["argv"], 1
+    while argv[i:i + 1] == ["-C"]:
+        i += 2
+    changed = set(cmd["env"] or {}) | set(cmd.get("redefined", ()))
+    return argv[0] == "git" and not argv[i:i + 1][0].startswith("-") \
+        and not any(name.startswith("GIT_") or name in CONFIG_ENV for name in changed)
+
+
+def forced_git(call, deletable=()):
+    """강제 삭제인 git 호출이면 까닭, 아니면 None. deletable: 지워도 되는 원격 가지 목록(기본 없음 — 원격 가지 지우기를 모두 막는다)."""
     if not call or not call["sub"]:
         return None
     sub, args = call["sub"], call["args"]
@@ -34,6 +60,8 @@ def forced_git(call):
         if flags & {"-d", "--delete"}:
             return "git update-ref -d"
     elif sub == "push":
+        if deletable and plain_delete(args, deletable):
+            return None
         if flags & {"-d", "--delete", "--prune", "--mirror"}:
             return "git push 로 원격 브랜치를 지움"
         if any(re.match(r"^\+?:\S", a) for a in shell._positionals(args)):

@@ -17,6 +17,7 @@
 리드 — judge_lead: 흐름이 열린 저장소를 향한 강제 삭제(danger)와, 열린 흐름의 앞 통과 재사용을 깨는 리드 가지 커밋(reusebreak —
   verify.reuse_never 에 걸리는 경로를 싣고 검증 중·pass 인 흐름이 있음, 우회는 명령 앞 CODING_JOB_ALLOW_REUSE_BREAK=1)을 막는다. 믿는 스크립트(lead_trusted — 기기 자리 세팅과 훅 인자
   --trusted 의 리드 작업 경로 파일)는 긱과 같게 안을 읽지 않고 감싼 명령(뒤 인자)은 그대로 본다.
+  세팅 coding-tools.guard.deletable_remote_branches 에 적은 임시 원격 가지는 'git push --delete' 로 지우게 둔다(lead_deletes).
 """
 import hashlib
 import json
@@ -24,7 +25,7 @@ import os
 import re
 import tempfile
 
-from guard.libs import danger, flowrules, reusebreak, shell
+from guard.libs import danger, flowrules, reusebreak, settings, shell
 from libs import codetree, flowlog, sizes
 from libs.errors import Stop
 
@@ -800,12 +801,25 @@ def lead_trusted(cwd, rels=None, machine=None):
     return trusted
 
 
-def judge_lead(rules, payload, rels=None, machine=None):
+def lead_deletes(cmd, commands, call, dirs, cwd, deletable):
+    """세팅이 허락한 임시 원격 가지만 지우는 push 인가. deletable: 허락 목록을 주는 함수(막힐 명령일 때만 부른다) 또는 None.
+    허락은 세션이 선 저장소(cwd 의 본 저장소)의 것이라 다른 저장소를 향하면 아니다. xargs 가 낀 명령 글도 아니다 — 'xargs -I <낱말>
+    sh -c …' 는 읽은 글과 도는 글이 다르다."""
+    if deletable is None or call["sub"] != "push" or not danger.plain_git(cmd) or any(c.get("xargs") for c in commands):
+        return False
+    home = settings.main_repo(cwd)
+    if home is None or any(d is None or settings.main_repo(d) != home for d in dirs):
+        return False
+    return danger.forced_git(call, deletable()) is None
+
+
+def judge_lead(rules, payload, rels=None, machine=None, deletable=None):
     """리드(긱이 아닌 세션)의 Bash — 흐름이 열린 저장소를 향한 강제 삭제와 열린 흐름의 앞 통과 재사용을 깨는 커밋(reusebreak)을
     막는다. 읽지 못한 명령은 지나간다.
     믿는 스크립트(lead_trusted)는 안을 읽지 않고, 감싼 명령(뒤 인자)은 그대로 본다 — 긱 울타리와 같은 원칙.
     디스크에 있던 스크립트 파일 본문의 명령('in_file')은 보지 않는다 — 리드가 쓴 명령 글이 아니다(agents rm-bare-var 와 같은
-    기준, 같은 명령에 쓴 -c·heredoc·만든 파일·감싼 인자는 계속 본다)."""
+    기준, 같은 명령에 쓴 -c·heredoc·만든 파일·감싼 인자는 계속 본다).
+    deletable: 지워도 되는 원격 가지 목록을 주는 함수(lead_deletes — cli 가 세팅을 읽는다)."""
     cwd = payload.get("cwd") or os.getcwd()
     if (payload.get("tool_name") or "") != "Bash" or flowrules.session_gig(rules, cwd)[0] is not None:
         return None  # 긱 세션(시작한 자리나 cwd 가 긱 작업 경로) — 긱 훅이 판정한다
@@ -821,7 +835,8 @@ def judge_lead(rules, payload, rels=None, machine=None):
         forced = danger.forced_git(call) if call else None
         if forced:
             dirs = git_dirs(cmd, call)
-            if any(d is None for d in dirs) or any(danger.flow_repo(d, rules) for d in dirs):
+            if (any(d is None for d in dirs) or any(danger.flow_repo(d, rules) for d in dirs)) \
+                    and not lead_deletes(cmd, commands, call, dirs, cwd, deletable):
                 return "%s 막힘 — %s" % (forced, danger.MESSAGE)
         broke = reusebreak.problem(rules, cmd, call, git_dirs(cmd, call)[0]) if call else None
         if broke:

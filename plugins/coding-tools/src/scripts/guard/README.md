@@ -108,6 +108,8 @@ python3 plugins/coding-tools/src/scripts/guard/main.py <명령> …
 
 `git branch`의 `-D`·`-d --force`(`-df`)·`-f`·`-M`·`-C`, `git worktree remove --force|-f`, `git update-ref -d`, `git push --delete|-d|--prune|--mirror`·`git push <원격> :<브랜치>`, 그리고 `rm -r`로 긱 작업 경로(`git worktree list`에서 `gig/` 브랜치인 것, 또는 `.git` 파일이 있는 `…-gig-…` 폴더)·흐름 기록·그것들을 품은 폴더를 지우는 것. 흐름 기록은 뿌리(`.agents/coding-jobs`) 안의 뿌리 자신·`<뿌리>/.local`(커밋 안 돼 되살릴 수 없다)·`<뿌리>/<리드>`(흐름 폴더가 아직 없어도)·흐름 폴더 `<뿌리>/<리드>/<흐름>`(`requirements.md`나 `<뿌리>/.local/<리드>/<흐름>/record.json`이 있는 것)과 그 안 — 리드가 `<뿌리>/<리드>/` 아래 둔 다른 것(검증 스크립트 폴더·그 캐시)은 지운다. 글롭은 첫 글롭 조각 앞 폴더로 보므로 `<뿌리>/<리드>/*`는 `<리드>`를 지우는 것으로 막힌다. 막는 문구: "합쳐지지 않은 브랜치·작업 경로는 사용자 명령이 있을 때 사람이 지운다 — 흐름을 버리는 것은 `coding-job abandon`(긱 가지는 남김)". 보통 삭제(`branch -d`, `worktree remove`)는 git이 합쳐지지 않은 것·고친 것이 남은 것을 스스로 거절하므로 막지 않는다(긱에게는 `git_blocked`로 따로 막혀 있다). 긱의 `rm -r`은 자기 작업 경로 안 대상은 이 판정에서 뺀다(쓰기 판정은 그대로).
 
+**허락한 임시 원격 가지**(리드만): 세팅 `coding-tools.guard.deletable_remote_branches`에 적은 가지는 리드가 `git push <원격> --delete|-d <가지> …`로 지운다. 세팅이 없으면 하나도 허락하지 않는다. 지나가는 것은 이 꼴 하나다 — 원격은 이름 하나(주소·경로 아님), 가지가 하나 이상이고 **모두** 허락에 들며 안전한 글자(`A-Za-z0-9._/-`)뿐, 함께 와도 되는 옵션은 `--atomic`·`-q`·`--quiet`·`-v`·`--verbose`·`--porcelain`뿐. 그 밖은 그대로 막는다: 섞인 이름, `:<가지>`, `refs/…`·`heads/…` 꼴, 변수·치환·글롭·중괄호, 모르는 옵션(`--force`·`--no-verify`·`--prune`·묶은 `-qd` 등), `-C` 밖의 git 앞 옵션(`-c` 등), `GIT_*`·`HOME`·`PATH` 등을 다시 정한 명령, `xargs`가 낀 명령, 세션이 선 저장소가 아닌 저장소를 향한 것. 긱 훅은 이 세팅을 보지 않는다. 훅은 그 가지를 **누가 만들었는지 알 수 없다** — 허락한 앞의 가지면 남이 만든 것도 지워진다. 그러니 앞은 버려도 되는 임시 가지만 쓰는 것으로 정한다.
+
 ### `lead-pre-tool --rules <파일>` (리드 PreToolUse — Bash)
 
 긱 작업 경로가 아닌 세션(리드)에서 "강제 삭제"와 아래 "앞 통과 재사용을 깨는 리드 가지 커밋"을 막는다. 흐름이 한 번이라도 열린 저장소(꼭대기에 `.agents/coding-jobs/`가 있거나 `gig/` 브랜치가 있는 곳)를 향한 명령만 판정한다 — 대상 저장소는 명령의 `cd`·`git -C`·`--git-dir`로 가리고, 못 풀면 막는다. 그 밖의 저장소 명령, 읽기, 보통 삭제는 건드리지 않는다. 명령 글은 긱과 같은 읽기(감싼 꼴 `sh -c`·`eval`·`&&`·`;`도)로 편다. 못 읽은 글과 자기 오류는 지나간다(종료 0).
@@ -208,7 +210,8 @@ pass 무효 판정은 coding-tools 공용 `src/scripts/libs/codetree.py` 한 벌
 스튜디오 세팅 파일(쓰는 프로젝트의 `<본 저장소>/.claude/studio.local.json`)의 `coding-tools.guard` 칸 하나만 읽는다 — 다른 칸은 읽지도 내지도 않고, 쓰지 않는다. 찾는 차례는 스튜디오 패키지들과 같은 약속을 이 패키지 안에 따로 구현한다(남의 코드를 부르지 않는다): `STUDIO_SETTINGS`(준 경로에 파일이 없으면 꺼짐, 다른 자리는 안 봄) → 자리가 든 git 저장소의 본 저장소 자리(`--git-common-dir`의 부모) `.claude/studio.local.json`. 다른 패키지와 달리 못 찾아도 멈추지 않는다 — 꺼짐이 기본이다.
 
 ```json
-{"coding-tools": {"guard": {"lead_stop": true, "lead_pre_tool": true, "trusted_scripts": ["~/<홈 기준 경로>/run-lock.sh"]}}}
+{"coding-tools": {"guard": {"lead_stop": true, "lead_pre_tool": true, "trusted_scripts": ["~/<홈 기준 경로>/run-lock.sh"],
+                            "deletable_remote_branches": ["check/*", "!check/keep"]}}}
 ```
 
 | 열쇠 | 뜻 | 없음·틀린 값 |
@@ -216,10 +219,11 @@ pass 무효 판정은 coding-tools 공용 `src/scripts/libs/codetree.py` 한 벌
 | `lead_stop` | `lead-stop`(리드 Stop)을 켬 | 꺼짐 |
 | `lead_pre_tool` | `lead-pre-tool`(리드 PreToolUse — 강제 삭제)을 켬 | 꺼짐 |
 | `trusted_scripts` | 기기 자리의 믿는 스크립트(절대 경로나 `~/…` — 그 기기의 홈으로 푼다, 작업 긱 `pre-tool`이 실행 때 읽음 — 위 "기기 자리의 믿는 스크립트") | 아무것도 믿지 않음 |
+| `deletable_remote_branches` | 리드가 `git push --delete`로 지워도 되는 임시 원격 가지 — `<앞>/*`는 그 앞으로 시작하는 가지, `!<정확한 이름>`은 그 가운데 계속 막을 이름(차례는 상관없다). `lead-pre-tool`이 막을 명령을 만났을 때 읽음 — 위 "강제 삭제" | 하나도 허락하지 않음(낱말 하나만 틀려도 목록 전체) |
 | `rules`·`paths` | 옛 명령 규칙 칸 — 이 패키지는 읽지 않는다(`agents.command-rules`로 옮긴다, 위 "명령 규칙") | `config check`가 옮기라고 짚는다(종료 1) |
 
 - `config example` — 이 칸의 예시(꼭대기부터).
-- `config check` — 지금 자리에서 찾은 세팅 파일의 이 칸만 검사: `{"file","section","ok","problems","lead_stop","lead_pre_tool","trusted_scripts"[,"note"]}`(`trusted_scripts`는 받아들인 것). 명령 규칙 검사는 agents `command_rules/main.py config check`. 모르는 열쇠·`true`/`false`가 아닌 값, `trusted_scripts`가 배열이 아님·절대 경로나 `~/…`가 아님·(풀린 경로에) 파일이 없음·작업 경로(지금 자리의 저장소)나 임시 폴더 안은 문제(종료 1). 세팅 파일·칸이 없으면 `note`에 "꺼짐(기본)"(종료 0).
+- `config check` — 지금 자리에서 찾은 세팅 파일의 이 칸만 검사: `{"file","section","ok","problems","lead_stop","lead_pre_tool","trusted_scripts","deletable_remote_branches"[,"note"]}`(`trusted_scripts`는 받아들인 것, `deletable_remote_branches`는 틀린 낱말이 있으면 빈 목록). 명령 규칙 검사는 agents `command_rules/main.py config check`. 모르는 열쇠·`true`/`false`가 아닌 값, `trusted_scripts`가 배열이 아님·절대 경로나 `~/…`가 아님·(풀린 경로에) 파일이 없음·작업 경로(지금 자리의 저장소)나 임시 폴더 안, `deletable_remote_branches`가 배열이 아님·두 꼴 밖의 낱말(`*`·`/*`·가운데 별표·빈 글·`refs/*`·`heads/*` 등)·어느 `<앞>/*`에도 들지 않는 `!<이름>`은 문제(종료 1). 세팅 파일·칸이 없으면 `note`에 "꺼짐(기본)"(종료 0).
 - `lead-hooks --worktree <자리>` — 그 자리 기준 켜짐 여부 `{"section","lead_stop","lead_pre_tool","file","missing","error"}`(읽기 오류는 둘 다 `false`와 `error`, 종료 0). `coding-job open`·`status`가 불러 꺼져 있으면 한 줄 알린다.
 - `trusted-scripts --worktree <자리>` — 그 자리 기준 기기 자리 믿는 스크립트 `{"section","trusted_scripts":[실제 경로…],"rejected":[{"path","why"}],"error"}`(읽기 오류는 빈 목록과 `error`, 종료 0). `coding-job open`이 첫 지시 줄에 넣고, 거절한 것·오류는 `notices`로 알린다.
 - 시험용 환경 변수 `CODING_TOOLS_GUARD_TEMP_ROOTS`(`:`로 나눈 경로들) — 있으면 "시스템 임시 폴더" 목록을 이것으로 바꾼다. 쓰기 허락(임시 폴더는 됨)과 믿기 거절(임시 폴더 안은 안 믿음)이 함께 바뀌어 서로 어긋나지 않는다. 시험의 임시 폴더 전체가 시스템 임시 폴더 안이라 저장소 밖 자리를 흉내 내려고 둔다.

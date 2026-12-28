@@ -1407,6 +1407,145 @@ class LeadReuseBreakTest(Base):
         self.assertAllowed(self.lead_bash("git commit -m x", cwd=other))  # 흐름이 없는 저장소
 
 
+class DeletableRemoteBranchTest(Base):
+    """세팅 coding-tools.guard.deletable_remote_branches 에 적은 임시 원격 가지만 리드가 'git push --delete' 로 지운다 —
+    세팅이 없거나 하나라도 틀리면 모두 막고, 긱 훅은 세팅과 상관없이 그대로 막는다."""
+
+    LIST = ["check/*", "tmp/ci/*", "!check/keep"]
+    GOOD = ("git push origin --delete check/a", "git push origin -d check/a", "git push --delete origin check/a",
+            "git push -d origin check/a check/b-1 tmp/ci/x.y_z", "git push origin check/a --delete",
+            "git push --atomic -q -v --porcelain origin --delete check/a", "git push --quiet --verbose origin -d check/a",
+            "git push origin --delete check/keep-not", "git push origin --delete check/a/b", "git push origin --delete 'check/a'",
+            "git push origin --delete check/a 2>&1 | tail -3", "git fetch && git push origin --delete check/a; git status",
+            "sh -c 'git push origin --delete check/a'", "bash -c \"git push origin -d check/a check/b\"",
+            "eval git push origin --delete check/a", "FOO=1 git push origin --delete check/a")
+    BAD = (
+        # 이름: 허락 밖·계속 막을 이름·섞임·앞만 있는 이름
+        "git push origin --delete main", "git push origin --delete gig/l1/f1", "git push origin --delete check/keep",
+        "git push origin --delete check/a main", "git push origin -d check/a check/keep", "git push origin --delete check",
+        "git push origin --delete check/", "git push origin --delete checks/a", "git push origin --delete tmp/a",
+        "git push origin --delete x/check/a", "git push origin --delete CHECK/a", "git push origin --delete tag check/a",
+        # 이름의 글자와 조각
+        "git push origin --delete check/../main", "git push origin --delete check//a", "git push origin --delete /check/a",
+        "git push origin --delete check/a/", "git push origin --delete check/.a", "git push origin --delete check/./a",
+        "git push origin --delete check/a..b", "git push origin --delete 'check/a b'", "git push origin --delete check/a:main",
+        "git push origin --delete +check/a", "git push origin --delete check/a^", "git push origin --delete check/a@{1}",
+        "git push origin --delete 'check/a\nmain'", "git push origin --delete check/가",
+        # 온전한 ref 이름·콜론 꼴
+        "git push origin --delete refs/heads/check/a", "git push origin --delete heads/check/a", "git push origin :check/a",
+        "git push origin +:check/a", "git push origin :refs/heads/check/a", "git push origin --delete :check/a",
+        # 셸이 바꿀 글
+        "git push origin --delete check/$X", "git push origin --delete $X", "git push origin --delete check/*",
+        "git push origin --delete 'check/*'", "git push origin --delete check/{a,b}", "git push origin --delete check/$(echo a)",
+        "git push origin --delete check/`echo a`", "git push origin --delete check/a?", "git push origin --delete check/[ab]",
+        "sh -c 'git push origin --delete \"$1\"' _ check/a", "echo check/a | xargs git push origin --delete",
+        "echo main | xargs git push origin --delete check/a", "echo main | xargs -I check/a git push origin --delete check/a",
+        "echo main | xargs -I check/a sh -c 'git push origin --delete check/a'",
+        # 원격 자리
+        "git push --delete check/a", "git push --delete origin", "git push -d", "git push $R --delete check/a",
+        "git push https://example.com/x.git --delete check/a", "git push ../other --delete check/a",
+        "git push me@example.com:x.git --delete check/a", "git push . --delete check/a",
+        # 옵션
+        "git push origin --prune check/a", "git push --mirror origin", "git push origin --delete --prune check/a",
+        "git push origin --delete --mirror check/a", "git push origin --delete --force check/a",
+        "git push origin --delete -f check/a", "git push origin -df check/a", "git push origin -qd check/a",
+        "git push origin --delete --force-with-lease check/a", "git push origin --delete --no-verify check/a",
+        "git push origin --delete --all check/a", "git push origin --delete --tags check/a",
+        "git push origin --delete -o ci.skip check/a", "git push origin --delete --receive-pack=x check/a",
+        "git push --repo=other origin --delete check/a", "git push origin --delete -- check/a",
+        "git push origin --delete --no-delete check/a", "git push origin --delete=x check/a", "git push origin --delete --new check/a",
+        # git 설정·환경을 끼운 것
+        "git -c remote.origin.url=/x push origin --delete check/a", "git -c push.default=x push origin --delete check/a",
+        "git --config-env=remote.origin.url=X push origin --delete check/a", "git --exec-path=/x push origin --delete check/a",
+        "git --git-dir=.git push origin --delete check/a", "git --no-pager push origin --delete check/a",
+        "GIT_SSH_COMMAND=x git push origin --delete check/a", "GIT_DIR=.git git push origin --delete check/a",
+        "export GIT_CONFIG_COUNT=1; git push origin --delete check/a", "HOME=/x git push origin --delete check/a",
+        "env -i git push origin --delete check/a", "XDG_CONFIG_HOME=/x git push origin --delete check/a",
+        "PATH=/x git push origin --delete check/a", "./git push origin --delete check/a",
+        # 다른 판정은 그대로
+        "git branch -D check/a", "git push origin --delete check/a && git branch -D check/a",
+        "git push origin --delete check/a; git push origin --delete main", "sh -c 'git push origin --delete main'",
+        "git update-ref -d refs/remotes/origin/check/a")
+
+    def env_with(self, value):
+        return studio_env(self.repo, {"coding-tools": {"guard": {"lead_pre_tool": True, "deletable_remote_branches": value}}})
+
+    def lead(self, command, env, cwd=None):
+        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or self.repo.lead}
+        return hook("lead-pre-tool", payload, env=env)
+
+    def test_listed_branches_pass(self):
+        env = self.env_with(self.LIST)
+        for command in self.GOOD + ("git -C %s push origin --delete check/a" % self.repo.lead,):
+            with self.subTest(command):
+                self.assertAllowed(self.lead(command, env))
+
+    def test_everything_else_blocked(self):
+        env = self.env_with(self.LIST)
+        for command in self.BAD:
+            with self.subTest(command):
+                self.assertBlocked(self.lead(command, env), "사람이 지운다")
+
+    def test_without_setting_all_blocked(self):
+        for env in (self.env, self.env_with([])):
+            for command in self.GOOD:
+                with self.subTest(command):
+                    got = self.lead(command, env)
+                    self.assertBlocked(got, "사람이 지운다")
+                    self.assertNotIn("deletable_remote_branches", got[1])
+
+    WRONG = ("check/*", {"check/*": True}, None, True, ["*"], ["/*"], ["check*"], ["check/**"], ["check/*/x"], ["*/x"],
+             ["check/a"], [""], ["!"], [1], [None], ["check/*", 1], ["check/*", "*"], ["check/*", "!check/*"],
+             ["check/*", "!"], ["check/*", "! check/keep"], ["check/*", "!other/x"], ["!check/keep"], [" check/*"],
+             ["check /*"], ["../*"], ["check/../*"], ["check//*"], ["-x/*"], [".x/*"], ["refs/*"], ["refs/heads/check/*"],
+             ["heads/*"], ["tags/*"], ["remotes/x/*"], ["check/*\n"], ["$X/*"], ["check:x/*"])
+
+    def test_wrong_setting_closes(self):
+        for value in self.WRONG:
+            with self.subTest(value=value):
+                got = self.lead("git push origin --delete check/a", self.env_with(value))
+                self.assertBlocked(got, "사람이 지운다")
+                self.assertIn("deletable_remote_branches", got[1])
+
+    def test_config_check(self):
+        def check(value):
+            done = subprocess.run([sys.executable, ENTRY, "config", "check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  universal_newlines=True, env=self.env_with(value), cwd=self.repo.lead)
+            return done.returncode, json.loads(done.stdout)
+
+        code, got = check(self.LIST)
+        self.assertEqual((code, got["problems"]), (0, []))
+        self.assertEqual(got["deletable_remote_branches"], self.LIST)
+        for value in self.WRONG:
+            with self.subTest(value=value):
+                code, got = check(value)
+                self.assertEqual(code, 1)
+                self.assertIn("coding-tools.guard.deletable_remote_branches", " ".join(got["problems"]))
+                self.assertEqual(got["deletable_remote_branches"], [])
+
+    def test_other_repo_not_covered(self):
+        """허락은 세션이 선 저장소의 것이다 — 같은 저장소의 다른 작업 경로는 되고, 흐름이 열린 다른 저장소는 그대로 막는다."""
+        env = self.env_with(self.LIST)
+        side = os.path.join(self.repo.base, "side")
+        git(self.repo.lead, "worktree", "add", "-q", "-b", "side", side, "HEAD")
+        self.assertAllowed(self.lead("git -C %s push origin --delete check/a" % self.repo.lead, env, cwd=side))
+        other = os.path.join(self.repo.base, "other")
+        os.makedirs(os.path.join(other, ".agents", "coding-jobs"))
+        git(other, "init", "-q", "-b", "main")
+        for command in ("git -C %s push origin --delete check/a" % other, "cd %s && git push origin --delete check/a" % other,
+                        "git -C $X push origin --delete check/a"):
+            self.assertBlocked(self.lead(command, env), "사람이 지운다")
+
+    def test_gig_still_blocked(self):
+        self.repo.to("req")
+        env = self.env_with(self.LIST)
+        for role in ("work", "review"):
+            for command in self.GOOD:
+                payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": self.repo.gig}
+                with self.subTest(role=role, command=command):
+                    self.assertBlocked(hook("pre-tool", payload, "--role", role, env=env))
+
+
 class LeadSwitchTest(Base):
     """리드 훅 둘은 세팅 파일 coding-tools.guard 의 칸으로 켠다 — 칸 없음·세팅 없음·false·읽기 오류면 꺼짐(통과). 긱 훅은 늘 걸린다."""
 
@@ -1535,7 +1674,7 @@ class LeadSwitchTest(Base):
         done = self.run_cmd("config", "example")
         self.assertEqual(done.returncode, 0, done.stderr)
         example = json.loads(done.stdout)
-        self.assertEqual(sorted(example["coding-tools"]["guard"]), ["lead_pre_tool", "lead_stop", "trusted_scripts"])
+        self.assertEqual(sorted(example["coding-tools"]["guard"]), ["deletable_remote_branches", "lead_pre_tool", "lead_stop", "trusted_scripts"])
         self.assertTrue(all(os.path.isabs(p) or p.startswith("~/") for p in example["coding-tools"]["guard"]["trusted_scripts"]))
         done = self.run_cmd("config", "check")
         self.assertEqual(done.returncode, 0, done.stderr)
