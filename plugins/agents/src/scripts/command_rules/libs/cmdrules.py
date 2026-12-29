@@ -12,7 +12,9 @@ Vault HTTP GET, Read 도구와 Grep 도구의 내용 꼴 읽기를 막고, 값 �
 - deny: 명령 자리의 이름(`names` — 바탕 이름)과 인자 꼴(`args` — 인자를 빈칸 하나로 이은 글에 찾는 정규식, 없으면 아무 인자나)이
   맞으면 막는다. `sub`(하위 명령 낱말 목록)를 두면 하위 명령이 그 하나일 때만 — git 은 값을 받는 전역 옵션(`-C <자리>`·`-c k=v`·
   `--git-dir` 등)과 다른 앞 옵션을 건너뛴 첫 낱말, 다른 이름은 `-`로 시작하지 않는 첫 낱말 — 이고 `args`는 그 뒤 낱말에 찾는다.
-  git 에 `-c alias.*`를 준 호출은 별칭이 무엇을 부르는지 모르므로 하위 명령이 맞은 것으로 본다(막는 쪽). `unless`(["KEY=VAL", …], 프로젝트 규칙만)의 하나가 그 명령이 보는 셸 변수(앞머리 지정·같은 셸의 홀로 선 지정이나
+  git 에 `-c alias.*`를 준 호출은 별칭이 무엇을 부르는지 모르므로 하위 명령이 맞은 것으로 본다(막는 쪽). `from`(정규식)을 두면 인자가 실행 때
+  정해지고(xargs·`$( )`·백틱, 그것을 담거나 도는 변수) 같은 명령 글의 앞 명령(`바탕 이름 인자…`)이 맞을 때만 — 찾은 결과를 그대로
+  넘기는 `pgrep … | xargs kill`·`kill $(pgrep …)`. `unless`(["KEY=VAL", …], 프로젝트 규칙만)의 하나가 그 명령이 보는 셸 변수(앞머리 지정·같은 셸의 홀로 선 지정이나
   export·바깥 셸이 물려준 것)에 있으면 통과. `remote`(기본 false)가 true 면 ssh 너머 명령도 본다. `scripts`(기본 true)가 false 면
   디스크 스크립트 파일 본문에서 나온 명령(in_file)은 보지 않는다 — 안에서 그 명령을 부르는 믿는 스크립트를 돌릴 수 있게.
 - wrap: 이 명령은 `with`(스크립트 경로)로 감쌌을 때만 통과. 두 꼴 가운데 하나 — `kind`(코드에 있는 종류: 지금 `pytest-wide`, 좁히지
@@ -70,7 +72,7 @@ MAX_REMOTE = 3
 class Rule(dict):
     """합친 규칙 하나 — name·kind·message·source(project|machine)·remote·scripts(deny 만 뜻 — 그 밖은 늘 True)·unless[(KEY, VAL)]·
     agents(집합 또는 None)·homes[실제 경로](또는 None) /
-    deny: names(집합)·sub(집합 또는 None)·args(정규식 또는 None) / wrap: wrap_kind(이름 목록 꼴이면 None)·names·except(집합)·with(실제 경로) /
+    deny: names(집합)·sub(집합 또는 None)·args·from(정규식 또는 None) / wrap: wrap_kind(이름 목록 꼴이면 None)·names·except(집합)·with(실제 경로) /
     protect: paths[실제 경로]·vars[이름] / settings-deny: tools(집합)·files[실제 경로] / tool-deny: patterns[도구 이름 glob]."""
 
 
@@ -288,7 +290,13 @@ def check(raw, source, paths, environ, taken=(), top=None):
                 rule["args"] = re.compile(body["args"])
             except (re.error, TypeError) as error:
                 return None, problems + ["%s: deny.args 가 정규식이 아니다(%s) — 빼고 건다" % (where, error)]
-        for key in sorted(set(body) - {"names", "sub", "args"}):
+        rule["from"] = None
+        if "from" in body:
+            try:
+                rule["from"] = re.compile(body["from"] or None)  # 빈 글은 무엇에나 맞는다 — 틀린 값으로 본다
+            except (re.error, TypeError) as error:
+                return None, problems + ["%s: deny.from 이 정규식이 아니다(%s) — 빼고 건다" % (where, error)]
+        for key in sorted(set(body) - {"names", "sub", "args", "from"}):
             problems.append("%s: deny.%s 은 모르는 칸이다(무시)" % (where, key))
     elif kind == "wrap":
         if ("kind" in body) == ("names" in body):
@@ -836,8 +844,27 @@ def subcommand(shell, argv):
     return None, [], False
 
 
+def _fed_by(shell, pattern, cmds, at):
+    """cmds[at] 의 인자가 실행 때 정해지고(xargs·명령 대입, 그것을 담거나 도는 변수) 같은 글의 앞 명령이 pattern 에 맞나(deny.from).
+    기기(ssh 안팎)는 맞대지 않는다 — `ssh h "kill $(pgrep x)"`는 이 기기가 찾고 저 기기가 끈다."""
+    cmd, before = cmds[at], [c for c in cmds[:at] if c["argv"]]
+    if not any(bool(c.get("in_file")) == bool(cmd.get("in_file"))
+               and pattern.search(" ".join([os.path.basename(c["argv"][0])] + c["argv"][1:])) for c in before):
+        return False
+    if cmd.get("xargs") or any(shell.SUB_MARK in word for word in cmd["argv"][1:]):
+        return True
+    held = {name for name, value in cmd["vars"].items() if shell.SUB_MARK in (value or "")}  # `V=$(…)`
+    # `for V in $(…)`·`… | while read V` 의 V 도
+    for argv in (c["argv"] for c in before):
+        if argv[0] == "for" and any(shell.SUB_MARK in word for word in argv[2:]):
+            held.add(argv[1])
+        elif argv[0] == "read":
+            held.update(argv[1:])
+    return any((m.group(1) or m.group(2)) in held for word in cmd["argv"][1:] for m in VAR_REF.finditer(word))
+
+
 def _deny(shell, rule, cmds, ctx=None):
-    for cmd in cmds:
+    for at, cmd in enumerate(cmds):
         argv = cmd["argv"]
         if not argv or (cmd["remote"] and not rule["remote"]):
             continue
@@ -852,6 +879,8 @@ def _deny(shell, rule, cmds, ctx=None):
                 continue
             args = rest if not alias else args
         if rule["args"] is not None and not rule["args"].search(" ".join(args)):
+            continue
+        if rule.get("from") is not None and not _fed_by(shell, rule["from"], cmds, at):
             continue
         if any(cmd["vars"].get(key) == value for key, value in rule["unless"]):
             continue
@@ -1519,6 +1548,8 @@ def _unreadable(shell, command, rules, error, ctx):
             hit = _command_word(rule["names"], command) and (rule["args"] is None or bool(rule["args"].search(command)))
             if rule.get("sub") is not None:
                 hit = hit and bool(set(command.split()) & rule["sub"])
+            if rule.get("from") is not None:
+                hit = hit and any(rule["from"].search(part.strip()) for part in re.split(r"[;|&(`\n]", command))
         elif rule["kind"] == "protect":
             hit = any(form in command for form in _forms(rule)) or any("$" + v in command or "${" + v in command
                                                                        for v in rule["vars"])

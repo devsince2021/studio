@@ -510,6 +510,72 @@ class DenyScriptsTest(Env):
         self.assertIn("scripts 는 deny 만", " ".join(problems))
 
 
+class DenyFromTest(Env):
+    """deny 칸 `from` — 인자가 실행 때 정해지고(xargs·`$( )`·백틱·그것을 담은 변수), 같은 명령 글의 앞 명령이 정규식에 맞을 때만 막는다.
+    찾은 결과를 그대로 kill 에 넘기는 꼴을 막고, 번호를 적은 kill 은 둔다."""
+    LOOKUP = r"^(pgrep|pidof)\b|^ps\b(?!.*\s-p)"
+
+    def made(self, **extra):
+        raw = {"name": "kill-by-lookup", "deny": {"names": ["kill"], "args": r"^(?!-0\b)", "from": self.LOOKUP},
+               "message": "번호를 보고 끈다"}
+        raw.update(extra)
+        rules, problems = cmdrules.merge([raw], [], {})
+        self.assertEqual(problems, [])
+        return rules
+
+    def test_blocks_kill_fed_by_lookup(self):
+        rules = self.made()
+        for cmd in ("pgrep x | xargs kill", "pgrep -f x | xargs -r kill -9", "pgrep x | xargs -I{} kill {}", "kill $(pgrep x)",
+                    "kill `pgrep x`", 'kill -TERM "$(pgrep -f x)"', "kill $(ps aux | grep x | awk '{print $2}')",
+                    "ps aux | grep x | awk '{print $2}' | xargs kill", "/usr/bin/pgrep x | xargs /bin/kill", "kill $(pidof x)",
+                    'P=$(pgrep x); kill "$P"', "P=$(pgrep x) && kill ${P}", "sh -c 'pgrep x | xargs kill'",
+                    "for p in $(pgrep x); do kill $p; done", "pgrep x | while read p; do kill $p; done",
+                    "pgrep x | while read -r p; do kill -9 \"$p\"; done"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("번호를 보고 끈다", self.r(cmd, rules) or "")
+
+    def test_leaves_fixed_numbers_and_other_sources(self):
+        rules = self.made(remote=True)
+        for cmd in ("kill 12345", "kill -9 12345", 'kill "$PID"', "pgrep -fl x", "pgrep -fl x; kill 12345", "ps aux | grep x; kill 12345",
+                    'ps -p "$PID" && kill "$PID"', "ps -p 123 -o command= && kill 123", "kill $(cat ./x.pid)", "cat ./x.pid | xargs kill",
+                    'P=$(cat ./x.pid); ps -p "$P" && kill "$P"', "sleep 9 & kill $!", "pgrep x; sleep 9 & P=$!; kill $P",
+                    "kill -0 $(pgrep x)", "grep -rn 'pgrep x | xargs kill' .", "echo 'kill $(pgrep x)'", "ssh machine-b 'kill 123'",
+                    "ssh machine-b 'pgrep -fl x'", "kill $(cat ./x.pid); pgrep x"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, rules))
+
+    def test_remote(self):
+        for cmd in ("ssh machine-b 'pgrep x | xargs kill'", "ssh machine-b 'kill $(pgrep x)'", 'ssh machine-b "kill $(pgrep x)"'):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.r(cmd, self.made(remote=True)))
+        self.assertIsNone(self.r("ssh machine-b 'pgrep x | xargs kill'", self.made()))
+
+    def test_unreadable_needs_the_source_too(self):
+        rules = self.made()
+        self.assertIsNotNone(self.r("pgrep x | xargs kill 'a", rules))
+        self.assertIsNone(self.r("kill 123 'a", rules))
+
+    def test_bad_from_drops_the_rule(self):
+        for bad in ("(", "", 3, None):
+            with self.subTest(bad=bad):
+                rules, problems = cmdrules.merge([{"name": "x", "deny": {"names": ["kill"], "from": bad}, "message": "m"}], [], {})
+                self.assertEqual(rules, [])
+                self.assertIn("deny.from", " ".join(problems))
+
+
+class NameKillRemoteTest(Env):
+    def test_remote_flag_covers_ssh(self):
+        rules, problems = cmdrules.merge([], [{"name": "kill-by-name", "deny": {"names": ["pkill", "killall"]}, "remote": True,
+                                               "message": "이름으로 끄지 않는다"}], {})
+        self.assertEqual(problems, [])
+        for cmd in ("pkill x", "ssh machine-b 'pkill x'", "ssh machine-b pkill -f x", "ssh machine-b 'cd /a; killall x'"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNotNone(self.r(cmd, rules))
+        for cmd in ("grep -rn pkill .", "ssh machine-b 'kill 123'", "ssh machine-b 'grep -rn pkill .'"):
+            with self.subTest(cmd=cmd):
+                self.assertIsNone(self.r(cmd, rules))
+
+
 def git(where, *args):
     subprocess.run(["git", "-C", where] + list(args), check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 

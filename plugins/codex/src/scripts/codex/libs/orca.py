@@ -1,4 +1,4 @@
-"""Orca 터미널 — 탭 목록 읽기·탭에 글 넣기·새 탭 열기. orca CLI 를 하위 프로세스로 부르고 --json 결과를 읽는다.
+"""Orca 터미널 — 탭·워크트리 목록 읽기·탭에 글 넣기·새 탭 열기. orca CLI 를 하위 프로세스로 부르고 --json 결과를 읽는다.
 
 orca 자리: 환경 변수 CODEX_CODEX_ORCA(시험이 가짜로 바꾼다) → PATH 의 orca → 앱 안 자리(비대화 셸 PATH 에 없을 수 있다).
 글 넣기는 키 입력 표지 ORCA_KEYS=1 을 환경에 얹어 부른다 — 소켓이 없는 상대(Codex)에게 키로 넣는다는 모든 세션 명령 규칙의 표지 꼴
@@ -14,6 +14,7 @@ from codex.libs.errors import Stop
 ENV_BIN = "CODEX_CODEX_ORCA"
 APP_BIN = "/Applications/Orca.app/Contents/Resources/bin/orca"
 WAIT_SUBMIT = "10"  # 글+엔터를 넣은 뒤 Codex 가 받아 턴을 시작했는지 지켜보는 초(넘으면 받음 영수증만 — 다시 보내지 않는다)
+WORKTREE_LIMIT = "10000"  # 기본 상한에 잘려 있는 자리를 없다고 보지 않게
 TIMEOUT = 60
 GONE = "terminal_handle_stale"
 
@@ -63,6 +64,12 @@ def terminals():
     """지금 Orca 의 터미널 줄들 — 손잡이·자리·제목·붙음·agentIdentity."""
     rows = _run(["terminal", "list"]).get("terminals")
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def worktrees():
+    """사이드바에 보이는 자리(Orca 워크트리 경로)들 — 여기 없는 자리에 연 탭은 돌아도 화면에 보이지 않는다."""
+    rows = _run(["worktree", "list", "--limit", WORKTREE_LIMIT]).get("worktrees")
+    return [r["path"] for r in rows if isinstance(r, dict) and r.get("path")] if isinstance(rows, list) else []
 
 
 def find(rows, handle):

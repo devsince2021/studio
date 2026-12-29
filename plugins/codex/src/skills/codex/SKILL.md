@@ -16,11 +16,12 @@ description: Claude 부모가 자기 아래 Codex 세션(하위)을 알고 명�
 | `accept <이름> --tab <손잡이> --session <id> [--parent <이름>] [--folder <자리>] [--codex-home <자리>]` | 하위로 적는다(같은 이름이면 새 등록으로 바꾸고 앞 것을 `replaced`로). Codex 홈은 `--codex-home`, 없으면 이 세션 환경의 `CODEX_HOME`, 둘 다 없으면 적지 않음(`~/.codex`) |
 | `send <이름> "<글>" [--from <이름>]` | 그 하위의 Orca 탭에 `[보내는 쪽 → 이름] <글>`을 넣고 엔터 |
 | `list [--parent <이름>]` | 하위마다 `tab_alive`·`agent`·`state`(일함·쉼·모름)·`idle_seconds` |
-| `resume <이름>` | 탭이 셸이면 그 탭에 `codex resume <id>`, 탭이 없으면 등록 자리에 새 탭을 열어 그 명령(등록의 탭도 바꾼다). 등록에 Codex 홈이 있으면 `CODEX_HOME=<자리> codex resume <id>` |
+| `resume <이름> [--anchor <워크트리>]` | 탭이 셸이면 그 탭에 `codex resume <id>`, 탭이 없거나 사이드바에 안 보이는 자리에 걸려 있으면 **부모 탭의 워크트리** 밑에 새 탭을 열어 그 명령(등록의 탭도 바꾼다). 탭 자리가 등록 자리와 다르면 앞에 `cd <등록 자리> &&`. 등록에 Codex 홈이 있으면 `CODEX_HOME=<자리> codex resume <id>` |
 
 - **부모** = `--parent`, 없으면 이 세션의 에이전트 이름(세션 환경 `STUDIO_AGENT` — 플러그인으로 띄운 세션에 들어 있다). 손으로 띄운 세션처럼 이름이 없으면 `--parent <내 이름>`을 준다.
 - `send`는 탭에서 Codex 가 돌 때만 보낸다 — 탭이 없거나 셸이면 거절(셸에 넣으면 글이 명령으로 돈다). 그때는 `resume`.
 - `resume`은 탭에서 Codex 가 이미 돌면 거절한다(그대로 `send`).
+- `resume`이 새 탭을 걸 자리: `--anchor` → 부모 탭의 워크트리(이 세션이 부모면 제 탭, 아니면 제목이 부모 이름인 탭) → 등록 자리 가운데 Orca 워크트리 목록에 있는 첫 것. 없으면 열지 않고 멈춘다 — `--anchor <부모의 워크트리>`를 준다. 결과의 `left_tab`은 두고 온 옛 셸 탭(닫지 않는다).
 - `list`는 아무것도 쓰지 않는다. `state`는 Codex 대화 기록 끝의 마지막 사건(`task_started`면 일함, `task_complete`·`turn_aborted`면 쉼), `idle_seconds`는 그 기록이 마지막으로 바뀐 뒤 지난 초. 대화 기록은 등록의 Codex 홈(없으면 `~/.codex`) 아래에서 찾는다 — 이 세션의 환경은 보지 않는다.
 
 ## 등록 — 요청을 받아 적는다

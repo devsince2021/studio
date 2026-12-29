@@ -4,7 +4,7 @@
     main.py accept <이름> --tab <손잡이> --session <id> [--parent <이름>] [--folder <자리>] [--codex-home <자리>]   → 등록(세팅 칸 codex.codex.children)
     main.py send <이름> "<글>" [--from <이름>]                                                → 등록 탭에 글+엔터
     main.py list [--parent <이름>]                                                            → 하위와 대략 상태(쓰기 없음)
-    main.py resume <이름>                                                                     → 등록 탭(없으면 등록 자리 새 탭)에서 codex resume <id>
+    main.py resume <이름> [--anchor <워크트리>]                                               → 등록 탭(없으면 부모 탭의 워크트리 밑 새 탭)에서 codex resume <id>
 
 부모는 --parent, 없으면 세션 환경 STUDIO_AGENT(libs/children.py). 등록은 Codex 쪽이 부모에게 보낸 요청을 부모가 받아 적는 것 —
 이 플러그인은 부모 세션에 아무것도 밀어 넣지 않는다(훅 없음).
@@ -46,7 +46,9 @@ def parser():
     one.add_argument("text")
     one.add_argument("--from", dest="sender", default=None)
     sub.add_parser("list").add_argument("--parent", default=None)
-    sub.add_parser("resume").add_argument("name")
+    one = sub.add_parser("resume")
+    one.add_argument("name")
+    one.add_argument("--anchor", default=None)
     return p
 
 

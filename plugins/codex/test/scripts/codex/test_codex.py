@@ -38,6 +38,10 @@ def out(result, ok=True, code=0):
     sys.exit(code)
 if args[:2] == ["terminal", "list"]:
     out({"terminals": state.get("terminals", [])})
+if args[:2] == ["worktree", "list"]:
+    if state.get("worktrees") is None:
+        out({"code": "unknown", "message": "no worktree list"}, ok=False, code=1)
+    out({"worktrees": [{"path": p} for p in state["worktrees"]]})
 if args[:2] == ["terminal", "send"]:
     handle = args[args.index("--terminal") + 1]
     if handle not in [t["handle"] for t in state.get("terminals", [])]:
@@ -82,6 +86,7 @@ class Case(unittest.TestCase):
                         HOME=os.path.join(self.top, "user"), PYTHONDONTWRITEBYTECODE="1")
         self.env.pop("ORCA_KEYS", None)
         self.env.pop("CODEX_HOME", None)
+        self.env.pop("ORCA_TERMINAL_HANDLE", None)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -95,9 +100,11 @@ class Case(unittest.TestCase):
         with open(self.settings) as f:
             return json.load(f)
 
-    def set_terminals(self, rows, broken=False):
+    def set_terminals(self, rows, broken=False, worktrees="work"):
+        """worktrees: Orca 워크트리 목록(기본 등록 자리 하나, None 이면 목록 부름이 실패)."""
         with open(self.state, "w") as f:
-            json.dump({"terminals": rows, "broken": broken}, f)
+            json.dump({"terminals": rows, "broken": broken,
+                       "worktrees": [self.work] if worktrees == "work" else worktrees}, f)
 
     def calls(self):
         if not os.path.exists(self.log):
@@ -331,6 +338,84 @@ class ResumeTest(Case):
         self.ok("resume", "c1")
         create = [c for c in self.calls() if c["argv"][:2] == ["terminal", "create"]][0]["argv"]
         self.assertEqual(create[create.index("--command") + 1], expected)
+
+
+class ResumeAnchorTest(Case):
+    """새 탭은 부모 탭의 Orca 워크트리 밑에 연다 — 등록 자리가 Orca 목록에 없으면 거기 연 탭은 사이드바에 보이지 않는다."""
+
+    def setUp(self):
+        super().setUp()
+        self.lead = os.path.join(self.top, "lead tree")
+        self.other = os.path.join(self.top, "other")
+        self.accept()
+        self.lead_tab = {"handle": "term_lead", "worktreePath": self.lead, "agentIdentity": "claude", "title": "lead1"}
+        self.run_line = "cd %s && codex resume %s" % (self.work, SESSION)
+
+    def created(self):
+        rows = [c["argv"] for c in self.calls() if c["argv"][:2] == ["terminal", "create"]]
+        return [(a[a.index("--worktree") + 1], a[a.index("--command") + 1]) for a in rows]
+
+    def test_opens_under_parent_tab_found_by_title(self):
+        self.set_terminals([self.lead_tab], worktrees=[self.lead, self.other])
+        out = self.ok("resume", "c1", STUDIO_AGENT=None)
+        self.assertEqual(self.created(), [("path:" + self.lead, self.run_line)])
+        self.assertEqual(out["anchor"], self.lead)
+        child = self.read_settings()["codex"]["codex"]["children"]["c1"]
+        self.assertEqual((child["tab"], child["folder"]), ("term_new", self.work))  # 등록 자리는 그대로
+
+    def test_parent_wins_over_visible_folder(self):
+        self.set_terminals([self.lead_tab], worktrees=[self.work, self.lead])
+        self.ok("resume", "c1")
+        self.assertEqual(self.created()[0][0], "path:" + self.lead)
+
+    def test_calling_parent_uses_its_own_tab(self):
+        mine = dict(self.lead_tab, handle="term_mine", worktreePath=self.other, title="renamed")
+        self.set_terminals([self.lead_tab, mine], worktrees=[self.lead, self.other])
+        self.ok("resume", "c1", ORCA_TERMINAL_HANDLE="term_mine")
+        self.ok("resume", "c1", ORCA_TERMINAL_HANDLE="term_mine", STUDIO_AGENT="someone")  # 부모가 아니면 제목으로
+        self.assertEqual([c[0] for c in self.created()], ["path:" + self.other, "path:" + self.lead])
+
+    def test_given_anchor_wins_and_must_be_visible(self):
+        self.set_terminals([self.lead_tab], worktrees=[self.lead, self.other])
+        self.ok("resume", "c1", "--anchor", self.other)
+        self.assertEqual(self.created()[0][0], "path:" + self.other)
+        self.assertIn("--anchor", self.refused("resume", "c1", "--anchor", os.path.join(self.top, "hidden")))
+        self.assertEqual(len(self.created()), 1)
+
+    def test_stops_when_no_visible_place(self):
+        for rows, trees in (([], [self.other]), ([dict(self.lead_tab, worktreePath=self.top)], [self.other]),
+                            ([self.lead_tab, dict(self.lead_tab, handle="term_l2", worktreePath=self.other)], [self.lead, self.other])):
+            self.set_terminals(rows, worktrees=trees)
+            self.assertIn("--anchor", self.refused("resume", "c1"))
+        self.assertEqual(self.created(), [])
+
+    def test_unreadable_worktree_list_opens_nothing(self):
+        self.set_terminals([self.lead_tab], worktrees=None)
+        self.refused("resume", "c1")
+        self.assertEqual(self.created(), [])
+
+    def test_shell_tab_in_hidden_place_gets_a_new_tab(self):
+        shell = {"handle": "term_c1", "worktreePath": self.work, "title": "c1"}
+        self.set_terminals([self.lead_tab, shell], worktrees=[self.lead])
+        out = self.ok("resume", "c1")
+        self.assertEqual((out["how"], out["tab"], out["left_tab"]), ("opened", "term_new", "term_c1"))
+        self.assertEqual(self.sends(), [])
+
+    def test_shell_tab_under_parent_goes_to_folder_first(self):
+        self.set_terminals([self.lead_tab, {"handle": "term_c1", "worktreePath": self.lead, "title": "c1"}], worktrees=[self.lead])
+        out = self.ok("resume", "c1")
+        self.assertEqual((out["how"], out["command"]), ("typed", self.run_line))
+
+    def test_codex_home_and_folder_together(self):
+        self.accept("c1", "term_c1", SESSION, "--codex-home", self.other_home)
+        self.set_terminals([self.lead_tab], worktrees=[self.lead])
+        self.ok("resume", "c1")
+        self.assertEqual(self.created()[0][1], "cd %s && CODEX_HOME='%s' codex resume %s" % (self.work, self.other_home, SESSION))
+
+    def test_accept_again_keeps_folder_of_same_session(self):
+        self.set_terminals([{"handle": "term_new", "worktreePath": self.lead, "agentIdentity": "codex", "title": "c1"}])
+        self.assertEqual(self.accept("c1", "term_new", SESSION)["child"]["folder"], self.work)
+        self.assertEqual(self.accept("c1", "term_new", OTHER_SESSION)["child"]["folder"], self.lead)
 
 
 class OrcaPathTest(Case):

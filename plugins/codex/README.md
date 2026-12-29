@@ -25,12 +25,12 @@ Claude 부모 세션이 자기 아래 **Codex 세션(하위)**을 알고 명령�
 
 ## 쓰는 바깥 도구
 
-- **Orca CLI** — `terminal list`(탭 살아 있음·자리·도는 에이전트 `agentIdentity`), `terminal send --text … --enter`(글+엔터 한 번, 에이전트 입력칸이면 제출 관찰 `--wait-submit 10`), `terminal create --worktree path:<자리> --title <이름> --command "codex resume <id>"`. 자리: 환경 변수 `CODEX_CODEX_ORCA` → PATH 의 `orca` → `/Applications/Orca.app/Contents/Resources/bin/orca`. 글 넣기는 키 입력 표지 `ORCA_KEYS=1`을 환경에 얹어 부른다.
+- **Orca CLI** — `terminal list`(탭 살아 있음·자리·도는 에이전트 `agentIdentity`), `terminal send --text … --enter`(글+엔터 한 번, 에이전트 입력칸이면 제출 관찰 `--wait-submit 10`), `terminal create --worktree path:<부모의 워크트리> --title <이름> --command "cd <등록 자리> && codex resume <id>"`(두 자리가 같으면 `cd` 없음), `worktree list`(새 탭을 걸 자리가 사이드바에 보이나). 자리: 환경 변수 `CODEX_CODEX_ORCA` → PATH 의 `orca` → `/Applications/Orca.app/Contents/Resources/bin/orca`. 글 넣기는 키 입력 표지 `ORCA_KEYS=1`을 환경에 얹어 부른다.
 - **Codex 대화 기록** — `<Codex 홈>/sessions/YYYY/MM/DD/rollout-<시각>-<세션 id>.jsonl`(Codex 홈 = 등록의 `codex_home`, 없으면 `~/.codex` — 하위 Codex 가 도는 자리이고 부모 세션의 환경과 다를 수 있어서 accept 때 적는다). 끝 512KiB 의 마지막 `task_started`·`task_complete`·`turn_aborted`로 일함·쉼, 파일 바뀐 시각으로 쉰 초. 읽기만 한다.
 
 ## 의존
 
-없음. 세션 환경 가운데 축 사이 약속(루트 `.agents/rules/plugin-structure.md`)의 `STUDIO_AGENT`만 읽는다 — 부모 이름(`--parent`가 없을 때)과 `send`의 보내는 쪽 이름. Codex 쪽이 부모에게 요청을 보낼 때 쓰는 에이전트 보내기 명령은 Codex 쪽이 손으로 부른다 — 이 플러그인은 부르지 않는다.
+없음. 세션 환경 가운데 축 사이 약속(루트 `.agents/rules/plugin-structure.md`)의 `STUDIO_AGENT`만 읽는다 — 부모 이름(`--parent`가 없을 때), `send`의 보내는 쪽 이름, `resume`을 부른 세션이 부모인가. 부모면 Orca 가 탭에 주는 `ORCA_TERMINAL_HANDLE`로 제 탭을 찾는다. Codex 쪽이 부모에게 요청을 보낼 때 쓰는 에이전트 보내기 명령은 Codex 쪽이 손으로 부른다 — 이 플러그인은 부르지 않는다.
 
 ## 설정
 
